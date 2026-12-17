@@ -1,4 +1,5 @@
 import json
+import pytest
 from types import SimpleNamespace
 
 from typer.testing import CliRunner
@@ -11,7 +12,8 @@ from tests.test_input_snapshot import repository, git
 from tests.test_source_finding_verifier import verification_case, candidate
 
 
-def test_incremental_review_carries_unresolved_prior_findings(verification_case):
+@pytest.mark.parametrize('version',['2.0','2.1','2.2','2.3','2.4','2.5'])
+def test_incremental_review_carries_unresolved_prior_findings(verification_case,version):
     provider, snapshot = verification_case()
     class Discovery:
         def run_result(self, bundle, tools):
@@ -21,7 +23,8 @@ def test_incremental_review_carries_unresolved_prior_findings(verification_case)
         review_snapshot=snapshot,input_provider=provider,repo_dir=str(provider.root),
         pr_base_sha=snapshot.base_sha,pr_head_sha=snapshot.head_sha,
         files_changed=["app.py"],full_diff=provider.diff(snapshot)))
-    previous = provider.root/"previous.json"; previous.write_text(json.dumps(result.to_dict()))
+    raw=result.to_dict();raw['schema_version']=version
+    previous = provider.root/"previous.json"; previous.write_text(json.dumps(raw))
     (provider.root/"README.md").write_text("Documentation only")
     git(provider.root,"add","README.md"); git(provider.root,"commit","-m","docs")
     output = provider.root/"incremental.json"

@@ -7,6 +7,8 @@ import pytest
 from core.agent.bundle_agent import BundleAgent
 from core.intent.service import load_intent
 from core.runtime.review_runtime import ReviewRuntime
+from core.input.snapshot import GitSnapshotProvider
+from tests.test_input_snapshot import repository, git
 
 
 BASE = "a" * 40
@@ -28,27 +30,41 @@ def intent(tmp_path):
     return load_intent(path)
 
 
-def run_review(intent, assessment="VIOLATED", diff=DIFF):
+def run_review(intent, assessment="VIOLATED", diff=DIFF, pinned=None):
     prompts = []
     def discover(prompt):
         prompts.append(prompt)
         return "[]"
     runtime = ReviewRuntime(llm=discover, verification_llm=lambda prompt: assessment)
-    result = runtime.run(SimpleNamespace(
+    context = SimpleNamespace(
         review_intent=intent, pr_head_sha=HEAD, pr_base_sha=BASE,
         files_changed=["app.py"], full_diff=diff, repo="", number=0,
-    ))
+    )
+    if pinned:
+        provider,snapshot=pinned
+        context.review_snapshot=snapshot;context.input_provider=provider
+        context.pr_head_sha=snapshot.head_sha;context.pr_base_sha=snapshot.base_sha
+        context.full_diff=provider.diff(snapshot)
+        context.requirement_strategy="link"
+    result = runtime.run(context)
     return result, prompts
 
 
-def test_requirement_reaches_investigation_and_confirmed_defect(intent):
-    result, prompts = run_review(intent)
+def test_requirement_reaches_investigation_and_confirmed_defect(intent,repository):
+    root,_=repository
+    (root/"app.py").write_text("def divide(value, denominator):\n    if denominator == 0:\n        return 0\n    return value / denominator\n")
+    git(root,"add","app.py");git(root,"commit","-m","guarded")
+    base=git(root,"rev-parse","HEAD")
+    (root/"app.py").write_text("def divide(value, denominator):\n    return value / denominator\n")
+    git(root,"add","app.py");git(root,"commit","-m","removed guard")
+    provider=GitSnapshotProvider(root);snapshot=provider.resolve(base)
+    result, prompts = run_review(intent,pinned=(provider,snapshot))
     assert any(intent.items[0].acceptance_criterion in prompt for prompt in prompts)
     assert result.product_findings
     assert result.requirement_assessments[0].status == "violated"
     assert result.requirement_coverage.violated == 1
     assert result.investigations[0].status == "confirmed"
-    assert result.evidence[0].revision_sha == HEAD
+    assert result.evidence[0].revision_sha == snapshot.head_sha
     assert result.product_findings[0].evidence_ids
     assert result.to_dict()["requirements"][0]["id"] == "R1"
 

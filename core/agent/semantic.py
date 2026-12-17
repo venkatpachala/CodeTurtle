@@ -16,6 +16,7 @@ from pydantic import Field, StringConstraints, create_model, model_validator
 from core.agent.hypothesis import ReviewHypothesis
 from core.agent.parse import parse_agent_document
 from core.domain.review_contracts import DomainRecord
+from core.domain.finding_verification import Outcome, DispositionAssessment, VerificationAttempt, disposition_for, response_conclusion
 from core.review.admission import touches_persistence, touches_synchronization
 from core.review.budget import BudgetExceeded
 from core.review.diagnostics import clear_request, diagnostic_call, emit, observe_context, rejection
@@ -23,20 +24,6 @@ from core.runtime.models import Candidate
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
 Value = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
-
-
-class Outcome(DomainRecord):
-    kind: Literal["literal", "return_value", "raises", "side_effect", "unknown"]
-    property: Value
-    # Exact scalar spelling: empty strings and whitespace can be behavior.
-    value: Annotated[str, StringConstraints(max_length=120)]
-
-    @property
-    def identity(self):
-        return self.kind, self.property, self.value
-
-    def describe(self):
-        return f"{self.kind} {self.property}={self.value}"
 
 
 class RegressionLead(DomainRecord):
@@ -272,9 +259,15 @@ def run_semantic(agent, bundle, tools):
          prompt_character_cap=22000, units_per_request=2, hypotheses_per_bundle=2)
     by_id = {str(_unit(u,"id")):u for u in admitted}
     valid = {}
+    call_failure = None
+    reported_conclusion = None
+    call_protocol = "not_checked"
+    active_proof = None
 
     def complete(prompt, schema, stage, cap=1400):
-        nonlocal attempts, discovery_attempts
+        nonlocal attempts, discovery_attempts, call_failure, reported_conclusion, call_protocol
+        call_failure, reported_conclusion = None, None
+        call_protocol = "not_checked"
         if stage in {"semantic_discovery", "assessment_repair"}:
             if discovery_attempts >= agent.max_steps:
                 raise BudgetExceeded("bundle discovery step budget exhausted")
@@ -282,12 +275,26 @@ def run_semantic(agent, bundle, tools):
         if len(prompt) > 22000:
             raise BudgetExceeded("semantic prompt admission budget exhausted")
         attempts += 1
-        result = diagnostic_call(lambda: agent._complete(prompt,schema,stage=stage,max_tokens=cap),
-                                 prompt, stage, schema=schema, output_cap=cap, bundle_id=bundle.id)
+        try:
+            result = diagnostic_call(lambda: agent._complete(prompt,schema,stage=stage,max_tokens=cap),
+                                     prompt, stage, schema=schema, output_cap=cap, bundle_id=bundle.id)
+        except Exception as exc:
+            call_failure = "budget" if isinstance(exc,BudgetExceeded) else "provider"
+            if active_proof is not None and stage.startswith("semantic_proof") and call_failure == "provider":
+                active_proof["attempts"].append(VerificationAttempt.capture(prompt,None,len(active_proof["attempts"])+1,stage,
+                    disposition_for("provider_error",category="provider")).model_dump(mode="json"))
+            raise
+        reported_conclusion = response_conclusion(result)
+        if active_proof is not None and stage.startswith("semantic_proof"):
+            active_proof["attempts"].append(VerificationAttempt.capture(prompt,result,len(active_proof["attempts"])+1,stage,
+                disposition_for("completed",reported=reported_conclusion)).model_dump(mode="json"))
         raw.append(result)
         if agent.usage_records and agent.usage_records[-1].get("output_truncated"):
             raise ValueError("provider truncated the semantic response")
-        return parse_agent_document(result)
+        call_protocol = "parse_invalid"
+        document = parse_agent_document(result)
+        call_protocol = "schema_invalid"
+        return document
 
     pending = list(by_id)
     repair_available = True
@@ -389,7 +396,9 @@ def run_semantic(agent, bundle, tools):
             assessments.append({"unit_id":uid,"status":"unknown","reason":"model_input_budget" if uid not in by_id else "assessment_unavailable",
                                 "behavioral_delta":"","hypothesis_outcome":"","evidence_refs":[]})
             continue
-        contracts.append({**row.model_dump(mode="json"),"verification_level":"source_assessment_not_execution"})
+        contracts.append({**row.model_dump(mode="json"),"verification_level":"source_assessment_not_execution",
+            "assessment":DispositionAssessment(work_status="completed",reported_conclusion=row.outcome,
+                protocol_status="valid",evidence_status="valid",disposition="suspected" if row.hypothesis else "unresolved").model_dump(mode="json")})
         assessments.append({"unit_id":uid,"status":"unknown" if row.outcome=="unassessed" or row.missing_evidence else "inspected",
                             "behavioral_delta":row.behavioral_delta,"hypothesis_outcome":row.outcome,
                             "evidence_refs":list(row.evidence_refs),"reason":"; ".join(row.missing_evidence)})
@@ -409,7 +418,9 @@ def run_semantic(agent, bundle, tools):
     for hyp in hypotheses:
         clear_request()
         lead = leads_by_id[hyp.id]
-        record={"hypothesis_ids":[hyp.id],"status":"unresolved"}
+        record={"hypothesis_ids":[hyp.id],"status":"unresolved","attempts":[]}
+        active_proof = record
+        call_failure,reported_conclusion,call_protocol=None,None,"not_checked"
         proof_runs.append(record)
         relevant, spans = [], []
         unit = units_by_lead[hyp.id]
@@ -429,6 +440,7 @@ def run_semantic(agent, bundle, tools):
         evidence.extend(relevant)
         record["spans"] = [{key: value for key, value in span.items() if key != "text"} for span in spans]
         has_both_sides = {span["side"] for span in spans} == {"base", "head"}
+        proof_protocol = "not_checked"
         try:
             schema = span_proof_schema(spans)
             package={"hypothesis_id":hyp.id,"path":hyp.file,"trigger":lead.trigger,"expected":lead.expected.model_dump(),
@@ -438,6 +450,9 @@ def run_semantic(agent, bundle, tools):
             try:
                 answer = schema.model_validate(complete(PROVE + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof"))
             except ValueError as exc:
+                if record["attempts"] and call_failure != "provider":
+                    record["attempts"][-1]["assessment"] = disposition_for("invalid_response",reported=reported_conclusion,
+                        protocol=call_protocol,category="parse" if call_protocol == "parse_invalid" else "schema").model_dump(mode="json")
                 rejection("semantic_proof", exc, bundle_id=bundle.id, hypothesis_id=hyp.id)
                 if not proof_repair_available:
                     raise
@@ -446,6 +461,7 @@ def run_semantic(agent, bundle, tools):
                 record["repair_attempted"] = True
                 answer = schema.model_validate(complete(PROVE + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof_repair"))
             proof = resolve_span_proof(answer, spans)
+            proof_protocol = "valid"
             head_code = validate_transition(proof, lead, hyp.file, relevant)
             if head_code is not None:
                 candidates.append(Candidate(bundle_id=bundle.id,file=hyp.file,symbol=hyp.symbol,
@@ -455,6 +471,11 @@ def run_semantic(agent, bundle, tools):
                     expected=lead.expected.value,actual=proof.head.value,execution_path=[hyp.symbol],
                     evidence=[hyp.file],evidence_paths=[hyp.file],hypothesis_id=hyp.id,source="agent",kind="defect",confidence=0.5))
             record.update(status="completed",conclusion=proof.conclusion)
+            record["assessment"] = DispositionAssessment(work_status="completed",reported_conclusion=proof.conclusion,
+                protocol_status="valid",evidence_status="valid" if head_code else "not_checked",
+                disposition="source_supported" if head_code else "unresolved").model_dump(mode="json")
+            if record["attempts"]:
+                record["attempts"][-1]["assessment"] = record["assessment"]
             emit("proof.completed", bundle_id=bundle.id, unit_id=str(_unit(unit,"id")), hypothesis_id=hyp.id,
                  model_conclusion=proof.conclusion, candidate_created=head_code is not None,
                  runtime_disposition="substantiated" if head_code else "unresolved", semantic_consistency="unknown")
@@ -466,6 +487,13 @@ def run_semantic(agent, bundle, tools):
             failure = ("budget_exhausted" if isinstance(error, BudgetExceeded)
                        else "invalid_response" if has_both_sides else "context_unavailable")
             record.update(reason=reason, status=failure)
+            typed_status = "provider_error" if call_failure == "provider" else failure
+            record["assessment"] = disposition_for(typed_status,reported=reported_conclusion,
+                protocol=(proof_protocol if proof_protocol == "valid" else call_protocol) if call_failure != "provider" else "not_checked",
+                evidence="invalid" if proof_protocol == "valid" else "incomplete" if not has_both_sides else "not_checked",
+                category="provider" if call_failure == "provider" else "budget" if failure == "budget_exhausted" else "context" if not has_both_sides else "claim" if proof_protocol == "valid" else "schema").model_dump(mode="json")
+            if record["attempts"] and failure != "budget_exhausted":
+                record["attempts"][-1]["assessment"] = record["assessment"]
             rejections.append({"hypothesis_id":hyp.id,"reason":reason})
             outcomes.append({"hypothesis_id":hyp.id,"status":"unresolved","reason":reason,"evidence_refs":[]})
     incomplete = bool(rejections) or any(a['status']=='unknown' for a in assessments) or any(r['status']!='completed' for r in proof_runs)

@@ -11,6 +11,7 @@ from pydantic import Field, model_validator
 from core.agent.parse import parse_agent_document
 from core.domain.observations import SourceCitation, SourceObservation
 from core.domain.review_contracts import DomainRecord, NonBlank
+from core.domain.finding_verification import DispositionAssessment, disposition_for, response_conclusion, VerificationAttempt
 from core.input.snapshot import GitSnapshotProvider, ReviewSnapshot
 from core.intent.observations import collect_observations
 from core.intent.service import ReviewIntent, ScopedRequirement
@@ -67,14 +68,20 @@ class RequirementRun:
     verification: RequirementDecision | None = None
     candidate: Candidate | None = None
     responses: list[dict] = field(default_factory=list)
+    assessment: DispositionAssessment | None = None
 
     def to_dict(self) -> dict:
+        assessment = self.assessment
+        if assessment is not None and assessment.work_status == "completed":
+            final = "source_supported" if self.status == "confirmed" else "refuted" if self.status == "supported" else "suspected" if self.status == "proposed_violation" else "unresolved"
+            assessment = assessment.model_copy(update={"disposition":final})
         return {"id": self.id, "requirement_id": self.requirement.id, "status": self.status,
                 "reason": self.reason, "attempted": self.attempted,
                 "observation_refs": [item.id for item in self.observations], "gaps": list(self.gaps),
                 "proposal": self.proposal.model_dump(mode="json") if self.proposal else None,
                 "verification": self.verification.model_dump(mode="json") if self.verification else None,
-                "responses": list(self.responses), "prompt_version": REQUIREMENT_PROMPT_VERSION}
+                "responses": list(self.responses), "prompt_version": REQUIREMENT_PROMPT_VERSION,
+                "assessment": assessment.model_dump(mode="json") if assessment else DispositionAssessment(work_status="not_reached",disposition="not_reached").model_dump(mode="json")}
 
 
 _SYSTEM = """Investigate one explicit requirement using only the sealed source observations.
@@ -168,20 +175,45 @@ class RequirementInvestigator:
             prompt = _prompt(run, stage, repair)
             self.budget.reserve(prompt, lane="investigation")
             run.attempted = True
-            raw = diagnostic_call(lambda: self.complete(stage, prompt), prompt, f"requirement:{stage}",
-                output_cap=1400, requirement_id=run.requirement.id, investigation_id=run.id, attempt=attempt)
+            try:
+                raw = diagnostic_call(lambda: self.complete(stage, prompt), prompt, f"requirement:{stage}",
+                    output_cap=1400, requirement_id=run.requirement.id, investigation_id=run.id, attempt=attempt)
+            except Exception:
+                run.assessment = disposition_for("provider_error",category="provider")
+                run.responses.append({"stage":stage,"attempt":attempt,"raw":None,
+                    "prompt_sha256":hashlib.sha256(prompt.encode()).hexdigest(),"assessment":run.assessment.model_dump(mode="json"),
+                    "capture":VerificationAttempt.capture(prompt,None,attempt,f"requirement:{stage}",run.assessment).model_dump(mode="json")})
+                raise
             run.responses.append({"stage": stage, "attempt": attempt, "raw": raw[:16_000],
                                   "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()})
+            phase = "schema_invalid"
             try:
                 if len(raw) > 16_000:
                     raise ValueError("model response exceeds structured output budget")
-                decision = RequirementDecision.model_validate(parse_agent_document(raw))
+                phase = "parse_invalid"
+                document = parse_agent_document(raw)
+                phase = "schema_invalid"
+                try:
+                    decision = RequirementDecision.model_validate(document)
+                except ValueError as exc:
+                    if hasattr(exc,"errors") and any(e["loc"] == () for e in exc.errors()):
+                        phase = "relational_invalid"
+                    raise
+                phase = "valid"
                 validate_decision(decision, run)
+                run.assessment = DispositionAssessment(work_status="completed",reported_conclusion=decision.outcome,
+                    protocol_status="valid",evidence_status="valid",disposition="suspected" if decision.outcome == "violated" else "refuted" if decision.outcome == "satisfied" else "unresolved")
                 emit("validation.accepted", stage=f"requirement:{stage}", requirement_id=run.requirement.id,
                      investigation_id=run.id, attempt=attempt, model_outcome=decision.outcome,
                      semantic_consistency="unknown")
+                run.responses[-1].update(assessment=run.assessment.model_dump(mode="json"),
+                    capture=VerificationAttempt.capture(prompt,raw,attempt,f"requirement:{stage}",run.assessment).model_dump(mode="json"))
                 return decision
             except ValueError as exc:
+                run.assessment = disposition_for("invalid_response",reported=response_conclusion(raw),protocol=phase,
+                    evidence="invalid" if phase == "valid" else "not_checked",category="citation" if phase == "valid" else "relational" if phase == "relational_invalid" else "parse" if phase == "parse_invalid" else "schema")
+                run.responses[-1].update(assessment=run.assessment.model_dump(mode="json"),
+                    capture=VerificationAttempt.capture(prompt,raw,attempt,f"requirement:{stage}",run.assessment).model_dump(mode="json"))
                 rejection(f"requirement:{stage}", exc, requirement_id=run.requirement.id,
                           investigation_id=run.id, attempt=attempt)
                 if attempt == 2:
@@ -198,12 +230,14 @@ class RequirementInvestigator:
             runs.append(run)
             if not enabled or index >= self.max_requirements:
                 run.status, run.reason = "not_assessed", "disabled" if not enabled else "requirement admission limit"
+                run.assessment = DispositionAssessment(work_status="not_reached",disposition="not_reached",reason_category="unsupported",reason_code="disabled") if not enabled else disposition_for("budget_exhausted",category="budget",code="requirement_admission_limit")
                 continue
             run.observations, run.gaps = collect_observations(provider, snapshot, (*item.paths, *item.context_paths))
             run.gaps += tuple(f"required context absent: {obs.path}" for obs in run.observations
                               if obs.revision_side == "head" and obs.path in item.context_paths and obs.status == "absent")
             if not any(obs.revision_side == "head" and obs.status == "success" for obs in run.observations):
                 run.status, run.reason = "unresolved", "no complete HEAD observation available"
+                run.assessment = disposition_for("context_unavailable",evidence="incomplete",category="context")
                 run.attempted = True
                 continue
             try:
@@ -213,6 +247,7 @@ class RequirementInvestigator:
                     continue
                 run.verification = self._call(run, "verify")
                 if run.verification.outcome != run.proposal.outcome:
+                    run.assessment = run.assessment.model_copy(update={"disposition":"unresolved"})
                     run.status, run.reason = "unresolved", "investigator and verifier disagree"
                     continue
                 if run.verification.outcome == "satisfied":
@@ -242,6 +277,7 @@ class RequirementInvestigator:
                 )
                 run.status, run.reason = "proposed_violation", decision.rationale
             except BudgetExceeded:
+                run.assessment = disposition_for("budget_exhausted",category="budget")
                 run.status = "unresolved" if run.attempted else "not_assessed"
                 run.reason = "shared review budget exhausted"
             except ValueError as exc:

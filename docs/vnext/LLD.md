@@ -1,0 +1,65 @@
+# Low-level design — target contracts, not existing APIs
+Inspect existing Pydantic models and evolve with migrations/compatibility; do not duplicate blindly. Use pure domain functions and Protocol ports; infrastructure adapters depend inward. Existing canonical ReviewResult is authoritative output; plan schema migration rather than incompatible overwrite.
+
+## Domain and invariants
+| Contract | Minimum fields / invariants |
+|---|---|
+| Snapshot | repo identity, BASE/HEAD/comparison-base, content/diff/config hashes; immutable source |
+| SourceAnchor / SourceObservation | snapshot, side, revision, path, exact line range, file/excerpt hashes, completeness; validate against pinned source |
+| ChangeUnit / SymbolChange | old/new paths, hunk, symbols, change kind, clipped flag; added/deleted/renamed explicit |
+| ScopeItem | stable ID, planned/started/completed/failed/skipped/deferred, reason; fixed denominator |
+| DependencyEdge | source/target IDs, directed relationship, snapshot side, extractor version, anchor, resolution exact/inferred/ambiguous/unresolved |
+| ReviewBundle | changed units, required and optional observations, unresolved obligations, token budget |
+| Hypothesis | stable ID, category, changed anchor, trigger, expectation/authority, observed claim, proposed severity, missing questions |
+| VerificationObligation | hypothesis ID, scoped claim, required evidence, expected behavior source, selected method, deadline |
+| CheckSpec | check ID, target, test artifact hash, expected authority, execution profile, timeout, required fixture |
+| ExecutionResult | snapshot/check/environment hashes, outcome, exit, assertions, stdout/stderr artifact, duration, reached target, repetitions |
+| VerificationRecord | method/rule version, exact observation IDs, check result IDs, assumptions, replayability, validation outcome |
+| Finding | hypothesis, disposition, attribution, severity, anchors, evidence IDs, unresolved questions |
+| ReviewResult | schema, run identity, snapshots, execution health, policy decision, manifest, findings, unresolved leads, metrics |
+
+## Interfaces (illustrative)
+```python
+class RepositoryKnowledge(Protocol):
+    def lookup_symbol(self, snapshot_id: str, qualified_name: str) -> LookupResult: ...
+    def callers(self, snapshot_id: str, symbol_id: str) -> EdgeResult: ...
+    def callees(self, snapshot_id: str, symbol_id: str) -> EdgeResult: ...
+    def related_tests(self, snapshot_id: str, symbol_id: str) -> EdgeResult: ...
+class SourceReader(Protocol):
+    def read(self, snapshot_id: str, anchor: SourceAnchor) -> SourceObservation: ...
+class Verifier(Protocol):
+    async def verify(self, obligation: VerificationObligation) -> VerificationRecord: ...
+```
+Each result carries status (complete/partial/unavailable), exact side, limits, reason and provenance; no empty-list-as-proof. Graphify schema qualification in GRAPHIFY.md.
+
+## Implemented 01.1 contract boundary
+
+Canonical runtime output is schema2.5. `core/domain/finding_verification.py` extends the existing finding-verification records rather than adding another evidence store. `Outcome` retains its model-facing shape and is re-exported by `core/agent/semantic.py`. `BehavioralClaim` preserves raw trigger/expected/actual strings alongside optional authenticated structure and explicit unknowns. Concrete invocation inputs come from the existing bounded pure facts, not inference from ambiguous prose. New nested inputs use bounded canonical JSON text and reference tuples; `DomainRecord.frozen` alone does not freeze dictionaries. Existing `PureContractCheck` dictionaries remain compatible and are revalidated at source/serialization boundaries.
+
+`DispositionAssessment` separates work completion/failure/deferral, reported model conclusion, protocol validation, evidence validation, bounded semantic checking and final disposition. A completed C02 proof exchange can remain semantically unestablished and unresolved. Invalid C01/C03 refutations remain invalid, never rewritten into support. Requirement response assessments are stage-local; the serialized run assessment reflects final adjudication. Existing status strings remain compatibility projections, not proof labels.
+
+`VerificationAttempt` records actual invocations, including absent responses on provider failure. Returned text has full/retained hashes, length and clipping metadata at the existing16000-character retention cap. Deferral before an invocation creates no fake attempt. Current final model decisions must agree with their captured response and accepted attempt state; historical optional fields do not grant fresh eligibility.
+
+`FindingVerificationRecord` binds the claim fingerprint, snapshot, exact observation membership, behavior/origin references and method-specific payload. Model support is `source_supported`; narrow replayed rules are `bounded_source_rule`; bounded transitions with model-interpreted expectations are `bounded_transition_model_contract`; authenticated boolean shortcuts remain `source_heuristic`, not deterministic semantic proof. Duplicate-definition/external-CLI signal origins currently lack the required authenticated contract, so their unchanged predicates cannot produce a new promoted finding through the record adapter. They retain explicit unresolved/unsupported provenance. No runtime-confirmed producer is added.
+
+`SourceFindingVerifier` owns the existing record collection. Its compatibility verdict return stays VERIFIED/DISPROVED/UNCERTAIN. `verify_candidates` retains its survivors/drops interface and gains a method recorder for existing shortcuts. Every newly promoted product finding requires exactly one matching authenticated final record; candidate/verification ownership is one-to-one. `ReviewResult` checks both directions, method strength, claim identity and source references on construction/access/serialization. Pure replay also binds the signed trigger to its structured inputs through the existing bounded keyword-call parser. A valid quotation establishes authenticity, not semantic entailment.
+
+Historical schemas2.0–2.4 retain their versions, claims and display values; missing new provenance stays unknown. They are inspectable but not fresh product findings, publication plans or worker completion/recovery evidence. CLI incremental review carries them only as leads requiring revalidation. Schema2.5 cannot bypass its checks with a supplied legacy/migration flag. No historical predictions or scorer outputs are rewritten.
+
+Model-facing schemas, prompts,24 frozen request payloads, claim/finding fingerprint algorithms, verification predicates/budgets and deterministic policy remain compatible. The00D diagnostic sidecar remains optional, separate and nonauthoritative. This boundary prepares method-specific evidence for future verification; it adds no target-code execution, risk activation, retrieval redesign or provider change. Implementation evidence and intentional output changes: [01.1 task record](tasks/01.1-20261217T121837Z.md).
+
+## Orchestration
+1. Validate request, capture sealed snapshots, reconcile diff inventory; freeze scope before filtering. Avoid dirty source capture until atomicity tests exist.
+2. Compare Python AST definitions/module statements; classify signature/return/predicate/exception/async/resource/unknown. Renames and dynamic dispatch unresolved when ambiguous. Map risk to required dependency questions.
+3. Retrieve mandatory changed/base source and direct relevant contracts; resolve graph paths; exact/lexical fallback. Rank optional graph/lexical/semantic context, dedup by snapshot/path/span, budget tokens using provider tokenizer or conservative bound. If mandatory context cannot fit, split or record omission. No fixed top-k as sole scope authority.
+4. Rules produce typed diagnostics, structural leads or verified records depending on strength. Native semantic agent consumes leads with tracked admission; use structured hypothesis schema. Bounded tools, rounds, output, retries and deadline. Preserve valid rows on partial failure; separate attempt/survivor budgets. Keep raw hypotheses in opt-in sanitized trace.
+5. Investigation builds evidence questions; seek supporting and opposing reachable paths. Use exact HEAD for refutation and BASE for attribution. Source citation integrity != semantic entailment. LLM interpretation may be SOURCE_SUPPORTED but not automatically confirmed. Refute only scoped claim with valid counterevidence; passing test alone not refutation.
+6. Choose cheapest sound verifier: parser/rule/type/schema, bounded pure interpreter, independent targeted test. Derive boundary inputs from constants/predicates (e.g. 17/18/19), only supported semantics. Generated test needs justified expectation and actual target reach; identical spec across base/head, clean isolated state. Setup/collection errors or flaky checks inconclusive.
+7. Classify disposition: HYPOTHESIS, SOURCE_SUPPORTED, STATIC_CONFIRMED, RUNTIME_CONFIRMED, REFUTED, UNVERIFIED. Attribution: INTRODUCED, PRE_EXISTING, INTENDED_CHANGE, UNKNOWN. Separate severity. No verified record may be minted by LLM. Validate stored observation membership and hashes; authenticate from source where necessary.
+8. Policy: independently established introduced blocking finding -> BLOCK (even if other work partial, preserve status separately); failed required execution without blocker -> INCONCLUSIVE; missing required coverage/material concern -> NEEDS_REVIEW; otherwise NO_BLOCKERS_FOUND. Existing MERGE/COMMENT compatibility must be migrated/tested; never interpret no blockers as proof safe. Explicit user authorization for publication; verify live SHA.
+
+## Lifecycle and persistence
+Run: CREATED -> SNAPSHOTTING -> INDEXING -> PLANNING -> DISCOVERY -> INVESTIGATION -> VERIFICATION -> EVALUATION -> PERSISTED; terminal COMPLETE/PARTIAL/FAILED/CANCELLED. Task: PENDING/RUNNING/COMPLETED/FAILED/DEFERRED/CANCELLED. Terminal reasons required; preserve evidence before updating state. On restart, interrupted tasks marked incomplete; only reuse keyed by exact input/config/reviewer/check/environment hashes. Existing durable worker/checkpoint implementation first; SQLite if needed: runs, scope, tasks, hypotheses, findings, evidence, checks, executions, events, artifacts, policy_decisions. Foreign keys/unique IDs/transactions, append-only events, bounded content-addressed blobs. Model/graph caches include provider version and config; never cross snapshot reuse without validated invalidation.
+
+## API/CLI target
+CLI review committed/local/remote, explain/reproduce ID, doctor, JSON. Exact flags from current `--help`. Optional POST /v1/reviews -> 202 run ID; GET status/findings/coverage/report/events; POST cancel/reproduce; idempotency key bound to request identity; loopback/auth and registered workspace allowlist. MCP review_changes/get_status/get_findings/explain/reproduce, no arbitrary path or shell. Exit semantics target 0 complete no blockers, 1 block, 2 needs review, 3 inconclusive; document compatibility before changing. Treat canonical health as source of truth in harness, not exit code alone.

@@ -279,9 +279,12 @@ def _falsify_llm(cand: Candidate, llm: Optional[Callable[[str], str]], hunk: str
     return m.group(1).upper()
 
 
-def _drop(cand: Candidate, reason: str, dropped: List[dict]) -> None:
+def _drop(cand: Candidate, reason: str, dropped: List[dict], assessment=None) -> None:
+    from core.domain.finding_verification import DispositionAssessment, disposition_for
     cand.verify_status = "disproved" if reason in ("disproved", "not_a_defect") else "uncertain"
-    dropped.append({**cand.to_dict(), "drop_reason": reason})
+    assessment = assessment or (disposition_for("budget_exhausted",category="budget",code=reason) if reason == "verification_limit" else
+        DispositionAssessment(work_status="completed",disposition="unresolved",reason_category="unsupported",reason_code=reason))
+    dropped.append({**cand.to_dict(), "drop_reason": reason,"assessment":assessment.model_dump(mode="json")})
     print(f"[Verify] DROP reason={reason} file={cand.file} title={cand.title!r}")
 
 
@@ -293,6 +296,8 @@ def verify_candidates(
     client: Any = None,
     llm: Optional[Callable[[str], str]] = None,
     source_verifier: Optional[Callable[[Candidate, Optional[Bundle], List[str]], str]] = None,
+    source_check_recorder: Optional[Callable] = None,
+    verification_records=None,
 ) -> Tuple[List[Candidate], List[dict]]:
     """Return (verified survivors, dropped). Uncertain is not a comment."""
     kept: List[Candidate] = []
@@ -362,10 +367,10 @@ def verify_candidates(
                 continue
         from core.rules.python_contracts import proves_removed_zero_guard
         if index is not None and proves_removed_zero_guard(cand, index):
-            status = "VERIFIED"
+            status = source_check_recorder(cand,"removed_zero_guard",bundle,hints) if source_check_recorder else "VERIFIED"
             print(f"[Verify] deterministic=removed_zero_guard file={cand.file}")
         elif source_proves_config_regression(cand, index):
-            status = "VERIFIED"
+            status = source_check_recorder(cand,"config_lookup",bundle,hints) if source_check_recorder else "VERIFIED"
             impact = f"{cand.title or ''} {cand.claim or ''} {cand.actual or ''}"
             if not _HIGH_IMPACT_RE.search(impact):
                 cand.severity = "low"
@@ -374,20 +379,22 @@ def verify_candidates(
                 f"file={cand.file} title={cand.title!r}"
             )
         elif source_proves_duplicate_override(cand):
-            status = "VERIFIED"
+            status = source_check_recorder(cand,"duplicate_override",bundle,hints) if source_check_recorder else "VERIFIED"
             cand.severity = "medium"
             print(f"[Verify] deterministic=duplicate_definition_override file={cand.file} title={cand.title!r}")
         elif source_proves_external_cli_contract(cand):
-            status = "VERIFIED"
+            status = source_check_recorder(cand,"external_cli",bundle,hints) if source_check_recorder else "VERIFIED"
             cand.severity = "medium"
             print(f"[Verify] deterministic=external_cli_contract file={cand.file} title={cand.title!r}")
         else:
             status = source_verifier(cand, bundle, hints) if source_verifier is not None else _falsify_llm(cand, llm, hunk)
         if status == "DISPROVED":
-            _drop(cand, "disproved", dropped)
+            record = next((r for r in (verification_records or []) if r.candidate_id == cand.candidate_id),None)
+            _drop(cand, "disproved", dropped,record.assessment if record else None)
             continue
         if status != "VERIFIED":
-            _drop(cand, "unproven", dropped)
+            record = next((r for r in (verification_records or []) if r.candidate_id == cand.candidate_id),None)
+            _drop(cand, "unproven", dropped,record.assessment if record else None)
             continue
         if source_verifier is None and snippet_enforces_invariant(cand, hunk):
             _drop(cand, "not_a_defect", dropped)

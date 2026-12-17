@@ -40,7 +40,21 @@ def finding(**changes) -> ReviewFinding:
 
 
 def result(**changes) -> ReviewResult:
-    return replace(ReviewResult(decision="REQUEST_CHANGES", findings=[finding()],
+    from core.domain.finding_verification import FindingClaim, FindingDecision, FindingVerificationRecord, BehavioralClaim, VerificationAttempt, disposition_for
+    from core.domain.observations import SourceObservation, SourceCitation
+    claim = FindingClaim(file="app.py",symbol="",**{k:getattr(finding(),k) for k in ("claim","existing_code","invariant","violating_condition","expected","actual","execution_path")})
+    text="limit = 10"; digest=hashlib.sha256(text.encode()).hexdigest()
+    observation=SourceObservation(id="OBS-fixture",snapshot_id="c"*64,revision_sha="a"*40,revision_side="head",path="app.py",status="success",text=text,end_line=1,file_sha256=digest,excerpt_sha256=digest)
+    decision=FindingDecision(verdict="supported",checked_trigger=claim.violating_condition,rationale="Source-grounded scripted fixture",path_analysis="Direct module assignment",supporting_citations=(SourceCitation(observation_id=observation.id,start_line=1,end_line=1,quote=text),),counter_citations=(),missing_evidence=())
+    record=FindingVerificationRecord(id="FV-C1",candidate_id="C1",candidate_fingerprint=claim.fingerprint,claim=claim,
+        snapshot_id=observation.snapshot_id,verdict="supported",status="completed",reason="Scripted fixture, not model quality",
+        observation_refs=(observation.id,),decision=decision,prompt_version="fixture",behavior=BehavioralClaim.from_claim(claim),
+        assessment=disposition_for("completed","supported",protocol="valid",evidence="valid"),
+        attempts=(VerificationAttempt.capture("scripted fixture",json.dumps(decision.model_dump(mode="json")),1,"verification:final",
+            disposition_for("completed","supported",reported="supported",protocol="valid",evidence="valid")),))
+    selected=changes.pop("findings",[finding()])
+    selected=[replace(f,candidate_id="C1",verification_id=record.id,evidence_level=record.evidence_level) if f.verification_status=="verified" else f for f in selected]
+    return replace(ReviewResult(decision="REQUEST_CHANGES", findings=selected,source_observations=[observation],finding_verifications=[record] if any(f.verification_status=="verified" for f in selected) else [],
         target=ReviewTarget(repo="owner/repo", number=1, head_sha="a" * 40, base_sha="b" * 40,
                            diff_sha256=hashlib.sha256(DIFF.encode()).hexdigest()),
         health=ReviewHealth(status="completed"), inspection=ReviewCoverage(eligible=1, packed=1, inspected=1),
@@ -162,9 +176,9 @@ def test_dry_delivery_requires_no_network():
 def test_atomic_json_real_filesystem(tmp_path):
     path = tmp_path / "result.json"
     write_json_atomic(path, result().to_dict())
-    assert json.loads(path.read_text())["schema_version"] == "2.4"
+    assert json.loads(path.read_text())["schema_version"] == "2.5"
     with pytest.raises(ValueError): write_json_atomic(path, {"invalid": float("nan")})
-    assert json.loads(path.read_text())["schema_version"] == "2.4"
+    assert json.loads(path.read_text())["schema_version"] == "2.5"
     assert len(list(tmp_path.iterdir())) == 1
 
 

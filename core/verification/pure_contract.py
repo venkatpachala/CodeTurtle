@@ -9,6 +9,21 @@ from core.intelligence.behavior import build_behavior_context
 from core.intelligence.contract_question import question
 
 
+def direct_call_inputs(trigger, symbol):
+    """The existing bounded keyword-call parser, shared with record replay."""
+    try:
+        call=ast.parse(trigger,mode="eval").body
+        if not isinstance(call,ast.Call) or not isinstance(call.func,ast.Name) or call.func.id!=symbol or call.args:
+            return None
+        if len(trigger)>1000 or len(list(ast.walk(call)))>100:
+            return None
+        inputs={kw.arg:ast.literal_eval(kw.value) for kw in call.keywords if kw.arg is not None}
+        if len(inputs)!=len(call.keywords): return None
+    except (ValueError,SyntaxError,RecursionError):
+        return None
+    return inputs
+
+
 def supported_transition(candidate, bundle, provider, snapshot, observations):
     if bundle is None:
         return None
@@ -16,15 +31,8 @@ def supported_transition(candidate, bundle, provider, snapshot, observations):
                   and r.get("acceptance_criterion")==candidate.invariant]
     if len(requirements)!=1:
         return None
-    try:
-        call=ast.parse(candidate.violating_condition,mode="eval").body
-        if not isinstance(call,ast.Call) or not isinstance(call.func,ast.Name) or call.func.id!=candidate.symbol or call.args:
-            return None
-        if len(candidate.violating_condition)>1000 or len(list(ast.walk(call)))>100:
-            return None
-        inputs={kw.arg:ast.literal_eval(kw.value) for kw in call.keywords if kw.arg is not None}
-        if len(inputs)!=len(call.keywords): return None
-    except (ValueError,SyntaxError,RecursionError):
+    inputs=direct_call_inputs(candidate.violating_condition,candidate.symbol)
+    if inputs is None:
         return None
     context=build_behavior_context(provider,snapshot,[candidate.file])
     for group in context:

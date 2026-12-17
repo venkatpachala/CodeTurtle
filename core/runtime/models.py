@@ -206,6 +206,10 @@ class ReviewResult:
     finding_verifications: list[FindingVerificationRecord] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        if self.schema_version not in SUPPORTED_REVIEW_RESULT_SCHEMA_VERSIONS:
+            raise ValueError("unsupported review result schema")
+        if self.schema_version != REVIEW_RESULT_SCHEMA_VERSION:
+            self.approval_eligible = False
         self._validate_contract_links()
 
     @property
@@ -239,9 +243,23 @@ class ReviewResult:
             if snapshot_ids and observation.snapshot_id not in snapshot_ids:
                 raise ValueError("source observation does not match reviewed snapshot")
         _unique_ids((item.id for item in self.finding_verifications), "finding verification ID")
+        if self.schema_version == REVIEW_RESULT_SCHEMA_VERSION:
+            _unique_ids((item.candidate_id for item in self.finding_verifications), "candidate verification")
         for verification in self.finding_verifications:
             checked = FindingVerificationRecord.model_validate(verification)
             checked.validate_sources(observations)
+            if self.schema_version == REVIEW_RESULT_SCHEMA_VERSION:
+                checked.validate_current(observations)
+                if checked.heuristic_check is not None:
+                    expected_diff = (self.provenance.get("input_snapshot") or {}).get("diff_sha256") or self.target.diff_sha256
+                    if checked.heuristic_check.diff_sha256 != expected_diff:
+                        raise ValueError("heuristic verification differs from reviewed diff")
+                if checked.behavior:
+                    _require_known(checked.behavior.requirement_refs,requirement_ids,"explicit user requirement")
+                    if checked.behavior.expectation_authority == "explicit_requirement" and not all(
+                        next(r for r in self.requirements if r.id == ref).acceptance_criterion == checked.claim.invariant
+                        for ref in checked.behavior.requirement_refs):
+                        raise ValueError("behavior authority does not bind the exact requirement")
             if checked.contract_check is not None:
                 contract=checked.contract_check
                 if not any(r.id==contract.requirement_id and r.acceptance_criterion==contract.requirement_text for r in self.requirements):
@@ -315,6 +333,20 @@ class ReviewResult:
                 for ref in finding.evidence_ids
             ):
                 raise ValueError(f"verified finding {finding.id} requires supporting evidence for HEAD")
+        if self.schema_version == REVIEW_RESULT_SCHEMA_VERSION:
+            _unique_ids((finding.candidate_id for finding in verified), "product candidate verification")
+            _unique_ids((finding.verification_id for finding in verified), "product finding verification")
+            for finding in verified:
+                records = [r for r in self.finding_verifications if r.candidate_id == finding.candidate_id]
+                if len(records) != 1 or records[0].verdict != "supported" or records[0].status != "completed":
+                    raise ValueError("product finding requires its own supported verification record")
+                record = records[0]
+                if record.assessment is None or record.assessment.disposition != "source_supported":
+                    raise ValueError("product finding requires eligible verification disposition")
+                if finding.verification_id != record.id or finding.evidence_level != record.evidence_level:
+                    raise ValueError("finding verification identity or strength mismatch")
+                if record.behavior.hypothesis_refs and record.behavior.hypothesis_refs != (finding.hypothesis_id,):
+                    raise ValueError("verification hypothesis origin mismatch")
 
     @staticmethod
     def _is_product_finding(finding: ReviewFinding) -> bool:
@@ -323,6 +355,8 @@ class ReviewResult:
     @property
     def product_findings(self) -> List[ReviewFinding]:
         self._validate_contract_links()
+        if self.schema_version != REVIEW_RESULT_SCHEMA_VERSION:
+            return []
         return [finding for finding in self.findings if self._is_product_finding(finding)]
 
     @classmethod
@@ -336,7 +370,7 @@ class ReviewResult:
 
         data = {item.name: raw[item.name] for item in fields(cls) if item.name in raw}
         data.update(
-            schema_version=REVIEW_RESULT_SCHEMA_VERSION,
+            schema_version=raw["schema_version"],
             target=ReviewTarget.model_validate(raw.get("target", {})),
             health=ReviewHealth.model_validate(raw.get("health", {})),
             inspection=ReviewCoverage.model_validate(raw.get("inspection", {})),

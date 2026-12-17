@@ -7,6 +7,7 @@ from typing import Callable
 
 from core.agent.parse import parse_agent_document
 from core.domain.finding_verification import CLAIM_FIELDS, FindingClaim, FindingDecision, FindingVerificationRecord, VerificationAttempt
+from core.domain.finding_verification import BehavioralClaim, DispositionAssessment, Outcome, SourceHeuristicCheck, disposition_for, response_conclusion
 from core.domain.observations import SourceObservation
 from core.input.snapshot import GitSnapshotProvider, ReviewSnapshot
 from core.intent.observations import collect_observations
@@ -112,21 +113,23 @@ class SourceFindingVerifier:
                  context_paths: Callable[[Candidate, Bundle | None], tuple[str, ...]] | None = None,
                  generation_metadata: Callable[[], dict] = lambda: {},
                  source_rules: bool = False,
-                 contract_complete: Callable[[str], str] | None = None):
+                 contract_complete: Callable[[str], str] | None = None,
+                 requirement_origins: dict | None = None):
         self.provider, self.snapshot = provider, snapshot
         self.complete, self.budget = complete, budget
         self.context_paths = context_paths or (lambda candidate, bundle: (candidate.file,))
         self.generation_metadata = generation_metadata
         self.source_rules = source_rules
         self.contract_complete = contract_complete
+        self.requirement_origins = requirement_origins or {}
         self.records: list[FindingVerificationRecord] = []
         self.observations: dict[str, SourceObservation] = {}
 
     def verify(self, candidate: Candidate, bundle: Bundle | None, hints: list[str]) -> str:
-        fingerprint = candidate_fingerprint(candidate)
-        cid = candidate.candidate_id or fingerprint[:16]
-        common = {"id": f"FV-{cid}", "candidate_id": cid, "candidate_fingerprint": fingerprint,
-                  "claim": FindingClaim(**{name: getattr(candidate, name) for name in CLAIM_FIELDS}),
+        cid = candidate.candidate_id or "invalid"
+        fingerprint = None
+        common = {"id": f"FV-{cid}", "candidate_id": cid, "candidate_fingerprint": None,
+                  "claim": None,
                   "snapshot_id": self.snapshot.id if self.snapshot else None,
                   "prompt_version": FINDING_PROMPT_VERSION, "hints": tuple(hints)}
         attempts: list[VerificationAttempt] = []
@@ -134,7 +137,51 @@ class SourceFindingVerifier:
         decision, verdict, status, reason = None, "unresolved", "context_unavailable", "sealed source context unavailable"
         method, rule_id = "model", ""
         contract_check = None
+        phase, reported = "not_checked", None
+        assessment = None
+        provider_failed = False
+
+        def request(complete, prompt, attempt, stage, cap):
+            nonlocal provider_failed
+            try:
+                raw = str(diagnostic_call(lambda: complete(prompt), prompt, stage, output_cap=cap,
+                    candidate_id=cid, candidate_fingerprint=fingerprint, hypothesis_id=candidate.hypothesis_id,
+                    **({"bundle_id":candidate.bundle_id,"attempt":attempt} if stage == "verification:final" else {})))
+            except Exception:
+                provider_failed = True
+                attempts.append(VerificationAttempt.capture(prompt, None, attempt, stage,
+                    disposition_for("provider_error", category="provider")))
+                raise
+            attempts.append(VerificationAttempt.capture(prompt, raw, attempt, stage,
+                disposition_for("completed", reported=response_conclusion(raw))))
+            return raw
         try:
+            try:
+                raw_claim = {name: getattr(candidate,name) for name in CLAIM_FIELDS}
+                invalid_types = []
+                def invalid(value):
+                    invalid_types.append(type(value).__name__)
+                    return {"unsupported_type":type(value).__name__}
+                encoded = json.dumps(raw_claim,sort_keys=True,default=invalid)
+                common["raw_claim_sha256"] = hashlib.sha256(encoded.encode()).hexdigest()
+                if invalid_types:
+                    common["raw_claim_encoding"] = "unsupported_types"
+                    raise ValueError("non-JSON claim input")
+                claim = FindingClaim(**raw_claim)
+            except (ValueError,TypeError,RecursionError):
+                common.setdefault("raw_claim_encoding","unsupported_types" if "raw_claim_sha256" not in common else "json")
+                common.setdefault("raw_claim_sha256",hashlib.sha256(b"unserializable claim input").hexdigest())
+                status, reason = "invalid_claim", "candidate claim failed structural validation"
+                return "UNCERTAIN"
+            fingerprint = claim.fingerprint
+            if not candidate.candidate_id:
+                cid = fingerprint[:16]
+                common.update(id=f"FV-{cid}", candidate_id=cid)
+            common.update(claim=claim, candidate_fingerprint=fingerprint,
+                          behavior=BehavioralClaim.from_claim(claim,hypothesis_id=candidate.hypothesis_id))
+            origin = self.requirement_origins.get(candidate.hypothesis_id)
+            if origin is not None and origin.acceptance_criterion == claim.invariant:
+                common["behavior"] = common["behavior"].model_copy(update={"requirement_refs":(origin.id,),"expectation_authority":"explicit_requirement"})
             if self.provider is None or self.snapshot is None:
                 return "UNCERTAIN"
             paths = tuple(dict.fromkeys((candidate.file, *self.context_paths(candidate, bundle))))
@@ -169,13 +216,21 @@ options, or unknown if the requirement is insufficient. Use the supplied input
 facts. No revision, candidate verdict or earlier model answer is provided.
 Return only schema JSON.\nPACKAGE\n"""+json.dumps(transition["package"])
                     self.budget.reserve(prompt, lane="verification")
-                    raw=str(diagnostic_call(lambda: self.contract_complete(prompt), prompt, "verification:contract",
-                        output_cap=400,candidate_id=cid,candidate_fingerprint=fingerprint,hypothesis_id=candidate.hypothesis_id))
-                    attempts.append(VerificationAttempt(prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(),response=raw[:16000],attempt=1))
-                    if self.generation_metadata().get("output_truncated"):
+                    raw=request(self.contract_complete,prompt,1,"verification:contract",400)
+                    if self.generation_metadata().get("output_truncated") or len(raw)>16000:
                         status,reason="invalid_response","contract challenge response truncated"
+                        assessment=disposition_for(status,protocol="schema_invalid",category="schema",code="contract_output_truncated")
+                        attempts[-1]=attempts[-1].model_copy(update={"assessment":assessment})
                         return "UNCERTAIN"
-                    answer=ContractAnswer.model_validate(parse_agent_document(raw))
+                    try:
+                        answer=ContractAnswer.model_validate(parse_agent_document(raw))
+                    except ValueError as exc:
+                        status,reason="invalid_response",str(exc)[:1200]
+                        assessment=disposition_for(status,protocol="schema_invalid",category="schema")
+                        attempts[-1]=attempts[-1].model_copy(update={"assessment":assessment})
+                        return "UNCERTAIN"
+                    reported = answer.selected
+                    attempts[-1] = attempts[-1].model_copy(update={"assessment":disposition_for("completed",reported=reported,protocol="valid")})
                     selected=transition["options"].get(answer.selected)
                     if selected!=candidate.expected:
                         status,reason="completed","fresh contract challenge is unknown or disagrees; no verified refutation"
@@ -183,6 +238,14 @@ Return only schema JSON.\nPACKAGE\n"""+json.dumps(transition["package"])
                     requirement=transition["requirement"]
                     contract_check=PureContractCheck(requirement_id=requirement["id"],requirement_text=candidate.invariant,
                         required_value=selected,inputs=transition["fact"]["inputs"],selected_option=answer.selected,options=transition["options"])
+                    fact = transition["fact"]
+                    if max(len(fact[s]["value"]) for s in ("base","head")) <= 120:
+                        common["behavior"] = BehavioralClaim(raw_trigger=claim.violating_condition,raw_expected=claim.expected,raw_actual=claim.actual,
+                            trigger_kind="direct_invocation",symbol=claim.symbol,
+                            inputs_json=json.dumps(fact["inputs"],sort_keys=True,separators=(",",":"),ensure_ascii=False),
+                            expected=Outcome(**fact["base"],property="result"),actual=Outcome(**fact["head"],property="result"),
+                            actual_basis="bounded_calculation",requirement_refs=(requirement["id"],),expectation_authority="explicit_requirement",
+                            hypothesis_refs=(candidate.hypothesis_id,) if candidate.hypothesis_id else ())
                     decision=FindingDecision(verdict="supported",checked_trigger=candidate.violating_condition,
                         rationale="Fresh neutral specification interpretation agrees with the expected value. "+answer.reason,
                         path_analysis="Bounded pure-expression replay establishes BASE/HEAD results for this exact direct call; this is not test execution.",
@@ -205,27 +268,40 @@ Return only schema JSON.\nPACKAGE\n"""+json.dumps(transition["package"])
                     status, reason = "context_unavailable", "verification prompt exceeds character admission cap"
                     return "UNCERTAIN"
                 self.budget.reserve(prompt, lane="verification")
-                raw = str(diagnostic_call(lambda: self.complete(prompt), prompt, "verification:final", output_cap=1400,
-                    candidate_id=cid, candidate_fingerprint=fingerprint, hypothesis_id=candidate.hypothesis_id,
-                    bundle_id=candidate.bundle_id, attempt=attempt))
-                attempts.append(VerificationAttempt(prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
-                                                     response=raw[:16_000], attempt=attempt))
+                raw = request(self.complete,prompt,attempt,"verification:final",1400)
+                reported = response_conclusion(raw)
+                phase = "schema_invalid"
                 try:
                     if self.generation_metadata().get("output_truncated"):
                         raise ValueError("provider ended verification at the output token limit")
                     if len(raw) > 16_000:
                         raise ValueError("verification response exceeds output cap")
-                    decision = FindingDecision.model_validate(parse_agent_document(raw))
+                    phase = "parse_invalid"
+                    document = parse_agent_document(raw)
+                    phase = "schema_invalid"
+                    try:
+                        decision = FindingDecision.model_validate(document)
+                    except ValueError as exc:
+                        if hasattr(exc,"errors") and any(e["loc"] == () for e in exc.errors()):
+                            phase = "relational_invalid"
+                        raise
+                    phase = "valid"
                     validate_finding_decision(decision, candidate, {obs.id: obs for obs in observations}, gaps)
                     emit("validation.accepted", stage="verification:final", candidate_id=cid,
                          candidate_fingerprint=fingerprint, attempt=attempt, model_verdict=decision.verdict,
                          semantic_consistency="unknown")
                     verdict, status, reason = decision.verdict, "completed", decision.rationale
+                    assessment = disposition_for(status,verdict,reported=reported,protocol="valid",evidence="valid")
+                    attempts[-1] = attempts[-1].model_copy(update={"assessment":assessment})
                     return {"supported": "VERIFIED", "refuted": "DISPROVED", "unresolved": "UNCERTAIN"}[verdict]
                 except ValueError as exc:
                     rejection("verification:final", exc, candidate_id=cid, candidate_fingerprint=fingerprint, attempt=attempt)
                     decision = None
                     status, reason = "invalid_response", str(exc)[:1200]
+                    assessment = disposition_for(status,reported=reported,protocol=phase,
+                        evidence="invalid" if phase == "valid" else "not_checked",
+                        category="citation" if phase == "valid" else "relational" if phase == "relational_invalid" else "parse" if phase == "parse_invalid" else "schema")
+                    attempts[-1] = attempts[-1].model_copy(update={"assessment":assessment})
                     package["protocol_repair"] = {"validation_error": reason, "previous_response": raw[:16_000]}
             return "UNCERTAIN"
         except BudgetExceeded:
@@ -234,13 +310,77 @@ Return only schema JSON.\nPACKAGE\n"""+json.dumps(transition["package"])
         except (RuntimeError, OSError, TimeoutError) as exc:
             status, reason = "provider_error", f"verification request failed: {type(exc).__name__}"
             return "UNCERTAIN"
+        except ValueError as exc:
+            if provider_failed:
+                status,reason="provider_error",f"verification request failed: {type(exc).__name__}"
+                decision,verdict=None,"unresolved"
+                return "UNCERTAIN"
+            status,reason="invalid_response",str(exc)[:1200]
+            decision,verdict=None,"unresolved"
+            assessment=disposition_for(status,protocol="valid",evidence="invalid",category="claim")
+            return "UNCERTAIN"
         except Exception as exc:
-            status, reason = "internal_error", f"verification failed: {type(exc).__name__}"
+            decision,verdict=None,"unresolved"
+            status, reason = ("provider_error" if provider_failed else "internal_error"), f"verification failed: {type(exc).__name__}"
             return "UNCERTAIN"
         finally:
+            if assessment is None or status not in {"completed","invalid_response"}:
+                assessment = disposition_for(status,verdict,reported=reported,
+                    protocol="valid" if status == "completed" else "not_checked",
+                    evidence="valid" if status == "completed" and verdict != "unresolved" else "incomplete" if status == "context_unavailable" else "not_checked",
+                    category={"invalid_claim":"claim","budget_exhausted":"budget","provider_error":"provider","internal_error":"internal","context_unavailable":"context"}.get(status,"unknown"))
+            if method == "source_rule":
+                assessment = assessment.model_copy(update={"semantic_check":"bounded_supported" if verdict == "supported" else "bounded_refuted"})
             self.records.append(FindingVerificationRecord(**common, verdict=verdict, status=status,
                 reason=reason, observation_refs=tuple(obs.id for obs in observations), decision=decision,
-                attempts=tuple(attempts), verification_method=method, source_rule_id=rule_id,contract_check=contract_check))
+                attempts=tuple(attempts), verification_method=method, source_rule_id=rule_id,contract_check=contract_check,
+                assessment=assessment))
+
+    def record_source_check(self, candidate, predicate, bundle, hints):
+        """Authenticate the actual shortcut inputs; never fabricate an LLM decision."""
+        try:
+            FindingClaim(**{k:getattr(candidate,k) for k in CLAIM_FIELDS})
+        except (ValueError,TypeError):
+            result = self.verify(candidate,bundle,hints)
+            self.records[-1] = self.records[-1].model_copy(update={"verification_method":"source_heuristic","heuristic_id":predicate})
+            return result
+        if self.provider is None or self.snapshot is None:
+            claim = FindingClaim(**{k:getattr(candidate,k) for k in CLAIM_FIELDS})
+            cid = candidate.candidate_id or claim.fingerprint[:16]
+            self.records.append(FindingVerificationRecord(id=f"FV-{cid}",candidate_id=cid,candidate_fingerprint=claim.fingerprint,
+                claim=claim,behavior=BehavioralClaim.from_claim(claim),status="context_unavailable",reason="Sealed shortcut source unavailable",
+                verification_method="source_heuristic",heuristic_id=predicate,prompt_version=FINDING_PROMPT_VERSION,
+                assessment=disposition_for("context_unavailable",category="context")))
+            return "UNCERTAIN"
+        claim = FindingClaim(**{k:getattr(candidate,k) for k in CLAIM_FIELDS})
+        cid = candidate.candidate_id or claim.fingerprint[:16]
+        observations, gaps = collect_observations(self.provider,self.snapshot,(candidate.file,))
+        self.observations.update({o.id:o for o in observations})
+        try:
+            if gaps:
+                raise ValueError("source heuristic input capture incomplete")
+            diff = self.provider.diff(self.snapshot)
+            check = SourceHeuristicCheck(predicate=predicate,candidate_json=json.dumps(candidate.to_dict(),sort_keys=True),
+                diff_text=diff,diff_sha256=self.snapshot.diff_sha256)
+            record = FindingVerificationRecord(id=f"FV-{cid}",candidate_id=cid,candidate_fingerprint=claim.fingerprint,
+                claim=claim,behavior=BehavioralClaim.from_claim(claim,hypothesis_id=candidate.hypothesis_id),snapshot_id=self.snapshot.id,
+                verdict="supported",status="completed",reason="Existing source heuristic accepted its authenticated scoped inputs; semantic entailment remains unestablished.",
+                observation_refs=tuple(o.id for o in observations),verification_method="source_heuristic",
+                heuristic_id=predicate,
+                prompt_version=FINDING_PROMPT_VERSION,heuristic_check=check,
+                assessment=disposition_for("completed","supported",protocol="valid",evidence="valid"))
+            record.validate_current(self.observations)
+        except (ValueError,OSError,RuntimeError):
+            record = FindingVerificationRecord(id=f"FV-{cid}",candidate_id=cid,candidate_fingerprint=claim.fingerprint,
+                claim=claim,behavior=BehavioralClaim.from_claim(claim),snapshot_id=self.snapshot.id,status="context_unavailable",
+                reason="Source heuristic inputs could not be authenticated",observation_refs=tuple(o.id for o in observations),
+                prompt_version=FINDING_PROMPT_VERSION,verification_method="source_heuristic",heuristic_id=predicate,
+                assessment=disposition_for("context_unavailable",category="unsupported" if predicate in {"duplicate_override","external_cli"} else "context",
+                    code="unvalidated_signal_origin" if predicate in {"duplicate_override","external_cli"} else "source_input_unavailable"))
+            self.records.append(record)
+            return "UNCERTAIN"
+        self.records.append(record)
+        return "VERIFIED"
 
     @staticmethod
     def _view(observation: SourceObservation) -> dict:

@@ -29,6 +29,29 @@ pytestmark = pytest.mark.skipif(not FROZEN.is_dir(), reason="requires preserved 
 def normalize_historical(value):
     """Only historical clocks, random run IDs and reviewer identity may differ."""
     value = json.loads(json.dumps(value))
+    if value["schema_version"] == "2.5":
+        value["schema_version"] = "2.4"  # Approved output version change only.
+        for record in value["finding_verifications"]:
+            assert record["assessment"] and record["behavior"]
+            for key in ("behavior","assessment","raw_claim_sha256","heuristic_check","heuristic_id","raw_claim_encoding"):
+                record.pop(key,None)
+            for attempt in record["attempts"]:
+                assert attempt["assessment"] and attempt["response_sha256"]
+                for key in ("stage","assessment","response_sha256","response_characters","retained_sha256","response_clipped"):
+                    attempt.pop(key)
+        for run in value["agent_runs"]:
+            for row in run["contract_assessments"]:
+                row.pop("assessment",None)
+            for row in run["proof_runs"]:
+                row.pop("assessment",None)
+                row.pop("attempts",None)
+        for run in value["provenance"]["requirement_runs"]:
+            run.pop("assessment")
+            for response in run["responses"]:
+                response.pop("assessment",None)
+                response.pop("capture",None)
+        for row in value["dropped"]:
+            row.pop("assessment",None)
     value.pop("run_id")
     value.pop("timing")
     value["provenance"].pop("reviewer_commit")
@@ -140,6 +163,22 @@ def test_frozen_native_requests_and_results_are_identical_with_diagnostics(case,
                 return [s for i, (x, y) in enumerate(zip(a, b)) for s in differences(x, y, f"{path}[{i}]")]
             return [] if a == b else [path]
         assert outputs[0] == outputs[1] == outputs[2], differences(outputs[0], outputs[1])
+        if case in {"C01","C03"}:
+            final=outputs[0]["finding_verifications"][0]
+            assert final["assessment"]["reported_conclusion"]=="refuted"
+            assert final["assessment"]["protocol_status"]=="relational_invalid"
+            assert final["assessment"]["disposition"]=="invalid"
+            assert outputs[0]["provenance"]["requirement_runs"][0]["assessment"]["disposition"]=="unresolved"
+        if case=="C02":
+            proof=outputs[0]["agent_runs"][0]["proof_runs"][0]
+            assert proof["assessment"]["work_status"]=="completed"
+            assert proof["assessment"]["reported_conclusion"]=="violation_refuted"
+            assert proof["assessment"]["semantic_check"]=="not_established"
+            assert proof["assessment"]["disposition"]=="unresolved"
+        if case=="C05":
+            behavior=outputs[0]["finding_verifications"][0]["behavior"]
+            assert behavior["trigger_kind"]=="unknown" and behavior["inputs_json"] is None
+            assert behavior["raw_trigger"]=='len(text.encode("utf-8")) <= limit'
         assert normalize_historical(outputs[0]) == normalize_historical(original), differences(normalize_historical(outputs[0]), normalize_historical(original))
         assert diagnostics["status"] == "recorded", diagnostics
         events = diagnostics["events"]

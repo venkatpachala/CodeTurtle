@@ -714,7 +714,8 @@ class ReviewRuntime:
                                and self.verification_llm is None and self.llm is None else None)
         source_verifier = SourceFindingVerifier(verification_inputs, verification_snapshot,
             structured_completion, self.budget, finding_context_paths, lambda: finding_generation_metadata,
-            source_rules=self.finding_source_rules and not static_only, contract_complete=native_contract_check)
+            source_rules=self.finding_source_rules and not static_only, contract_complete=native_contract_check,
+            requirement_origins={r.id:r.requirement for r in requirement_runs})
 
         def verify_completion(prompt: str) -> str:
             if static_only:
@@ -729,6 +730,8 @@ class ReviewRuntime:
             if settings.verification_enabled:
                 verified_cands, vdrop = verify_candidates(
                     [c for c, _ in survivors], index=index, bundles=bundles, client=client,
+                    source_check_recorder=source_verifier.record_source_check,
+                    verification_records=source_verifier.records,
                     llm=verify_completion,
                     source_verifier=(lambda candidate, bundle, hints: "UNCERTAIN" if static_only
                                      else source_verifier.verify(candidate, bundle, hints))
@@ -758,6 +761,19 @@ class ReviewRuntime:
         review_findings: List[ReviewFinding] = []
         finding_counter = 0
         for cand in verified_cands:
+            from core.verification.source_verifier import candidate_fingerprint
+            records = [r for r in source_verifier.records if r.candidate_id == cand.candidate_id
+                       and r.candidate_fingerprint == candidate_fingerprint(cand) and r.verdict == "supported"
+                       and r.status == "completed" and r.assessment and r.assessment.disposition == "source_supported"]
+            if len(records) != 1:
+                from core.domain.finding_verification import disposition_for
+                cand.verify_status = "uncertain"
+                dropped.append({**cand.to_dict(),"drop_reason":"verification_provenance_missing",
+                    "assessment":disposition_for("context_unavailable",category="snapshot",code="verification_provenance_missing").model_dump(mode="json")})
+                self.stage_errors.append(StageOutcome(stage="verification_provenance",status="degraded",code="record_missing"))
+                continue
+            record = records[0]
+            record.validate_current(source_verifier.observations)
             ln = position_candidate(cand, index)
             if ln is None:
                 ln = line_by_id.get(id(cand))
@@ -767,7 +783,7 @@ class ReviewRuntime:
             finding_counter += 1
             fid = f"F-{finding_counter:03d}"
             cid = getattr(cand, "_candidate_id", "?")
-            rf = ReviewFinding.from_candidate_and_comment(cand, int(ln or 0), finding_id=fid, candidate_id=cid)
+            rf = ReviewFinding.from_candidate_and_comment(cand, int(ln or 0), finding_id=fid, candidate_id=cid,verification_record=record)
             trace.keep(cid, STAGE_FINAL, cand, ln)
             review_findings.append(rf)
 
@@ -936,8 +952,9 @@ class ReviewRuntime:
             for finding in review_findings:
                 if finding.candidate_id != record.candidate_id:
                     continue
-                for citation in record.decision.supporting_citations:
-                    observation = observation_index[citation.observation_id]
+                support_refs = [c.observation_id for c in record.decision.supporting_citations] if record.decision else [ref for ref in record.observation_refs if observation_index[ref].revision_side == "head"]
+                for ref in support_refs:
+                    observation = observation_index[ref]
                     eid = "EF-" + hashlib.sha256(f"{record.id}:{observation.id}".encode()).hexdigest()[:24]
                     if eid in finding.evidence_ids:
                         continue
@@ -946,7 +963,7 @@ class ReviewRuntime:
                         content_hash=observation.excerpt_sha256, revision_sha=observation.revision_sha,
                         revision_side=observation.revision_side, observation_refs=(observation.id,),
                         supports_claim_refs=(finding.id,),
-                        limitations=("Source-grounded model verification; not execution or formal proof.",)))
+                        limitations=(f"Verification basis: {record.evidence_level}; no execution or general proof.",)))
                     finding.evidence_ids.append(eid)
         unresolved.extend({"requirement_id": item.requirement_id, "reason": item.reason}
                           for item in requirement_assessments if item.status in {"unverified", "not_assessed"})

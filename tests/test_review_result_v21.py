@@ -33,6 +33,7 @@ DIGEST = "c" * 64
 @pytest.fixture
 def linked_review():
     return ReviewResult(
+        schema_version="2.4",  # Historical domain fixture, never fresh product eligibility.
         target=ReviewTarget(base_sha=BASE, head_sha=HEAD),
         intent_sources=[
             IntentSource(
@@ -68,7 +69,7 @@ def linked_review():
 
 def test_v21_defaults_are_additive():
     data = ReviewResult().to_dict()
-    assert data["schema_version"] == "2.4"
+    assert data["schema_version"] == "2.5"
     for field in ("intent_sources", "requirements", "requirement_assessments", "investigations", "evidence"):
         assert data[field] == []
     assert data["requirement_coverage"]["total"] == 0
@@ -202,7 +203,8 @@ def test_confirmed_investigation_can_link_a_verified_finding(linked_review):
         claim_refs=("F1",), evidence_refs=("E1",),
     )
     result = replace(linked_review, findings=[finding], investigations=[investigation], evidence=[evidence])
-    assert result.to_dict()["product_findings"][0]["evidence_ids"] == ["E1"]
+    assert result.to_dict()["findings"][0]["evidence_ids"] == ["E1"]
+    assert result.product_findings == []  # Historical evidence is displayed, not promoted.
     with pytest.raises(ValueError, match="verified finding F1 requires supporting evidence"):
         replace(result, findings=[replace(finding, evidence_ids=[])])
 
@@ -212,6 +214,7 @@ def test_legacy_payload_upgrades_with_no_loss_of_review_data():
     candidate_id = trace.next_candidate_id()
     trace.keep(candidate_id, "final", line=1)
     review = ReviewResult(
+        schema_version="2.0",
         findings=[ReviewFinding(
             id="F1", title="Title", claim="Claim", file="app.py", line=1,
             verification_status="verified", evidence=["app.py#L1"],
@@ -242,7 +245,7 @@ def test_null_decision_survives_cli_and_legacy_adapter(tmp_path, status):
     pipeline = ReviewPipeline()
     pipeline._write_failure_json(str(output), "fixture", skipped=status == "skipped")
     data = json.loads(output.read_text(encoding="utf-8"))
-    assert data["schema_version"] == "2.4"
+    assert data["schema_version"] == "2.5"
     assert data["decision"] is None
     assert data["health"]["status"] == status
     assert data["review_comments"] == []
@@ -260,7 +263,7 @@ def test_cli_diagnostics_and_benchmark_product_output_stay_separate(tmp_path):
     path = tmp_path / "review.json"
     pipeline._write_benchmark_json(str(path))
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert data["schema_version"] == "2.4"
+    assert data["schema_version"] == "2.5"
     assert data["decision"] is None
     assert data["findings"] == data["review_comments"] == []
     assert data["diagnostic_findings"] == [finding.to_dict()]

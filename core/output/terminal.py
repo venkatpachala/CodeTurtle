@@ -114,5 +114,9 @@ def render_result_terminal(result, *, console=None, show_uncertain: bool = False
     con.print(f"Reasons: {', '.join(result.policy_reasons or [result.policy_reason])}")
     if result.unresolved:
         con.print(f"Unresolved investigations: {len(result.unresolved)}; human review required")
-    render_findings_terminal(result.findings if show_uncertain else result.product_findings,
+    from core.review.contract import REVIEW_RESULT_SCHEMA_VERSION
+    historical = result.schema_version != REVIEW_RESULT_SCHEMA_VERSION
+    if historical:
+        con.print("Historical review: unqualified provenance; findings require revalidation.")
+    render_findings_terminal(result.findings if show_uncertain or historical else result.product_findings,
                              console=con, show_uncertain=show_uncertain)

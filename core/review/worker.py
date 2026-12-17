@@ -45,6 +45,9 @@ def terminate_tree(process):
 
 def _validate(path: Path, payload: dict) -> dict:
     result = ReviewResult.from_dict(json.loads(path.read_text(encoding="utf-8")))
+    from core.review.contract import REVIEW_RESULT_SCHEMA_VERSION
+    if result.schema_version != REVIEW_RESULT_SCHEMA_VERSION:
+        raise ValueError("historical review cannot qualify current worker completion")
     snapshot = result.provenance.get("input_snapshot") or {}
     if (result.target.base_sha != payload["base_sha"] or result.target.head_sha != payload["head_sha"]
             or snapshot.get("repository_identity") != payload["repo"] or snapshot.get("diff_sha256") != payload["diff_sha256"]):

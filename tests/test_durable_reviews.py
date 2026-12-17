@@ -128,7 +128,8 @@ def test_worker_enforces_deadline_and_records_failure(repository):
     assert result["error"] == "worker_deadline_exceeded"
 
 
-def test_worker_recovers_completed_artifact_after_crash_before_commit(repository, monkeypatch):
+@pytest.mark.parametrize('version',['2.0','2.1','2.2','2.3','2.4','2.5'])
+def test_worker_recovers_completed_artifact_after_crash_before_commit(repository, monkeypatch,version):
     from core.review.worker import work_once
     import core.review.worker as worker
     root,base=repository;db=root/"recovery.db";runner=CliRunner()
@@ -138,9 +139,16 @@ def test_worker_recovers_completed_artifact_after_crash_before_commit(repository
     artifact=db.parent/"artifacts"/job_id/"attempt-1"/"review.json";artifact.parent.mkdir(parents=True)
     completed=runner.invoke(app,["review-local","--repo",str(root),"--base",base,"--static-only","--json-output",str(artifact)])
     assert completed.exit_code==0,completed.output
+    data=json.loads(artifact.read_text());data['schema_version']=version
+    artifact.write_text(json.dumps(data))
     with queue.transaction() as connection:
         connection.execute("UPDATE jobs SET lease=0 WHERE id=?",(job_id,))
-    monkeypatch.setattr(worker.subprocess,"Popen",lambda *a,**k:pytest.fail("completed immutable artifact should be recovered without another child"))
+    if version=='2.5':
+        monkeypatch.setattr(worker.subprocess,"Popen",lambda *a,**k:pytest.fail("completed immutable artifact should be recovered without another child"))
     recovered=work_once(queue)
     assert recovered["state"]=="succeeded" and recovered["attempt"]==2
-    assert recovered["artifact"]==str(artifact)
+    if version=='2.5':
+        assert recovered["artifact"]==str(artifact)
+    else:
+        assert recovered["artifact"]!=str(artifact)  # Historical completion is revalidated by a fresh static child.
+        assert json.loads(Path(recovered['artifact']).read_text())['schema_version']=='2.5'

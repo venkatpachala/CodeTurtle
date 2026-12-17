@@ -119,6 +119,7 @@ class ReviewFinding:
     hypothesis_id: Optional[str] = None
     evidence_level: str = "structured"
     evidence_ids: List[str] = field(default_factory=list)
+    verification_id: Optional[str] = None
 
     @property
     def fingerprint(self) -> str:
@@ -188,6 +189,7 @@ class ReviewFinding:
             "blocking": self.blocking,
             "hypothesis_id": self.hypothesis_id,
             "evidence_level": self.evidence_level,
+            "verification_id": self.verification_id,
             "title": self.title,
             "claim": self.claim,
             "file": self.file,
@@ -228,6 +230,7 @@ class ReviewFinding:
         *,
         finding_id: str = "",
         candidate_id: str = "",
+        verification_record: Any = None,
     ) -> "ReviewFinding":
         """Promote a verified Candidate+line into a ReviewFinding.
 
@@ -269,7 +272,8 @@ class ReviewFinding:
             kind=str(getattr(cand, "kind", "defect")),
             blocking=str(getattr(cand, "severity", "medium")).lower() in {"medium", "high", "critical", "blocking"},
             hypothesis_id=getattr(cand, "hypothesis_id", None),
-            evidence_level="statically_substantiated" if verification_status == "verified" else "structured",
+            evidence_level=verification_record.evidence_level if verification_record is not None else "legacy_unknown" if verification_status == "verified" else "structured",
+            verification_id=verification_record.id if verification_record is not None else None,
         )
 
 

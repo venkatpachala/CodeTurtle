@@ -49,6 +49,10 @@ def should_post(*, dry_run: bool, comment: bool) -> bool:
 
 def build_publication_plan(result: ReviewResult, *, full_diff: str,
                            approve: bool = False, inline_max: int = 8) -> PublicationPlan:
+    from core.review.contract import REVIEW_RESULT_SCHEMA_VERSION
+    if result.schema_version != REVIEW_RESULT_SCHEMA_VERSION:
+        raise ValueError("historical review requires revalidation before publication")
+    result._validate_contract_links()
     if result.decision is None or result.health.status in {"failed", "skipped"}:
         raise ValueError("analysis has no publishable verdict")
     if result.decision not in {"MERGE", "COMMENT", "REQUEST_CHANGES"}:
