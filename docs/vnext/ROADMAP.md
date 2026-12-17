@@ -2,7 +2,7 @@
 
 Phase gates are sequential for dependent changes; benchmark and documentation work continuous. Dates are not deadlines guaranteed by Codex. Start from actual existing code. Narrow preview before broad scope.
 
-Owner update,2026-12-17: Phase00 exploratory work is closed. Task01.1 (evidence, behavioral and verification disposition contracts) precedes the earlier01A–01D sequence. Its implementation and deterministic validation are recorded in [01.1](tasks/01.1-20261217T121837Z.md), pending owner acceptance. Accepted00D is checkpointed at332037f;01.1 remains uncommitted. No automatic01.2 transition or new model experiment is authorized.
+Owner update,2026-12-17: Phase00 exploratory work is closed. Phase01.1 is owner ACCEPTED and checkpointed as55c9362. Owner-approved01.2 evidence transport is implemented with deterministic validation complete, awaiting implementation acceptance; it remains uncommitted. The earlier01A–01D sequence is not automatically started. No new model experiment or01.3 is authorized.
 
 | Phase | Work | Objective |
 |---|---|---|
@@ -17,3 +17,6 @@ Owner update,2026-12-17: Phase00 exploratory work is closed. Task01.1 (evidence,
 | 08 | [Runtime hardening](phases/08-runtime.md) | Consolidate existing worker and checkpoints; do not build new scheduler blindly. |
 | 09 | [Developer integration](phases/09-integration.md) | Make core workflow installable and usable. |
 | 10 | [Evaluation and release](phases/10-release.md) | Ship a measured technical preview if gates permit. |
+
+### Scoped01.2 implementation checkpoint
+Owner approved Evidence and Requirement Transport. Schema2.6 references/resolution, original authority/applicability, bounded fact identity and cold-resume reauthentication are implemented; deterministic validation passed815 tests/5existingDocker skips, exact CI468passed/5skips overlapping, five helps0; independent findings resolved in the [task record](tasks/01.2-20261217-implementation.md). Stop for implementation acceptance; no automatic01.3. No inference, model/context/dependency/policy or Graphify change.

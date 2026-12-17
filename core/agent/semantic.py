@@ -437,16 +437,38 @@ def run_semantic(agent, bundle, tools):
                 if not result.get("error"):
                     relevant.append(item)
                     spans.extend(evidence_spans(item, anchor, hyp.symbol))
+        view = getattr(tools, 'evidence_view', None)
+        resolved = None
+        if view is not None:
+            from core.review.evidence_transport import resolve_evidence_context
+            selected_context = contract_context([lead.symbol])
+            lexical_paths = [m['path'] for group in selected_context for m in group.get('matches', ()) if m.get('path') and m['path'] != hyp.file][:2]
+            allowed = tuple(dict.fromkeys((hyp.file, *[p for r in bundle.requirements if hyp.file in r.get('paths', ()) for p in (*r.get('paths', ()), *r.get('context_paths', ()))], *lexical_paths)))
+            from core.intent.observations import collect_observations
+            additional, additional_gaps = collect_observations(view.provider, view.snapshot,
+                tuple(p for p in allowed if p != hyp.file), max_chars=6000)
+            view.register(additional)
+            tools.source_observations.update({o.id:o for o in additional})
+            hyp.evidence_context = view.context(allowed, bundle_id=bundle.id, origin_id=hyp.id, requirement_paths=(hyp.file,),
+                observations=tuple(o for o in tools.source_observations.values() if o.path in allowed),
+                facts=[g for g in bundle.change_context.get('behavioral_examples', ()) if g['path'] == hyp.file])
+            resolved = resolve_evidence_context(hyp.evidence_context, view, paths=allowed, candidate_path=hyp.file)
+            record["evidence_gaps"] = [g.model_dump(mode="json") for g in resolved.gaps]
         evidence.extend(relevant)
         record["spans"] = [{key: value for key, value in span.items() if key != "text"} for span in spans]
         has_both_sides = {span["side"] for span in spans} == {"base", "head"}
         proof_protocol = "not_checked"
         try:
+            if resolved is not None and not resolved.complete:
+                raise ValueError("required evidence transport incomplete")
             schema = span_proof_schema(spans)
             package={"hypothesis_id":hyp.id,"path":hyp.file,"trigger":lead.trigger,"expected":lead.expected.model_dump(),
                      "suspected":lead.suspected.model_dump(),"source_spans":spans}
             package["behavioral_examples"] = [item for item in bundle.change_context.get("behavioral_examples", []) if item["path"] == hyp.file]
             package["contract_context"] = contract_context([lead.symbol])
+            if resolved is not None:
+                package['evidence_context'] = resolved.packet()
+                package['context_observations'] = [o.model_dump(mode='json') for o in resolved.observations]
             try:
                 answer = schema.model_validate(complete(PROVE + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof"))
             except ValueError as exc:
@@ -469,7 +491,7 @@ def run_semantic(agent, bundle, tools):
                     claim=f"For {lead.trigger}, HEAD {proof.head.describe()}; BASE {proof.base.describe()}; required {lead.expected.describe()}.",
                     existing_code=head_code,invariant=lead.expected.describe(),violating_condition=lead.trigger,
                     expected=lead.expected.value,actual=proof.head.value,execution_path=[hyp.symbol],
-                    evidence=[hyp.file],evidence_paths=[hyp.file],hypothesis_id=hyp.id,source="agent",kind="defect",confidence=0.5))
+                    evidence=[hyp.file],evidence_paths=[hyp.file],hypothesis_id=hyp.id,source="agent",kind="defect",confidence=0.5, evidence_context=hyp.evidence_context))
             record.update(status="completed",conclusion=proof.conclusion)
             record["assessment"] = DispositionAssessment(work_status="completed",reported_conclusion=proof.conclusion,
                 protocol_status="valid",evidence_status="valid" if head_code else "not_checked",

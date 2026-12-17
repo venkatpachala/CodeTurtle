@@ -54,7 +54,7 @@ class ReviewIntent(BaseModel):
     def requirements(self) -> list[Requirement]:
         return [Requirement(id=item.id, description=item.description,
                             acceptance_criterion=item.acceptance_criterion,
-                            source_refs=(self.source.id,)) for item in self.items]
+                            source_refs=(self.source.id,), paths=item.paths, context_paths=item.context_paths) for item in self.items]
 
     def for_paths(self, paths: list[str]) -> list[dict]:
         return [item.model_dump(mode="json") for item in self.items if set(item.paths).intersection(paths)]

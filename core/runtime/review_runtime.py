@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Callable, Dict, List, Optional
+import json
 import hashlib
 import subprocess
 from core.review.contract import ReviewTarget, ReviewHealth, StageOutcome, evaluate_policy
@@ -536,6 +537,9 @@ class ReviewRuntime:
         if investigation_snapshot is not None:
             from core.input.impact import SnapshotImpactIndex
             impact_index = SnapshotImpactIndex(investigation_inputs, investigation_snapshot, files)
+        from core.review.evidence_transport import EvidenceView, resolve_evidence_context, merge_contexts
+        evidence_view = (EvidenceView(investigation_inputs, investigation_snapshot, intent=intent)
+                         if investigation_snapshot is not None else None)
         for bundle in bundles:
             bundle.symbols = [
                 s
@@ -548,16 +552,52 @@ class ReviewRuntime:
                 from core.input.tools import SnapshotBundleTools
                 tools = SnapshotBundleTools(bundle, index=index, provider=investigation_inputs, snapshot=investigation_snapshot,
                                             impact=impact_index)
+                tools.evidence_view = evidence_view
             with timed(timing, "bundle_agent"):
                 if static_only:
                     bundle_candidates, agent_record = [], {"bundle_id": bundle.id, "status": "VALID_EMPTY",
                         "assessments": [], "model_calls": 0, "stage_status": {"discovery": "SKIPPED_STATIC_ONLY"}}
                 else:
                     cached = checkpoints.load(bundle) if checkpoints else None
+                    if cached is not None and evidence_view is not None:
+                        try:
+                            allowed = tuple(dict.fromkeys((*bundle.paths, *[p for r in bundle.requirements for p in r.get('context_paths', ())])))
+                            if not isinstance(cached[1].get('hypotheses', []), list) or any(not isinstance(h, dict) for h in cached[1].get('hypotheses', ())):
+                                raise ValueError('malformed checkpoint hypotheses')
+                            if impact_index is not None:
+                                related = [hit['path'] for h in cached[1].get('hypotheses', ())
+                                    for hit in impact_index.search(h.get('symbol', '')).get('matches', ())
+                                    if not hit.get('changed')][:2]
+                                allowed = tuple(dict.fromkeys((*allowed,*related)))
+                            evidence_view.restore_record(cached[1], bundle_id=bundle.id, paths=allowed)
+                            if any(c.evidence_context is None or not resolve_evidence_context(c.evidence_context, evidence_view, paths=allowed, candidate_path=c.file).complete for c in cached[0]):
+                                cached = None
+                        except (ValueError, KeyError, TypeError):
+                            cached = None
                     if cached is not None:
                         bundle_candidates, agent_record = cached
                     else:
                         bundle_candidates, agent_record = self._agent_candidates(bundle, tools)
+                        for c in bundle_candidates:
+                            if c.file in bundle.paths:
+                                c.bundle_id = bundle.id
+                        if evidence_view is not None:
+                            for c in bundle_candidates:
+                                if c.evidence_context is None:
+                                    from core.intent.observations import collect_observations
+                                    relevant_paths = tuple(dict.fromkeys((c.file, *[p for r in bundle.requirements if c.file in r.get('paths', ()) for p in r.get('context_paths', ())])))
+                                    captured, _ = collect_observations(evidence_view.provider, evidence_view.snapshot, relevant_paths)
+                                    evidence_view.register(captured)
+                                    tools.source_observations.update({o.id:o for o in captured})
+                                    c.evidence_context = evidence_view.context(relevant_paths, requirement_paths=(c.file,), bundle_id=bundle.id,
+                                        origin_id=c.hypothesis_id or c.source, kind='contrast' if agent_record.get('stage_status', {}).get('discovery') == 'PURE_CONTRACT_INTERPRETATION' else 'hypothesis',
+                                        observations=tuple(tools.source_observations.values()), facts=bundle.change_context.get('behavioral_examples', ()))
+                            agent_record['source_observations'] = [o.model_dump(mode='json') for o in tools.source_observations.values()]
+                        agent_record['candidate_origins'] = [o.model_dump(mode='json') for c in bundle_candidates if c.evidence_context for o in c.evidence_context.origins]
+                        for h in agent_record.get('hypotheses', ()):
+                            owner_context = next((c.evidence_context for c in bundle_candidates if c.hypothesis_id == h['id']), None)
+                            if owner_context is not None:
+                                h['evidence_context'] = owner_context.model_dump(mode='json')
                         if checkpoints:
                             checkpoints.save(bundle, bundle_candidates, agent_record)
                 candidates.extend(bundle_candidates)
@@ -584,13 +624,24 @@ class ReviewRuntime:
                     intent, input_provider, snapshot, files,
                     enabled=requirement_strategy == "investigate" and getattr(ctx, "analysis_mode", "model") != "static_only")
             for run in requirement_runs:
+                if evidence_view is not None:
+                    evidence_view.register(run.observations)
                 if run.candidate is not None:
                     owner = next((bundle for bundle in bundles if run.candidate.file in bundle.paths), None)
                     if owner is not None:
                         run.candidate.bundle_id = owner.id
+                        if evidence_view is not None:
+                            run.candidate.evidence_context = evidence_view.context((*run.requirement.paths, *run.requirement.context_paths),
+                                bundle_id=owner.id, origin_id=run.id, kind='requirement', observations=run.observations, requirement_paths=(run.candidate.file,),
+                                facts=owner.change_context.get('behavioral_examples', ()))
                         candidates.append(run.candidate)
                     else:
                         run.status, run.reason = "unresolved", "scoped candidate omitted from scheduled bundles"
+        if evidence_view is not None:
+            for c in candidates:
+                if c.evidence_context is None:
+                    c.evidence_context = evidence_view.context((c.file,), bundle_id=c.bundle_id,
+                        origin_id=c.hypothesis_id or c.source, kind='rule' if c.source == 'rule' else 'hypothesis')
         attach_signals_to_candidates(candidates, risk_signals, index)
 
         comments: List[Comment] = []
@@ -693,6 +744,7 @@ class ReviewRuntime:
             if intent is not None:
                 for item in intent.items:
                     if candidate.file in item.paths:
+                        context_paths.extend(item.paths)
                         context_paths.extend(item.context_paths)
             if impact_index is not None:
                 matches = impact_index.search(candidate.symbol).get("matches", [])
@@ -712,10 +764,18 @@ class ReviewRuntime:
 
         native_contract_check=(contract_completion if not static_only and self.finding_verification_llm is None
                                and self.verification_llm is None and self.llm is None else None)
+        if evidence_view is None and verification_inputs is not None and verification_snapshot is not None:
+            evidence_view = EvidenceView(verification_inputs, verification_snapshot, intent=intent)
+            for c in candidates:
+                if c.evidence_context is None:
+                    owner = next((b for b in bundles if b.id == c.bundle_id), None)
+                    c.evidence_context = evidence_view.context((c.file, *finding_context_paths(c, owner)),
+                        requirement_paths=(c.file,), bundle_id=c.bundle_id,
+                        origin_id=c.hypothesis_id or c.source, kind='rule' if c.source == 'rule' else 'hypothesis')
         source_verifier = SourceFindingVerifier(verification_inputs, verification_snapshot,
             structured_completion, self.budget, finding_context_paths, lambda: finding_generation_metadata,
             source_rules=self.finding_source_rules and not static_only, contract_complete=native_contract_check,
-            requirement_origins={r.id:r.requirement for r in requirement_runs})
+            requirement_origins={r.id:r.requirement for r in requirement_runs}, evidence_view=evidence_view)
 
         def verify_completion(prompt: str) -> str:
             if static_only:
@@ -939,6 +999,8 @@ class ReviewRuntime:
             requirement_assessments = [RequirementAssessment(requirement_id=item.id, status="not_assessed",
                 reason="Requirement model assessment disabled") for item in intent.items]
         observation_index = {observation.id: observation for observation in source_observations}
+        if evidence_view is not None:
+            observation_index.update(evidence_view.observations)
         observation_index.update(source_verifier.observations)
         source_observations = list(observation_index.values())
         from core.domain.review_contracts import EvidenceRecord
@@ -993,6 +1055,14 @@ class ReviewRuntime:
             f"drop_reasons={ts.get('drop_reasons', {})}"
         )
 
+        # Checkpoints retain their own capture bodies; canonical results store them once.
+        for run in agent_runs:
+            if 'source_observations' in run:
+                run['source_observation_refs'] = [o['id'] for o in run.pop('source_observations')]
+            derived = [o.model_dump(mode='json') for r in source_verifier.records if r.evidence_context
+                       for c in candidates if c.candidate_id == r.candidate_id and c.bundle_id == run.get('bundle_id')
+                       for o in r.evidence_context.origins if o.kind in {'hypothesis','contrast'}]
+            run['candidate_origins'] = list({json.dumps(o,sort_keys=True):o for o in (*run.get('candidate_origins', ()), *derived)}.values())
         result = ReviewResult(
             decision=decision,
             policy_reason=policy_reason,

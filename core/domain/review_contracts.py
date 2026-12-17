@@ -146,6 +146,8 @@ class Requirement(DomainRecord):
     source_refs: Refs = Field(min_length=1)
     kind: RequirementKind = RequirementKind.FUNCTIONAL
     inferred: bool = False
+    paths: tuple[NonBlank, ...] = ()
+    context_paths: tuple[NonBlank, ...] = ()
 
 
 class RequirementAssessment(DomainRecord):

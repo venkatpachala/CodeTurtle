@@ -21,6 +21,25 @@ def case_candidate():
         execution_path=["permits"])
 
 
+def bind_authenticated_requirement(verifier, candidate):
+    """Explicitly selected test intent; bundle text alone cannot grant authority."""
+    import hashlib
+    from datetime import datetime, timezone
+    from core.intent.service import ReviewIntent, ScopedRequirement
+    from core.domain.review_contracts import IntentSource
+    from core.review.evidence_transport import EvidenceView
+    item = ScopedRequirement(id='R1', description='Byte contract', acceptance_criterion=CONTRACT, paths=('app.py',))
+    source = IntentSource(id='test-intent', kind='task', source_ref='selected-test-intent',
+        content_hash=hashlib.sha256(item.model_dump_json().encode()).hexdigest(),
+        captured_at=datetime.now(timezone.utc), authority_level='authoritative', trusted_for=('R1',))
+    view = EvidenceView(verifier.provider, verifier.snapshot, intent=ReviewIntent(source=source, items=(item,)))
+    verifier.evidence_view = view
+    verifier._standalone_view = False
+    candidate.evidence_context = view.context(('app.py',), bundle_id=candidate.bundle_id,
+        origin_id=candidate.hypothesis_id or candidate.source)
+    return candidate
+
+
 def test_fresh_neutral_contract_check_replays_math_and_resolves_citations(verification_case):
     provider,snapshot=verification_case(before=BEFORE,after=AFTER)
     calls=[]
@@ -32,7 +51,7 @@ def test_fresh_neutral_contract_check_replays_math_and_resolves_citations(verifi
     verifier=SourceFindingVerifier(provider,snapshot,lambda _:pytest.fail("generic math/citation generation is unnecessary"),
         ReviewBudget(),contract_complete=challenge)
     bundle=Bundle(id="B1",paths=["app.py"],requirements=[{"id":"R1","acceptance_criterion":CONTRACT,"paths":["app.py"]}])
-    assert verifier.verify(case_candidate(),bundle,[])=="VERIFIED"
+    assert verifier.verify(bind_authenticated_requirement(verifier, case_candidate()),bundle,[])=="VERIFIED"
     record=verifier.records[0]
     assert record.verification_method=="model" and record.source_rule_id==""
     assert record.contract_check.required_value=="False" and len(calls)==1
@@ -53,7 +72,7 @@ def test_contract_disagreement_is_unresolved_not_verified_refutation(verificatio
     verifier=SourceFindingVerifier(provider,snapshot,lambda _:pytest.fail("unexpected generic call"),ReviewBudget(),
         contract_complete=lambda _:json.dumps({"selected":"unknown","reason":"Insufficient interpretation"}))
     bundle=Bundle(id="B1",requirements=[{"id":"R1","acceptance_criterion":CONTRACT,"paths":["app.py"]}])
-    assert verifier.verify(case_candidate(),bundle,[])=="UNCERTAIN"
+    assert verifier.verify(bind_authenticated_requirement(verifier, case_candidate()),bundle,[])=="UNCERTAIN"
     assert verifier.records[0].verdict=="unresolved"
 
 

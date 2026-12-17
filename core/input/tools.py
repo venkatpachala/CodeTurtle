@@ -15,6 +15,8 @@ class SnapshotBundleTools(BundleTools):
         super().__init__(bundle, index=index)
         self.provider = provider
         self.snapshot = snapshot
+        self.source_observations = {}
+        self.evidence_view = None
         from core.input.impact import SnapshotImpactIndex
         self.impact = impact or SnapshotImpactIndex(provider, snapshot, bundle.paths)
 
@@ -37,6 +39,30 @@ class SnapshotBundleTools(BundleTools):
         from core.input.excerpts import capture_excerpt
         excerpt = capture_excerpt("\n".join(lines), resolved, symbol=symbol,
                                   anchor=max(1, anchor or min(starts or [1])), max_lines=100, max_chars=4000)
+        # The unchanged tool projection may replacement-decode; canonical evidence may not.
+        try:
+            source.content.decode('utf-8')
+        except UnicodeDecodeError:
+            pass
+        else:
+            import hashlib
+            from core.domain.observations import SourceObservation, observation_id
+            status = 'success' if excerpt.complete and not excerpt.unresolved_dependencies else 'truncated'
+            observation = SourceObservation(
+                id=observation_id(self.snapshot.id, side, resolved, excerpt.text, status,
+                    start_line=excerpt.start_line, scope=excerpt.scope, symbol=excerpt.symbol),
+                snapshot_id=self.snapshot.id, revision_sha=source.revision_sha, revision_side=side,
+                path=resolved, status=status, text=excerpt.text, start_line=excerpt.start_line,
+                end_line=excerpt.start_line + len(excerpt.text.splitlines()) - 1,
+                file_sha256=source.content_sha256, excerpt_sha256=hashlib.sha256(excerpt.text.encode()).hexdigest(),
+                scope=excerpt.scope, scope_symbol=excerpt.symbol,
+                detail=('Complete lexical function scope; other module source omitted. Runtime monkey-patching and external caller contracts are not established.'
+                    if status == 'success' and excerpt.scope == 'python_function' else
+                    '; '.join(excerpt.unresolved_dependencies) or 'source exceeded shared character or per-file line budget' if status == 'truncated' else ''),
+                unresolved_dependencies=excerpt.unresolved_dependencies)
+            self.source_observations[observation.id] = observation
+            if self.evidence_view is not None:
+                self.evidence_view.register((observation,))
         text = "\n".join(f"{i}: {line}" for i, line in enumerate(excerpt.text.splitlines(), start=excerpt.start_line))
         truncated = not excerpt.complete or bool(excerpt.unresolved_dependencies) or len(text) > 5000
         if len(text) > 5000:

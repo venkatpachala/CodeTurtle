@@ -52,11 +52,16 @@ def result(**changes) -> ReviewResult:
         assessment=disposition_for("completed","supported",protocol="valid",evidence="valid"),
         attempts=(VerificationAttempt.capture("scripted fixture",json.dumps(decision.model_dump(mode="json")),1,"verification:final",
             disposition_for("completed","supported",reported="supported",protocol="valid",evidence="valid")),))
+    from core.domain.finding_verification import EvidenceContext, OriginReference, SourceReference
+    record = record.model_copy(update={'evidence_context': EvidenceContext(snapshot_id=observation.snapshot_id,
+        sources=(SourceReference.from_observation(observation),), origins=(OriginReference(snapshot_id=observation.snapshot_id,
+        bundle_id='fixture', origin_id='scripted', kind='hypothesis'),))})
     selected=changes.pop("findings",[finding()])
-    selected=[replace(f,candidate_id="C1",verification_id=record.id,evidence_level=record.evidence_level) if f.verification_status=="verified" else f for f in selected]
+    selected=[replace(f,bundle_id="fixture",candidate_id="C1",verification_id=record.id,evidence_level=record.evidence_level) if f.verification_status=="verified" else f for f in selected]
     return replace(ReviewResult(decision="REQUEST_CHANGES", findings=selected,source_observations=[observation],finding_verifications=[record] if any(f.verification_status=="verified" for f in selected) else [],
         target=ReviewTarget(repo="owner/repo", number=1, head_sha="a" * 40, base_sha="b" * 40,
                            diff_sha256=hashlib.sha256(DIFF.encode()).hexdigest()),
+        agent_runs=[{"bundle_id":"fixture","hypotheses":[{"id":"scripted"}]}],
         health=ReviewHealth(status="completed"), inspection=ReviewCoverage(eligible=1, packed=1, inspected=1),
         policy_reasons=["verified_blocker"]), **changes)
 
@@ -176,9 +181,9 @@ def test_dry_delivery_requires_no_network():
 def test_atomic_json_real_filesystem(tmp_path):
     path = tmp_path / "result.json"
     write_json_atomic(path, result().to_dict())
-    assert json.loads(path.read_text())["schema_version"] == "2.5"
+    assert json.loads(path.read_text())["schema_version"] == "2.6"
     with pytest.raises(ValueError): write_json_atomic(path, {"invalid": float("nan")})
-    assert json.loads(path.read_text())["schema_version"] == "2.5"
+    assert json.loads(path.read_text())["schema_version"] == "2.6"
     assert len(list(tmp_path.iterdir())) == 1
 
 

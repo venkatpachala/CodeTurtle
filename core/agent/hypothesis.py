@@ -6,6 +6,8 @@ investigation lead; only the later proof stage may create a Candidate.
 
 from __future__ import annotations
 
+from core.domain.finding_verification import EvidenceContext
+
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -22,9 +24,16 @@ class ReviewHypothesis:
     why_investigate: str = ""
     required_evidence: list[str] = field(default_factory=list)
     confidence: float = 0.5
+    evidence_context: EvidenceContext | None = None
+
+    def __post_init__(self):
+        if self.evidence_context is not None:
+            self.evidence_context = EvidenceContext.model_validate(self.evidence_context)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        result = asdict(self)
+        result['evidence_context'] = self.evidence_context.model_dump(mode='json') if self.evidence_context else None
+        return result
 
 
 def hypothesis_dict(raw: Any, *, bundle_id: str, index: int) -> dict[str, Any] | None:

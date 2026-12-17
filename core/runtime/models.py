@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from core.domain.finding_verification import EvidenceContext
+
 import uuid
 from collections import Counter
 from collections.abc import Iterable, Mapping
@@ -87,9 +89,16 @@ class Candidate:
     risk_signals: List[Dict[str, Any]] = field(default_factory=list)
     hypothesis_id: Optional[str] = None
     candidate_id: Optional[str] = None
+    evidence_context: EvidenceContext | None = None
+
+    def __post_init__(self):
+        if self.evidence_context is not None:
+            self.evidence_context = EvidenceContext.model_validate(self.evidence_context)
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        result = asdict(self)
+        result['evidence_context'] = self.evidence_context.model_dump(mode='json') if self.evidence_context else None
+        return result
 
 
 @dataclass
@@ -341,6 +350,43 @@ class ReviewResult:
                 if len(records) != 1 or records[0].verdict != "supported" or records[0].status != "completed":
                     raise ValueError("product finding requires its own supported verification record")
                 record = records[0]
+                if any(g.required for g in record.evidence_gaps):
+                    raise ValueError("current finding cannot promote with required evidence gaps")
+                context = record.evidence_context
+                if context is None or context.snapshot_id != record.snapshot_id:
+                    raise ValueError('current product finding requires snapshot-bound evidence context')
+                if not context.origins or not any(o.bundle_id == finding.bundle_id for o in context.origins):
+                    raise ValueError('candidate evidence origins do not match bundle')
+                for origin in context.origins:
+                    known = any(run.get('bundle_id') == origin.bundle_id and (
+                        (origin.kind == ('contrast' if run.get('stage_status', {}).get('discovery') == 'PURE_CONTRACT_INTERPRETATION' else 'hypothesis') and any(h.get('id') == origin.origin_id for h in run.get('hypotheses', ()))) or
+                        origin.model_dump(mode='json') in run.get('candidate_origins', ())) for run in self.agent_runs)
+                    if origin.kind == 'requirement':
+                        known = any(run.get('id') == origin.origin_id and run.get('requirement_id') in {r.requirement_id for r in context.requirements}
+                                    for run in self.provenance.get('requirement_runs', ()))
+                    elif origin.kind == 'rule':
+                        known = origin.origin_id == (finding.hypothesis_id or 'rule') and finding.source == 'rule'
+                    if not known:
+                        raise ValueError('current finding has unknown producer origin')
+                for ref in context.sources:
+                    if ref.observation_id not in observations or observations[ref.observation_id].snapshot_id != context.snapshot_id:
+                        raise ValueError('current finding has dangling source references')
+                for path in context.required_paths:
+                    if not all(any(o.path == path and o.revision_side == side and o.snapshot_id == context.snapshot_id and o.status in {'success','absent'} for o in observations.values()) for side in ('base','head')):
+                        raise ValueError('current finding lacks required source path coverage')
+                from core.review.evidence_transport import authenticate_fact_reference
+                if any(not authenticate_fact_reference(ref, tuple(observations.values())) for ref in context.facts):
+                    raise ValueError('current finding has unauthenticated transported calculation')
+                applicable_ids = {r.id for r in self.requirements if finding.file in r.paths}
+                if {r.requirement_id for r in context.requirements} != applicable_ids:
+                    raise ValueError('current finding omitted applicable original requirements')
+                for ref in context.requirements:
+                    req = next((r for r in self.requirements if r.id == ref.requirement_id), None)
+                    source = next((s for s in self.intent_sources if s.id == ref.source_id), None)
+                    if (req is None or source is None or source.content_hash != ref.source_hash or
+                        source.authority_level != 'authoritative' or req.id not in source.trusted_for or
+                        source.id not in req.source_refs or finding.file not in req.paths):
+                        raise ValueError('current finding requirement authority/applicability mismatch')
                 if record.assessment is None or record.assessment.disposition != "source_supported":
                     raise ValueError("product finding requires eligible verification disposition")
                 if finding.verification_id != record.id or finding.evidence_level != record.evidence_level:

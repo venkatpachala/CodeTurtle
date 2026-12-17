@@ -16,3 +16,6 @@ Fail-before/pass-after fixtures, legacy schema compatibility, malformed/foreign 
 
 ## Required workflow
 Read root AGENTS.md and relevant LLD, SECURITY, BENCHMARKS; for graph tasks read GRAPHIFY. Before edits trace existing interfaces and show smallest design. Reproduce first where feasible. Add negative and positive tests plus regression checks. Record exact commands and outcomes, independent review, benchmark changes where relevant, files/functions and learning checkpoint using TASK_RECORD_TEMPLATE. Update STATE. Stop if gate unmet; no automatic commit or next phase.
+
+## Owner-scoped01.2
+Evidence and Requirement Transport implementation is authorized by the owner, using the [approved design](../tasks/01.2-20261217T183625Z-design.md). References and consumer reauthentication extend existing records; canonical version2.6, historical2.0–2.5 stay historical-only. [Implementation record](../tasks/01.2-20261217-implementation.md) carries actual final validation and limitations. Do not begin01.3 automatically.

@@ -29,6 +29,27 @@ pytestmark = pytest.mark.skipif(not FROZEN.is_dir(), reason="requires preserved 
 def normalize_historical(value):
     """Only historical clocks, random run IDs and reviewer identity may differ."""
     value = json.loads(json.dumps(value))
+    if value['schema_version'] == '2.6':
+        value['schema_version'] = '2.5'
+        for req in value['requirements']:
+            req.pop('paths', None); req.pop('context_paths', None)
+        for run in value['agent_runs']:
+            run.pop('source_observations', None)
+            run.pop('candidate_origins', None)
+            run.pop('source_observation_refs', None)
+            for proof in run.get('proof_runs', ()):
+                proof.pop('evidence_gaps', None)
+            for hyp in run.get('hypotheses', ()):
+                hyp.pop('evidence_context', None)
+        for row in value['dropped']:
+            row.pop('evidence_context', None)
+        for record in value['finding_verifications']:
+            record.pop('evidence_context', None)
+            record.pop('evidence_gaps', None)
+    # Prompt digests intentionally differ for the two approved evidence additions.
+    for record in value['finding_verifications']:
+        for attempt in record['attempts']:
+            attempt.pop('prompt_sha256', None)
     if value["schema_version"] == "2.5":
         value["schema_version"] = "2.4"  # Approved output version change only.
         for record in value["finding_verifications"]:
@@ -57,9 +78,11 @@ def normalize_historical(value):
     value["provenance"].pop("reviewer_commit")
     value["provenance"].pop("dirty")
     value["provenance"]["budget"].pop("elapsed_seconds")
+    value["provenance"]["budget"].pop("prompt_chars")
     for row in value["provenance"]["model_calls"]:
         row.pop("timestamp")
         row.pop("latency")
+        row.pop("prompt_characters", None)
     for row in value["agent_runs"]:
         row.pop("latency_ms")
     for row in value["intent_sources"]:
@@ -93,16 +116,71 @@ def test_frozen_native_requests_and_results_are_identical_with_diagnostics(case,
     exchanges = []
     for path in sorted((FROZEN / case / "wire").glob("*/request.json")):
         exchanges.append((json.loads(path.read_text()), (path.parent / "response.bin").read_bytes()))
-    state = {"index": 0, "errors": []}
+    state = {"index": 0, "errors": [], "requests": []}
+
+    def compatible_request(request, expected):
+        request = json.loads(json.dumps(request))
+        if request == expected:
+            content = expected['messages'][0]['content']
+            original_package = json.loads(content.split('\nPACKAGE\n',1)[1])
+            return not ('source_spans' in original_package or 'required_checked_trigger' in original_package)
+        content = request['messages'][0]['content']
+        old_content = expected['messages'][0]['content']
+        if '\nPACKAGE\n' not in content or '\nPACKAGE\n' not in old_content:
+            return False
+        system, raw = content.split('\nPACKAGE\n', 1)
+        old_system, old_raw = old_content.split('\nPACKAGE\n', 1)
+        package, original_package = json.loads(raw), json.loads(old_raw)
+        # Only semantic proof and generic final verification may receive additions.
+        if not ('source_spans' in original_package or 'required_checked_trigger' in original_package):
+            return False
+        packet = package.pop('evidence_context', None)
+        assert packet and packet['original_requirements'] and not any(g['required'] for g in packet['gaps'])
+        candidate_path = original_package.get('path') or original_package['candidate']['file']
+        applicable = [item for item in intent.items if candidate_path in item.paths]
+        assert packet['original_requirements'] == [dict(requirement=item.model_dump(mode='json'),
+            source_id=intent.source.id, source_hash=intent.source.content_hash, authority='authoritative') for item in applicable]
+        from core.review.evidence_transport import EvidenceView, digest
+        from core.domain.observations import SourceObservation
+        from core.intelligence.behavior import build_behavior_context
+        authenticated = EvidenceView(provider,snapshot,intent=intent)
+        allowed = tuple(dict.fromkeys([candidate_path, *[p for item in applicable for p in (*item.paths,*item.context_paths)]]))
+        for item in packet['bounded_calculations']:
+            ref = item['reference']
+            groups = build_behavior_context(provider,snapshot,[ref['path']])
+            assert any(g['path'] == ref['path'] and g['base_sha256'] == ref['base_sha256'] and
+                g['head_sha256'] == ref['head_sha256'] and any(f['id'] == ref['fact_id'] and digest(f) == ref['fact_sha256'] for f in g['examples']) for g in groups)
+        assert all(o['snapshot_id'] == snapshot.id and o['role'] == 'allegation_origin' for o in packet['origins'])
+        if 'source_spans' in original_package:
+            added = package.pop('context_observations')
+            assert added and all(authenticated.authenticate(SourceObservation.model_validate(o), allowed) for o in added)
+            required_paths = {candidate_path, *[p for item in applicable for p in item.context_paths]}
+            expected_pairs = {(p,side) for p in required_paths for side in ('base','head')}
+            assert expected_pairs <= {(o['path'],o['revision_side']) for o in added}
+            assert expected_pairs <= {(o['path'],o['side']) for o in packet['source_observation_refs']}
+            for obs in added:
+                if obs['path'] in required_paths:
+                    assert obs['text'] == '\n'.join(provider.read(snapshot,obs['path'],obs['revision_side']).content.decode('utf-8').splitlines())
+        else:
+            for side in ('head', 'base'):
+                name = side + '_observations'
+                assert package[name][:len(original_package[name])] == original_package[name]
+                extra = package[name][len(original_package[name]):]
+                assert all(authenticated.authenticate(SourceObservation.model_validate({k:v for k,v in o.items() if k != 'numbered_lines'}), allowed) for o in extra)
+                package[name] = package[name][:len(original_package[name])]
+        assert package == original_package and system == old_system
+        request['messages'][0]['content'] = old_content
+        return request == expected
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            state["requests"].append(request)
             i = state["index"]
             state["index"] += 1
-            if i >= len(exchanges) or request != exchanges[i][0] or self.path != "/api/chat":
+            if i >= len(exchanges) or not compatible_request(request, exchanges[i][0]) or self.path != "/api/chat":
                 state["errors"].append(dict(index=i, request=request))
                 self.send_error(500, "replay mismatch")
                 return
@@ -120,7 +198,7 @@ def test_frozen_native_requests_and_results_are_identical_with_diagnostics(case,
     outputs, diagnostics = [], None
     try:
         for mode in ("off", "record", "broken"):
-            state.update(index=0, errors=[])
+            state.update(index=0, errors=[], requests=[])
             intent = load_intent(Path(f"/inputs/{case}/requirements.json"))
             config = {"analysis_mode":"model", "intent_hash":intent.source.content_hash,
                       "provider":"ollama", "model":"qwen2.5-coder:7b",
@@ -179,7 +257,17 @@ def test_frozen_native_requests_and_results_are_identical_with_diagnostics(case,
             behavior=outputs[0]["finding_verifications"][0]["behavior"]
             assert behavior["trigger_kind"]=="unknown" and behavior["inputs_json"] is None
             assert behavior["raw_trigger"]=='len(text.encode("utf-8")) <= limit'
-        assert normalize_historical(outputs[0]) == normalize_historical(original), differences(normalize_historical(outputs[0]), normalize_historical(original))
+        actual_lengths = [len(r['messages'][0]['content']) for r in state['requests']]
+        assert [c['prompt_characters'] for c in outputs[0]['provenance']['model_calls']] == actual_lengths
+        delta = sum(actual_lengths) - sum(len(r['messages'][0]['content']) for r, _ in exchanges)
+        assert outputs[0]['provenance']['budget']['prompt_chars'] - original['provenance']['budget']['prompt_chars'] == delta
+        # New canonical captures are intentional; every archived capture remains exact.
+        old_ids = {o['id'] for o in original['source_observations']}
+        current = json.loads(json.dumps(outputs[0]))
+        current_obs = {o['id']:o for o in current['source_observations']}
+        assert all(current_obs[o['id']] == o for o in original['source_observations'])
+        current['source_observations'] = [o for o in current['source_observations'] if o['id'] in old_ids]
+        assert normalize_historical(current) == normalize_historical(original), differences(normalize_historical(current), normalize_historical(original))
         assert diagnostics["status"] == "recorded", diagnostics
         events = diagnostics["events"]
         requests = [e for e in events if e["event"] == "model.request"]

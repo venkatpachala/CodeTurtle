@@ -16,6 +16,66 @@ Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 Value = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 
 
+class OriginReference(DomainRecord):
+    snapshot_id: ContentHash
+    bundle_id: NonBlank
+    origin_id: NonBlank
+    kind: Literal["hypothesis", "requirement", "rule", "contrast"]
+
+
+class RequirementReference(DomainRecord):
+    snapshot_id: ContentHash
+    requirement_id: NonBlank
+    source_id: NonBlank
+    source_hash: ContentHash
+
+
+class SourceReference(DomainRecord):
+    snapshot_id: ContentHash
+    observation_id: NonBlank
+    required: bool = True
+
+    @classmethod
+    def from_observation(cls, observation: SourceObservation):
+        return cls(snapshot_id=observation.snapshot_id, observation_id=observation.id)
+
+
+class FactReference(DomainRecord):
+    snapshot_id: ContentHash
+    path: NonBlank
+    base_sha256: ContentHash
+    head_sha256: ContentHash
+    fact_id: NonBlank
+    fact_sha256: ContentHash
+
+
+class EvidenceGap(DomainRecord):
+    status: Literal['not_provided', 'unavailable', 'unsupported', 'incomplete', 'conflict']
+    cause: NonBlank
+    reference: str = ''
+    required: bool = True
+
+
+class EvidenceContext(DomainRecord):
+    """Backend-owned references, never a model verdict or a second evidence store."""
+    snapshot_id: ContentHash
+    required_paths: tuple[NonBlank, ...] = Field(default=(), max_length=32)
+    requirements: tuple[RequirementReference, ...] = Field(default=(), max_length=32)
+    sources: tuple[SourceReference, ...] = Field(default=(), max_length=96)
+    facts: tuple[FactReference, ...] = Field(default=(), max_length=16)
+    origins: tuple[OriginReference, ...] = Field(default=(), max_length=32)
+
+    @model_validator(mode="after")
+    def scoped_unique_references(self):
+        for group in (self.requirements, self.sources, self.facts, self.origins):
+            if any(ref.snapshot_id != self.snapshot_id for ref in group):
+                raise ValueError("foreign snapshot reference")
+            identities = [ref.model_dump_json() for ref in group]
+            if len(identities) != len(set(identities)):
+                raise ValueError("duplicate evidence reference")
+        return self
+
+
 class Outcome(DomainRecord):
     kind: Literal["literal", "return_value", "raises", "side_effect", "unknown"]
     property: Value
@@ -261,6 +321,8 @@ class FindingVerificationRecord(DomainRecord):
     raw_claim_sha256: ContentHash | None = None
     raw_claim_encoding: Literal["json", "unsupported_types"] = "json"
     heuristic_check: SourceHeuristicCheck | None = None
+    evidence_context: EvidenceContext | None = None
+    evidence_gaps: tuple[EvidenceGap, ...] = Field(default=(), max_length=256)
     heuristic_id: Literal["removed_zero_guard", "config_lookup", "duplicate_override", "external_cli"] | None = None
 
     @model_validator(mode="after")

@@ -119,10 +119,11 @@ def _domains(parameters, expressions):
             else [0,1,2,3] if p in numbers else [None,False,0,1,"","a","é",[],["a","b"]] for p in parameters]
 
 
-def compare_pure(before: str, after: str, *, max_samples=100, max_facts=4) -> list[dict]:
+def compare_pure(before: str, after: str, *, max_samples=100, max_facts=4, analysis_status=None) -> list[dict]:
     try:
         old,new=_functions(before),_functions(after)
     except (SyntaxError,Unsupported,RecursionError):
+        if analysis_status is not None: analysis_status["unsupported"] = True
         return []
     facts=[]
     for name in sorted(old.keys() & new.keys())[:8]:
@@ -151,6 +152,7 @@ def compare_pure(before: str, after: str, *, max_samples=100, max_facts=4) -> li
                                   "base_operation":"\n".join(before.splitlines()[left[3].lineno-1:left[3].end_lineno]),
                                   "head_operation":"\n".join(after.splitlines()[right[3].lineno-1:right[3].end_lineno])})
             except Unsupported:
+                if analysis_status is not None: analysis_status["unsupported"] = True
                 continue
     return facts
 
@@ -171,3 +173,42 @@ def build_behavior_context(provider,snapshot,paths) -> list[dict]:
         except (InputError,UnicodeError,RecursionError):
             continue
     return results[:4]
+
+
+def analyze_behavior_context(provider, snapshot, paths) -> list[dict]:
+    """Status for the existing bounded sampler; no new expression semantics.
+
+    no_sampled_difference is deliberately weaker than equivalence. Limits in
+    compare_pure and build_behavior_context remain unchanged.
+    """
+    selected = sorted(set(paths))
+    groups = {g['path']:g for g in build_behavior_context(provider,snapshot,selected)}
+    results = []
+    for path in selected[:12]:
+        if not path.endswith('.py'):
+            results.append({'path':path,'status':'unsupported','reason':'not a Python source path'})
+            continue
+        try:
+            before = provider.read(snapshot,path,'base').content.decode('utf-8')
+            after = provider.read(snapshot,path,'head').content.decode('utf-8')
+            old, new = _functions(before), _functions(after)
+            if not old.keys() & new.keys():
+                status, reason = 'unsupported', 'no common eligible pure expression functions'
+            else:
+                analysis = {}
+                sampled = compare_pure(before,after,max_facts=2,analysis_status=analysis)
+                if analysis.get('unsupported'):
+                    status, reason = 'incomplete' if sampled else 'unsupported', 'some expressions exceed the existing bounded domain'
+                elif sampled and path not in groups:
+                    status, reason = 'incomplete', 'existing fact group cap omitted calculated differences'
+                elif sampled:
+                    status, reason = 'sampled_difference', 'bounded samples; not a defect or expected-side judgment'
+                else:
+                    status, reason = 'no_sampled_difference', 'bounded samples found no recorded difference; not equivalence'
+        except (InputError,UnicodeError):
+            status, reason = 'unavailable', 'pinned source unavailable or unsupported encoding'
+        except (Unsupported,SyntaxError,RecursionError):
+            status, reason = 'unsupported', 'source outside existing bounded expression domain'
+        results.append({'path':path,'status':status,'reason':reason})
+    results.extend({'path':p,'status':'incomplete','reason':'existing analysis path cap'} for p in selected[12:])
+    return results

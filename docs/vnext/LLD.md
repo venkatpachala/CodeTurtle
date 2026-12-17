@@ -48,6 +48,16 @@ Historical schemas2.0–2.4 retain their versions, claims and display values; mi
 
 Model-facing schemas, prompts,24 frozen request payloads, claim/finding fingerprint algorithms, verification predicates/budgets and deterministic policy remain compatible. The00D diagnostic sidecar remains optional, separate and nonauthoritative. This boundary prepares method-specific evidence for future verification; it adds no target-code execution, risk activation, retrieval redesign or provider change. Implementation evidence and intentional output changes: [01.1 task record](tasks/01.1-20261217T121837Z.md).
 
+## Implemented 01.2 transport boundary
+
+Current output is schema2.6; the01.1 section above describes that task's2.5 boundary. Historical2.0–2.5 remain historical-only. `EvidenceContext` contains immutable scoped requirement/source/fact/origin refs and required paths. `EvidenceView` resolves against current explicitly loaded intent and pinned observations, never prior model verdicts. Authority and path applicability are independent checks. Every applicable original criterion must survive, including opposing criteria; source identity is not semantic support.
+
+`SnapshotBundleTools` registers strict canonical captures separately from its unchanged tool projection. `run_semantic` adds original resolved evidence only to proof. `SourceFindingVerifier` reauthenticates before all routes; the neutral challenge uses authenticated original criteria without changing its anonymous package. Generic final verification adds the bounded evidence packet. Required omissions/overflow retain typed gaps and prevent promotion. Character caps include serialization overhead but are not token-level guarantees (Phase03 limitation).
+
+Existing checkpoints persist capture bodies for cold reconstruction; canonical results store source bodies once and agent records retain refs. Producer membership, source bytes and fact inputs are reauthenticated after cache loss. Checksum validity alone grants no authority. Schema2.6 promotion also validates origins, all applicable criteria, required-path coverage and bounded fact identity against complete canonical file captures. Missing/forged refs cannot be recovered by a legacy marker.
+
+The existing bounded interpreter is unchanged; its optional status path distinguishes unsupported/unavailable/incomplete from no_sampled_difference. Cross-file source/import text can be transported; general call-target resolution, dynamic Python semantics, executable verification and defect-recall improvements are not established. [01.2 implementation and validation](tasks/01.2-20261217-implementation.md).
+
 ## Orchestration
 1. Validate request, capture sealed snapshots, reconcile diff inventory; freeze scope before filtering. Avoid dirty source capture until atomicity tests exist.
 2. Compare Python AST definitions/module statements; classify signature/return/predicate/exception/async/resource/unknown. Renames and dynamic dispatch unresolved when ambiguous. Map risk to required dependency questions.

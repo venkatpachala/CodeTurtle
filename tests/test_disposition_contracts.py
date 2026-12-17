@@ -127,7 +127,7 @@ def test_legacy_verifier_survivor_without_record_remains_unresolved(verification
     assert any(x.get('reason')=='verification_provenance_missing' for x in result.unresolved)
 
 
-@pytest.mark.parametrize('version',['2.0','2.1','2.2','2.3','2.4'])
+@pytest.mark.parametrize('version',['2.0','2.1','2.2','2.3','2.4','2.5'])
 def test_historical_publication_worker_display_and_serialization_boundaries(tmp_path,version):
     from core.output.publication import build_publication_plan
     from core.output.terminal import render_result_terminal
@@ -233,7 +233,7 @@ def test_actual_historical_artifacts_retain_raw_predictions_claim_identity_and_u
 
 
 def test_richer_behavior_requires_replayable_fact_not_structural_validity_alone(verification_case):
-    from tests.test_pure_contract_verifier import BEFORE,AFTER,CONTRACT,case_candidate
+    from tests.test_pure_contract_verifier import BEFORE,AFTER,CONTRACT,case_candidate,bind_authenticated_requirement
     from core.runtime.models import Bundle
     provider,snapshot=verification_case(before=BEFORE,after=AFTER)
     def choose(prompt):
@@ -241,7 +241,7 @@ def test_richer_behavior_requires_replayable_fact_not_structural_validity_alone(
         return json.dumps({'selected':next(k for k,v in options.items() if v=='False'),'reason':'Scripted contract interpretation'})
     verifier=SourceFindingVerifier(provider,snapshot,lambda _:pytest.fail('no generic request'),ReviewBudget(),contract_complete=choose)
     bundle=Bundle(id='B1',requirements=[{'id':'R1','acceptance_criterion':CONTRACT,'paths':['app.py']}])
-    assert verifier.verify(case_candidate(),bundle,[])=='VERIFIED'
+    assert verifier.verify(bind_authenticated_requirement(verifier,case_candidate()),bundle,[])=='VERIFIED'
     record=verifier.records[0];record.validate_current(verifier.observations)
     assert record.behavior.trigger_kind=='direct_invocation' and record.behavior.actual_basis=='bounded_calculation'
     assert record.assessment.semantic_check=='not_established'  # expectation interpretation remains a model opinion
@@ -340,7 +340,7 @@ def test_duplicate_promoted_findings_cannot_share_final_record(requirement_case)
 
 
 def test_pure_trigger_text_cannot_diverge_from_authenticated_structured_inputs(verification_case):
-    from tests.test_pure_contract_verifier import BEFORE,AFTER,CONTRACT,case_candidate
+    from tests.test_pure_contract_verifier import BEFORE,AFTER,CONTRACT,case_candidate,bind_authenticated_requirement
     from core.runtime.models import Bundle
     from core.domain.finding_verification import FindingClaim
     provider,snapshot=verification_case(before=BEFORE,after=AFTER)
@@ -348,7 +348,7 @@ def test_pure_trigger_text_cannot_diverge_from_authenticated_structured_inputs(v
         options=json.loads(prompt.split('\nPACKAGE\n',1)[1])['options']
         return json.dumps({'selected':next(k for k,v in options.items() if v=='False'),'reason':'Scripted interpretation'})
     verifier=SourceFindingVerifier(provider,snapshot,lambda _:pytest.fail('no generic inference'),ReviewBudget(),contract_complete=choose)
-    assert verifier.verify(case_candidate(),Bundle(id='B1',requirements=[{'id':'R1','acceptance_criterion':CONTRACT,'paths':['app.py']}]),[])=='VERIFIED'
+    assert verifier.verify(bind_authenticated_requirement(verifier,case_candidate()),Bundle(id='B1',requirements=[{'id':'R1','acceptance_criterion':CONTRACT,'paths':['app.py']}]),[])=='VERIFIED'
     record=verifier.records[0]
     changed=FindingClaim.model_validate(record.claim.model_dump(mode='json')|{'violating_condition':"permits(text='ascii', limit=999)"})
     tampered=record.model_copy(update={'claim':changed,'candidate_fingerprint':changed.fingerprint,
@@ -382,7 +382,7 @@ def test_actual_provider_failure_preserves_an_attempt(verification_case):
     assert verifier.records[0].attempts[0].response is None
 
 
-@pytest.mark.parametrize('version', ['2.0','2.1','2.2','2.3','2.4'])
+@pytest.mark.parametrize('version', ['2.0','2.1','2.2','2.3','2.4','2.5'])
 def test_historical_schema_is_retained_without_fresh_eligibility(version):
     raw = ReviewResult().to_dict()
     raw['schema_version'] = version
