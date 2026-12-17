@@ -4,6 +4,7 @@ Unsupported syntax abstains. Sampled differences do not establish a defect or
 input validity; the reviewer must still justify the expected contract.
 """
 from __future__ import annotations
+from core.review.diagnostics import emit
 
 import ast
 import hashlib
@@ -127,7 +128,10 @@ def compare_pure(before: str, after: str, *, max_samples=100, max_facts=4) -> li
     for name in sorted(old.keys() & new.keys())[:8]:
         left,right=old[name],new[name]
         if left[2]!=right[2] or ast.dump(left[1])==ast.dump(right[1]): continue
-        for sample,values in enumerate(product(*_domains(left[2],(left[1],right[1])))):
+        domains = _domains(left[2],(left[1],right[1]))
+        emit("behavior.sampling", symbol=name, domains=domains, max_samples=max_samples, max_facts=max_facts,
+             boundary_coverage="unknown", method="bounded_ast_not_execution")
+        for sample,values in enumerate(product(*domains)):
             if sample>=max_samples or len(facts)>=max_facts: break
             bindings=dict(zip(left[2],values))
             try:

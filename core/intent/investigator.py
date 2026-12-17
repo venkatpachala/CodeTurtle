@@ -15,6 +15,7 @@ from core.input.snapshot import GitSnapshotProvider, ReviewSnapshot
 from core.intent.observations import collect_observations
 from core.intent.service import ReviewIntent, ScopedRequirement
 from core.review.budget import BudgetExceeded, ReviewBudget
+from core.review.diagnostics import clear_request, diagnostic_call, emit, rejection
 from core.runtime.models import Candidate
 
 REQUIREMENT_PROMPT_VERSION = "requirement-first-v3-bounded-repair"
@@ -163,10 +164,12 @@ class RequirementInvestigator:
     def _call(self, run: RequirementRun, stage: str) -> RequirementDecision:
         repair = None
         for attempt in (1, 2):
+            clear_request()
             prompt = _prompt(run, stage, repair)
             self.budget.reserve(prompt, lane="investigation")
             run.attempted = True
-            raw = self.complete(stage, prompt)
+            raw = diagnostic_call(lambda: self.complete(stage, prompt), prompt, f"requirement:{stage}",
+                output_cap=1400, requirement_id=run.requirement.id, investigation_id=run.id, attempt=attempt)
             run.responses.append({"stage": stage, "attempt": attempt, "raw": raw[:16_000],
                                   "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()})
             try:
@@ -174,8 +177,13 @@ class RequirementInvestigator:
                     raise ValueError("model response exceeds structured output budget")
                 decision = RequirementDecision.model_validate(parse_agent_document(raw))
                 validate_decision(decision, run)
+                emit("validation.accepted", stage=f"requirement:{stage}", requirement_id=run.requirement.id,
+                     investigation_id=run.id, attempt=attempt, model_outcome=decision.outcome,
+                     semantic_consistency="unknown")
                 return decision
             except ValueError as exc:
+                rejection(f"requirement:{stage}", exc, requirement_id=run.requirement.id,
+                          investigation_id=run.id, attempt=attempt)
                 if attempt == 2:
                     raise
                 repair = {"validation_error": str(exc)[:1200], "previous_response": raw[:16_000]}

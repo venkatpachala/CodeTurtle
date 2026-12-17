@@ -9,6 +9,7 @@ from core.review.contract import ReviewTarget, ReviewHealth, StageOutcome, evalu
 from core.review.admission import touches_persistence, touches_synchronization
 from core.review.inspection import collect_inspection, unresolved_hypotheses
 from core.review.budget import ReviewBudget
+from core.review.diagnostics import emit, identify, record_result
 
 from core.agent.contract import classify_kind, proof_complete
 from core.bundling.builder import BundleBuilder
@@ -369,6 +370,8 @@ class ReviewRuntime:
                 raise InputError("prepared PR source differs from runtime review identity")
         investigation_snapshot = snapshot or pr_snapshot
         investigation_inputs = input_provider or pr_inputs
+        identify(investigation_snapshot)
+        emit("review.started", static_only=static_only, prepared_pr=prepared_pr)
         if prepared_pr and pr_snapshot is None:
             self.stage_errors.append(StageOutcome(stage="investigation_context", status="degraded", code="snapshot_unavailable"))
         if snapshot is not None:
@@ -471,6 +474,8 @@ class ReviewRuntime:
             analyze_risk_signals, attach_signals_to_bundles, attach_signals_to_candidates,
         )
         risk_signals = []
+        emit("risk.route", status="bypassed" if snapshot is not None or (prepared_pr and investigation_snapshot is None) else "attempted",
+             reason="local_snapshot_route" if snapshot is not None else "prepared_source_unavailable" if prepared_pr and investigation_snapshot is None else "existing_route")
         if investigation_snapshot is not None and snapshot is None:
             from core.input.snapshot import InputError, SourceNotFound
             def read_pinned_source(path: str) -> str:
@@ -486,6 +491,9 @@ class ReviewRuntime:
         elif snapshot is None and not prepared_pr:
             risk_signals = analyze_risk_signals(repo_dir=repo_dir, files_changed=files, index=index)
         attach_signals_to_bundles(bundles, risk_signals)
+        emit("risk.completed", signal_count=len(risk_signals),
+             status="not_evaluated" if snapshot is not None or (prepared_pr and investigation_snapshot is None)
+                    else "failed" if any(error.stage == "risk_context" for error in self.stage_errors) else "returned")
         if risk_signals:
             print(f"[RiskSignals] n={len(risk_signals)} kinds={[signal.kind for signal in risk_signals]}")
 
@@ -554,6 +562,8 @@ class ReviewRuntime:
                             checkpoints.save(bundle, bundle_candidates, agent_record)
                 candidates.extend(bundle_candidates)
                 agent_runs.append(agent_record)
+                emit("bundle.completed", bundle_id=bundle.id, status=agent_record.get("status"),
+                     execution="not_reached_static" if static_only else "checkpoint_reused" if cached is not None else "executed")
 
         requirement_runs = []
         if intent is not None and snapshot is not None and requirement_strategy != "link":
@@ -589,6 +599,8 @@ class ReviewRuntime:
         for cand in candidates:
             cid = trace.next_candidate_id()
             cand.candidate_id = cid
+            emit("candidate.assigned", candidate_id=cid, hypothesis_id=cand.hypothesis_id,
+                 bundle_id=cand.bundle_id, source=cand.source, file=cand.file)
             # Store candidate_id on the candidate for later correlation
             try:
                 object.__setattr__(cand, "_candidate_id", cid)
@@ -964,7 +976,7 @@ class ReviewRuntime:
             f"drop_reasons={ts.get('drop_reasons', {})}"
         )
 
-        return ReviewResult(
+        result = ReviewResult(
             decision=decision,
             policy_reason=policy_reason,
             comments=comments,
@@ -1005,6 +1017,8 @@ class ReviewRuntime:
             source_observations=source_observations,
             finding_verifications=list(source_verifier.records),
         )
+        record_result(result)
+        return result
 
 
 def _provenance(agent: Any) -> dict:

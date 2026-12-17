@@ -1,6 +1,7 @@
 from langchain_ollama import ChatOllama
 from pydantic import BaseModel
 from config import settings
+from core.review.diagnostics import emit
 
 
 def _usage(response) -> dict:
@@ -49,6 +50,11 @@ def generate(
         client_kwargs={"timeout": 120.0},
     )
     response = llm.invoke(prompt)
+    emit("ollama.usage", prompt_tokens=(response.response_metadata or {}).get("prompt_eval_count"),
+         completion_tokens=(response.response_metadata or {}).get("eval_count"),
+         cached_prompt_tokens=(response.response_metadata or {}).get("prompt_eval_cached_count"),
+         context_tokens=settings.ollama_context_tokens, output_cap=max_tokens,
+         finish_reason=(response.response_metadata or {}).get("done_reason"))
 
     return OllamaResponse(
         content=response.content,

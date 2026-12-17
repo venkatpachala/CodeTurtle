@@ -11,6 +11,7 @@ from core.domain.observations import SourceObservation
 from core.input.snapshot import GitSnapshotProvider, ReviewSnapshot
 from core.intent.observations import collect_observations
 from core.review.budget import BudgetExceeded, ReviewBudget
+from core.review.diagnostics import diagnostic_call, emit, rejection
 from core.runtime.models import Bundle, Candidate
 from core.verification.reachability import function_at, none_trigger_reaches_anchor
 
@@ -148,6 +149,9 @@ class SourceFindingVerifier:
             if self.source_rules:
                 from core.verification.none_len_contract import RULE_ID, verify_none_len
                 rule_decision = verify_none_len(candidate, observations)
+                emit("source_rule.completed", candidate_id=cid, candidate_fingerprint=fingerprint,
+                     rule_id=RULE_ID, status="abstained" if rule_decision is None else "decision",
+                     model_calls=0, semantic_consistency="unknown")
                 if rule_decision is not None:
                     validate_finding_decision(rule_decision, candidate, {obs.id: obs for obs in observations}, gaps)
                     decision, verdict, status, reason = rule_decision, rule_decision.verdict, "completed", rule_decision.rationale
@@ -165,7 +169,8 @@ options, or unknown if the requirement is insufficient. Use the supplied input
 facts. No revision, candidate verdict or earlier model answer is provided.
 Return only schema JSON.\nPACKAGE\n"""+json.dumps(transition["package"])
                     self.budget.reserve(prompt, lane="verification")
-                    raw=str(self.contract_complete(prompt))
+                    raw=str(diagnostic_call(lambda: self.contract_complete(prompt), prompt, "verification:contract",
+                        output_cap=400,candidate_id=cid,candidate_fingerprint=fingerprint,hypothesis_id=candidate.hypothesis_id))
                     attempts.append(VerificationAttempt(prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(),response=raw[:16000],attempt=1))
                     if self.generation_metadata().get("output_truncated"):
                         status,reason="invalid_response","contract challenge response truncated"
@@ -200,7 +205,9 @@ Return only schema JSON.\nPACKAGE\n"""+json.dumps(transition["package"])
                     status, reason = "context_unavailable", "verification prompt exceeds character admission cap"
                     return "UNCERTAIN"
                 self.budget.reserve(prompt, lane="verification")
-                raw = str(self.complete(prompt))
+                raw = str(diagnostic_call(lambda: self.complete(prompt), prompt, "verification:final", output_cap=1400,
+                    candidate_id=cid, candidate_fingerprint=fingerprint, hypothesis_id=candidate.hypothesis_id,
+                    bundle_id=candidate.bundle_id, attempt=attempt))
                 attempts.append(VerificationAttempt(prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
                                                      response=raw[:16_000], attempt=attempt))
                 try:
@@ -210,9 +217,13 @@ Return only schema JSON.\nPACKAGE\n"""+json.dumps(transition["package"])
                         raise ValueError("verification response exceeds output cap")
                     decision = FindingDecision.model_validate(parse_agent_document(raw))
                     validate_finding_decision(decision, candidate, {obs.id: obs for obs in observations}, gaps)
+                    emit("validation.accepted", stage="verification:final", candidate_id=cid,
+                         candidate_fingerprint=fingerprint, attempt=attempt, model_verdict=decision.verdict,
+                         semantic_consistency="unknown")
                     verdict, status, reason = decision.verdict, "completed", decision.rationale
                     return {"supported": "VERIFIED", "refuted": "DISPROVED", "unresolved": "UNCERTAIN"}[verdict]
                 except ValueError as exc:
+                    rejection("verification:final", exc, candidate_id=cid, candidate_fingerprint=fingerprint, attempt=attempt)
                     decision = None
                     status, reason = "invalid_response", str(exc)[:1200]
                     package["protocol_repair"] = {"validation_error": reason, "previous_response": raw[:16_000]}

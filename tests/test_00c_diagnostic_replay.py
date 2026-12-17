@@ -1,0 +1,175 @@
+"""Replay frozen provider bytes, never model inference or target execution.
+
+The qualification sandbox supplies the immutable 00C files at their original
+paths. This development-only test is skipped when those artifacts are absent.
+"""
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import importlib
+from pathlib import Path
+from threading import Thread
+from types import SimpleNamespace
+import time
+import uuid
+
+import pytest
+
+from config import settings
+from core.input.snapshot import GitSnapshotProvider
+from core.intent.service import load_intent
+from core.review.diagnostics import ReviewDiagnostics, capture
+from core.runtime.review_runtime import ReviewRuntime
+from core.verification.diff_index import build_diff_index
+
+FROZEN = Path("/phase00c/cases")
+pytestmark = pytest.mark.skipif(not FROZEN.is_dir(), reason="requires preserved 00C replay sandbox mounts")
+
+
+def normalize_historical(value):
+    """Only historical clocks, random run IDs and reviewer identity may differ."""
+    value = json.loads(json.dumps(value))
+    value.pop("run_id")
+    value.pop("timing")
+    value["provenance"].pop("reviewer_commit")
+    value["provenance"].pop("dirty")
+    value["provenance"]["budget"].pop("elapsed_seconds")
+    for row in value["provenance"]["model_calls"]:
+        row.pop("timestamp")
+        row.pop("latency")
+    for row in value["agent_runs"]:
+        row.pop("latency_ms")
+    for row in value["intent_sources"]:
+        row.pop("captured_at")
+    return value
+
+
+@pytest.mark.parametrize("case", [f"C{i:02}" for i in range(1, 7)])
+def test_frozen_native_requests_and_results_are_identical_with_diagnostics(case, monkeypatch):
+    gateway = importlib.import_module("core.gateway.gateway")
+    class Clock:
+        @staticmethod
+        def now(tz=None):
+            return datetime(2026, 12, 17, tzinfo=tz)
+    monkeypatch.setattr(gateway, "datetime", Clock)
+    monkeypatch.setattr(importlib.import_module("core.intent.service"), "datetime", Clock)
+    monkeypatch.setattr(time, "monotonic", lambda: 1000.0)
+    monkeypatch.setattr(time, "time", lambda: 1000.0)
+    monkeypatch.setattr(time, "perf_counter", lambda: 1000.0)
+    # Dataclass default_factory retains its original callable after monkeypatch.
+    from core.review.budget import ReviewBudget
+    monkeypatch.setattr(importlib.import_module("core.runtime.review_runtime"), "ReviewBudget",
+                        lambda: ReviewBudget(started=1000.0))
+    monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID(int=1))
+    for key, val in {"ollama_model":"qwen2.5-coder:7b", "llm_backend":"ollama", "ollama_context_tokens":8192,
+                     "rules_enabled":True, "verification_enabled":True, "graphify_enabled":False,
+                     "neo4j_enabled":False, "execute_tests":False, "execute_install":False,
+                     "execute_network":False}.items():
+        monkeypatch.setattr(settings, key, val)
+    original = json.loads((FROZEN / case / "result.json").read_text())
+    exchanges = []
+    for path in sorted((FROZEN / case / "wire").glob("*/request.json")):
+        exchanges.append((json.loads(path.read_text()), (path.parent / "response.bin").read_bytes()))
+    state = {"index": 0, "errors": []}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            i = state["index"]
+            state["index"] += 1
+            if i >= len(exchanges) or request != exchanges[i][0] or self.path != "/api/chat":
+                state["errors"].append(dict(index=i, request=request))
+                self.send_error(500, "replay mismatch")
+                return
+            data = exchanges[i][1]
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setattr(settings, "ollama_base_url", f"http://127.0.0.1:{server.server_port}")
+    outputs, diagnostics = [], None
+    try:
+        for mode in ("off", "record", "broken"):
+            state.update(index=0, errors=[])
+            intent = load_intent(Path(f"/inputs/{case}/requirements.json"))
+            config = {"analysis_mode":"model", "intent_hash":intent.source.content_hash,
+                      "provider":"ollama", "model":"qwen2.5-coder:7b",
+                      "prompt_version":"semantic-contract-v11-source-spans", "rules_enabled":True,
+                      "ollama_context_tokens":8192, "verification_enabled":True,
+                      "requirement_strategy":"investigate", "max_requirements":8, "bundle_max":4, "agent_max_steps":4}
+            # The local CLI's config uses BundleAgent.PROMPT_VERSION, not the effective protocol label.
+            from core.agent.bundle_agent import PROMPT_VERSION
+            config["prompt_version"] = PROMPT_VERSION
+            provider = GitSnapshotProvider(Path(f"/inputs/{case}/repo"))
+            frozen = original["provenance"]["input_snapshot"]
+            snapshot = provider.resolve(frozen["base_sha"], frozen["head_sha"], config=config)
+            assert snapshot.model_dump() == frozen
+            diff = provider.diff(snapshot)
+            context = SimpleNamespace(repo="", number=0, repo_dir="", files_changed=sorted(build_diff_index(diff).files),
+                full_diff=diff, pr_head_sha=snapshot.head_sha, pr_base_sha=snapshot.base_sha,
+                review_snapshot=snapshot, input_provider=provider, review_intent=intent,
+                requirement_strategy="investigate", max_requirements=8, analysis_mode="model",
+                repo_cfg=SimpleNamespace(bundle_max=4, agent_max_steps=4), checkpoint_dir=None, carried_findings=[])
+            trace = None if mode == "off" else ReviewDiagnostics("00d-replay", case, capture_responses=True)
+            if mode == "broken":
+                def fail(*args, **kwargs):
+                    raise RuntimeError("failed diagnostic recorder")
+                trace.record = fail
+            with capture(trace):
+                result = ReviewRuntime().run(context)
+            result.provenance["analysis_mode"] = config["analysis_mode"]  # Existing CLI postprocessing.
+            assert state["index"] == len(exchanges) and not state["errors"], state["errors"]
+            outputs.append(result.to_dict())
+            if Path("/artifacts").is_dir():
+                Path(f"/artifacts/{case}-{mode}-result.json").write_text(json.dumps(outputs[-1], indent=2))
+            if mode == "record":
+                diagnostics = trace.to_dict()
+                if Path("/artifacts").is_dir():
+                    Path(f"/artifacts/{case}-diagnostics.json").write_text(json.dumps(diagnostics, indent=2))
+        def differences(a, b, path=""):
+            if isinstance(a, dict) and isinstance(b, dict):
+                return [s for key in a.keys() | b.keys() for s in differences(a.get(key), b.get(key), f"{path}.{key}")]
+            if isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+                return [s for i, (x, y) in enumerate(zip(a, b)) for s in differences(x, y, f"{path}[{i}]")]
+            return [] if a == b else [path]
+        assert outputs[0] == outputs[1] == outputs[2], differences(outputs[0], outputs[1])
+        assert normalize_historical(outputs[0]) == normalize_historical(original), differences(normalize_historical(outputs[0]), normalize_historical(original))
+        assert diagnostics["status"] == "recorded", diagnostics
+        events = diagnostics["events"]
+        requests = [e for e in events if e["event"] == "model.request"]
+        responses = [e for e in events if e["event"] == "model.response"]
+        assert len(requests) == len(responses) == len(exchanges)
+        assert all(e["case_id"] == case and e["snapshot_id"] == snapshot.id for e in events)
+        assert all(e["semantic_consistency"] == "unknown" for e in responses)
+        assert [e["usage"]["prompt_tokens"] for e in events if e["event"] == "provider.succeeded"] == [
+            json.loads(raw.splitlines()[-1])["prompt_eval_count"] for _, raw in exchanges]
+        assert len([e for e in events if e["event"] == "provider.attempt"]) == len(exchanges)
+        if case in {"C01", "C03"}:
+            rejected = [e for e in events if e["event"] == "validation.rejected" and e["stage"] == "verification:final"]
+            assert len(rejected) == 2 and all(e["category"] == "relational" for e in rejected)
+            assert all(next(e["sequence"] for e in responses if e["request_id"] == r["request_id"]) < r["sequence"] for r in rejected)
+        if case == "C02":
+            proof = next(e for e in responses if e["stage"] == "semantic_proof")
+            assert proof["field_lengths"]["reason"] == 240
+            package = next(e for e in requests if e["stage"] == "semantic_proof")
+            assert "explicit_requirements" not in package["package_keys"]
+            assert any(s["path"] == "client.py" for s in package["source_inventory"])
+            assert len([e for e in events if e["event"] == "validation.rejected" and e["category"] == "citation"]) == 2
+        if case == "C05":
+            assert any(e["event"] == "contract.interpreted" and e["expected_side"] == "head" for e in events)
+            assert any(e.get("model_states", {}).get("verdict") == "supported" for e in responses)
+        artifact_dir = Path("/artifacts")
+        if artifact_dir.is_dir():
+            (artifact_dir / f"{case}-diagnostics.json").write_text(json.dumps(diagnostics, indent=2))
+            (artifact_dir / f"{case}-replay.json").write_text(json.dumps(outputs[1], indent=2))
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

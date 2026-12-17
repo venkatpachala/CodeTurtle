@@ -6,6 +6,7 @@ from datetime import datetime
 import hashlib
 import json
 from rich.console import Console
+from core.review.diagnostics import emit
 
 console = Console()
 
@@ -132,6 +133,9 @@ class AIGateway:
         last_error = None
 
         for attempt in range(attempt_limit):
+            emit("provider.attempt", agent_name=agent_name, provider=provider.__name__.split('.')[-1],
+                 model=model, attempt=attempt+1, output_cap=max_tokens, temperature=temperature,
+                 http_attempts="unknown")
             try:
                 if structured_output:
                     response = provider.structured_generate(
@@ -153,6 +157,9 @@ class AIGateway:
 
                 latency = time.time() - start_time
                 metadata = getattr(response, "metadata", {}) or {}
+                emit("provider.succeeded", agent_name=agent_name, attempt=attempt+1,
+                     usage=response.usage, latency_seconds=latency, finish_reason=metadata.get("finish_reason"),
+                     context_tokens=metadata.get("context_tokens"), transport_status="provider_returned")
 
                 telemetry = GatewayTelemetry(
                     timestamp=datetime.now(),
@@ -192,6 +199,8 @@ class AIGateway:
                 )
 
             except Exception as e:
+                emit("provider.failed", agent_name=agent_name, attempt=attempt+1,
+                     error_type=type(e).__name__, usage="unknown", http_attempts="unknown")
                 last_error = str(e)
                 if attempt == attempt_limit - 1:
                     break

@@ -19,6 +19,7 @@ from core.domain.review_contracts import DomainRecord
 from core.review.admission import get, plan_admission
 from core.runtime.models import Candidate
 from core.intelligence.contract_question import question
+from core.review.diagnostics import diagnostic_call, emit, rejection
 
 
 def run_contrast(agent,bundle):
@@ -61,7 +62,8 @@ This is specification interpretation, not test execution or a final defect verdi
 \nPACKAGE\n"""+json.dumps(package)
     raw=[]
     try:
-        output=agent._complete(prompt,schema,stage="contract_interpretation",max_tokens=400);raw.append(output)
+        output=diagnostic_call(lambda: agent._complete(prompt,schema,stage="contract_interpretation",max_tokens=400),
+            prompt,"contract_interpretation",schema=schema,output_cap=400,bundle_id=bundle.id);raw.append(output)
         if agent.usage_records and agent.usage_records[-1].get("output_truncated"):
             raise ValueError("truncated contract interpretation")
         choice=schema.model_validate(parse_agent_document(output))
@@ -75,6 +77,8 @@ This is specification interpretation, not test execution or a final defect verdi
         else:
             selected = choice.selected
         expected_side=("unknown" if selected=="unknown" else "base" if options[selected]==fact["base"]["value"] else "head")
+        emit("contract.interpreted", bundle_id=bundle.id, unit_id=uid, requirement_id=choice.requirement_id,
+             fact_id=fact["id"], selected_option=selected, expected_side=expected_side, semantic_consistency="unknown")
         if expected_side=="base":
             trigger=f"{fact['symbol']}("+", ".join(f"{k}={v!r}" for k,v in fact["inputs"].items())+")"
             hyp=ReviewHypothesis(id="H-001",bundle_id=bundle.id,file=path,symbol=fact["symbol"],
@@ -100,5 +104,6 @@ This is specification interpretation, not test execution or a final defect verdi
             discovery_protocol="semantic-v1",admission=admission,request_attempts=1,
             stage_status={"discovery":"PURE_CONTRACT_INTERPRETATION"},latency_ms=(time.monotonic()-started)*1000)
     except (ValueError,RuntimeError) as error:
+        rejection("contract_interpretation", error, bundle_id=bundle.id)
         return AgentRunResult(status="INVALID_SCHEMA",raw_outputs=raw,discovery_protocol="semantic-v1",admission=admission,
             request_attempts=1,protocol_errors=[{"stage":"contract_interpretation","error":str(error)[:500]}])

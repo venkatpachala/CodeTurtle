@@ -5,6 +5,7 @@ import hashlib
 
 from core.domain.observations import SourceObservation, observation_id
 from core.input.snapshot import GitSnapshotProvider, InputError, ReviewSnapshot, SourceNotFound
+from core.review.diagnostics import observe_context
 
 
 def collect_observations(provider: GitSnapshotProvider, snapshot: ReviewSnapshot,
@@ -69,4 +70,7 @@ def collect_observations(provider: GitSnapshotProvider, snapshot: ReviewSnapshot
                 excerpt_sha256=hashlib.sha256(text.encode()).hexdigest(), detail=detail,
                 scope=scope, scope_symbol=symbol, unresolved_dependencies=dependencies,
             ))
+    observe_context("context.collected", observations, snapshot_id=snapshot.id, gap_count=len(gaps),
+                    max_paths=max_paths, max_chars=max_chars, max_lines=max_lines,
+                    requested_paths=list(selected), path_omissions=max(0, len(selected)-max_paths))
     return tuple(observations), tuple(gaps)

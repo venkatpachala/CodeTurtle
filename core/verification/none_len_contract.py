@@ -11,6 +11,7 @@ from core.domain.finding_verification import FindingDecision
 from core.domain.observations import SourceCitation, SourceObservation
 from core.input.excerpts import lexical_dependencies
 from core.runtime.models import Candidate
+from core.review.diagnostics import emit
 
 RULE_ID = "python-none-len-v1"
 
@@ -72,26 +73,30 @@ def _citation(observation: SourceObservation, node: ast.AST) -> SourceCitation:
 
 
 def verify_none_len(candidate: Candidate, observations: tuple[SourceObservation, ...]) -> FindingDecision | None:
+    def abstain(reason):
+        emit("source_rule.abstained", rule_id=RULE_ID, candidate_id=candidate.candidate_id,
+             hypothesis_id=candidate.hypothesis_id, reason=reason)
+        return None
     # "Error" is the proposal protocol's generic raised-error description. A
     # proven TypeError entails it; a different named exception does not qualify.
     actual = candidate.actual.strip()
     if (not candidate.file.endswith(".py") or tuple(candidate.execution_path) != (candidate.symbol,)
             or candidate.expected.strip() != "0"
             or not (actual == "TypeError" or actual.casefold() == "error")):
-        return None
+        return abstain("claim_shape_unsupported")
     head = next((o for o in observations if o.path == candidate.file and o.revision_side == "head"), None)
     base = next((o for o in observations if o.path == candidate.file and o.revision_side == "base"), None)
     if head is None:
-        return None
+        return abstain("head_absent")
     after = _shape(head, candidate.symbol)
     if after is None:
-        return None
+        return abstain("head_shape_unsupported")
     parameter, operation, guard = after
     if candidate.violating_condition.strip() not in {f"{parameter} is None", f"{candidate.symbol}(None)"}:
-        return None
+        return abstain("trigger_spelling_unsupported")
     operation_citation = _citation(head, operation)
     if candidate.existing_code.strip() != operation_citation.quote.strip():
-        return None
+        return abstain("operation_mismatch")
     common = dict(checked_trigger=candidate.violating_condition.strip(), missing_evidence=())
     if guard is not None:
         return FindingDecision(**common, verdict="refuted", refutation_basis="head_guard",
@@ -100,7 +105,7 @@ def verify_none_len(candidate: Candidate, observations: tuple[SourceObservation,
             supporting_citations=(), counter_citations=(_citation(head, guard),))
     before = _shape(base, candidate.symbol) if base is not None else None
     if before is None or before[0] != parameter:
-        return None
+        return abstain("base_shape_unsupported")
     if before[2] is not None:
         return FindingDecision(**common, verdict="supported", refutation_basis="none",
             rationale="BASE returned zero for None; HEAD directly evaluates the unshadowed built-in len(None), raising TypeError.",

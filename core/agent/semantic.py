@@ -18,6 +18,7 @@ from core.agent.parse import parse_agent_document
 from core.domain.review_contracts import DomainRecord
 from core.review.admission import touches_persistence, touches_synchronization
 from core.review.budget import BudgetExceeded
+from core.review.diagnostics import clear_request, diagnostic_call, emit, observe_context, rejection
 from core.runtime.models import Candidate
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
@@ -267,6 +268,8 @@ def run_semantic(agent, bundle, tools):
     discovery_attempts = 0
     from core.review.admission import plan_admission
     admitted, admission = plan_admission(list(bundle.units or []), max_units=min(12, agent.max_steps*2))
+    emit("discovery.admission", bundle_id=bundle.id, admission=admission,
+         prompt_character_cap=22000, units_per_request=2, hypotheses_per_bundle=2)
     by_id = {str(_unit(u,"id")):u for u in admitted}
     valid = {}
 
@@ -279,7 +282,8 @@ def run_semantic(agent, bundle, tools):
         if len(prompt) > 22000:
             raise BudgetExceeded("semantic prompt admission budget exhausted")
         attempts += 1
-        result = agent._complete(prompt,schema,stage=stage,max_tokens=cap)
+        result = diagnostic_call(lambda: agent._complete(prompt,schema,stage=stage,max_tokens=cap),
+                                 prompt, stage, schema=schema, output_cap=cap, bundle_id=bundle.id)
         raw.append(result)
         if agent.usage_records and agent.usage_records[-1].get("output_truncated"):
             raise ValueError("provider truncated the semantic response")
@@ -300,6 +304,9 @@ def run_semantic(agent, bundle, tools):
             if symbol in impact:
                 continue
             observed = tools.graph_callers(symbol)
+            observe_context("context.retrieved", observed.get("matches", []), bundle_id=bundle.id,
+                            symbol=symbol, query_kind="graph_callers", source=observed.get("source"),
+                            truncated=observed.get("truncated"), packaged_match_cap=3)
             impact[symbol] = {
                 k: observed[k] for k in ("symbol", "source", "snapshot_id", "revision_sha",
                                           "truncated", "error", "limitations") if k in observed
@@ -307,6 +314,7 @@ def run_semantic(agent, bundle, tools):
                  "package_clipped": len(observed.get("matches", [])) > 3}
         return [impact[symbol] for symbol in useful[:2]]
     for attempt in range(agent.max_steps):
+        clear_request()
         if not pending or discovery_attempts >= agent.max_steps:
             break
         selected = retry_ids or pending[:2]
@@ -341,7 +349,10 @@ def run_semantic(agent, bundle, tools):
                     if parsed.contract_basis == "explicit_requirement" and parsed.contract_reference not in {str(r.get('id')) for r in bundle.requirements}:
                         raise ValueError("explicit contract has no supplied requirement authority")
                     valid[parsed.unit_id]=parsed
+                    emit("validation.accepted", stage="assessment", bundle_id=bundle.id,
+                         unit_id=parsed.unit_id, model_outcome=parsed.outcome, semantic_consistency="unknown")
                 except ValueError as error:
+                    rejection("assessment", error, bundle_id=bundle.id, unit_id=row.get("unit_id"))
                     errors.append({"stage":"assessment","unit_id":row.get("unit_id"),"error":str(error)[:700]})
             pending = [uid for uid in pending if uid not in valid]
             missing = [uid for uid in selected if uid not in valid]
@@ -359,6 +370,7 @@ def run_semantic(agent, bundle, tools):
             else:
                 next_stage = "semantic_discovery"
         except (ValueError,RuntimeError) as error:
+            rejection("assessment", error, bundle_id=bundle.id)
             errors.append({"stage":"assessment","error":str(error)[:700]})
             if isinstance(error,BudgetExceeded):
                 break
@@ -395,6 +407,7 @@ def run_semantic(agent, bundle, tools):
     evidence = []
     proof_repair_available = True
     for hyp in hypotheses:
+        clear_request()
         lead = leads_by_id[hyp.id]
         record={"hypothesis_ids":[hyp.id],"status":"unresolved"}
         proof_runs.append(record)
@@ -404,6 +417,8 @@ def run_semantic(agent, bundle, tools):
             for side, key in (("base", "old_start_line"), ("head", "start_line")):
                 anchor = _unit(unit, key, 0) or _unit(unit, "start_line", 1)
                 result = tools.read_source(hyp.file, symbol=hyp.symbol, side=side, anchor=anchor)
+                observe_context("context.retrieved", [result], bundle_id=bundle.id,
+                                hypothesis_id=hyp.id, path=hyp.file, side=side, query_kind="read_source")
                 item = {"id": f"EV-{bundle.id}-{len(calls)+1:03d}", "hypothesis_id": hyp.id,
                         "request": {"tool": "read_source", "path": hyp.file, "symbol": hyp.symbol,
                                     "side": side, "anchor": anchor}, "result": result}
@@ -423,6 +438,7 @@ def run_semantic(agent, bundle, tools):
             try:
                 answer = schema.model_validate(complete(PROVE + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof"))
             except ValueError as exc:
+                rejection("semantic_proof", exc, bundle_id=bundle.id, hypothesis_id=hyp.id)
                 if not proof_repair_available:
                     raise
                 proof_repair_available = False
@@ -439,9 +455,13 @@ def run_semantic(agent, bundle, tools):
                     expected=lead.expected.value,actual=proof.head.value,execution_path=[hyp.symbol],
                     evidence=[hyp.file],evidence_paths=[hyp.file],hypothesis_id=hyp.id,source="agent",kind="defect",confidence=0.5))
             record.update(status="completed",conclusion=proof.conclusion)
+            emit("proof.completed", bundle_id=bundle.id, unit_id=str(_unit(unit,"id")), hypothesis_id=hyp.id,
+                 model_conclusion=proof.conclusion, candidate_created=head_code is not None,
+                 runtime_disposition="substantiated" if head_code else "unresolved", semantic_consistency="unknown")
             outcomes.append({"hypothesis_id":hyp.id,"status":"substantiated" if head_code else "unresolved",
                              "reason":proof.reason,"evidence_refs":[proof.head.source.evidence_id] if proof.head else []})
         except (ValueError,RuntimeError) as error:
+            rejection("semantic_proof", error, bundle_id=bundle.id, hypothesis_id=hyp.id)
             reason=str(error)[:900]
             failure = ("budget_exhausted" if isinstance(error, BudgetExceeded)
                        else "invalid_response" if has_both_sides else "context_unavailable")

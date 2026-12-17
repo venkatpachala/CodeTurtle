@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from typing import Literal
+from core.review.diagnostics import emit
 
 
 class BudgetExceeded(RuntimeError):
@@ -33,10 +34,14 @@ class ReviewBudget:
             held += max(0, investigation - self.calls_by_lane.get("investigation", 0))
         if (self.calls >= self.max_model_calls - held or self.prompt_chars + len(prompt) > self.max_prompt_chars
                 or time.monotonic() - self.started >= self.max_wall_seconds):
+            emit("budget.denied", lane=lane, calls=self.calls, prompt_chars=self.prompt_chars,
+                 held_calls=held, input_tokens="unknown")
             raise BudgetExceeded(f"review model budget exhausted for {lane}")
         self.calls += 1
         self.prompt_chars += len(prompt)
         self.calls_by_lane[lane] = self.calls_by_lane.get(lane, 0) + 1
+        emit("budget.reserved", lane=lane, calls=self.calls, prompt_chars=self.prompt_chars,
+             held_calls=held, input_tokens="unknown")
 
     def to_dict(self) -> dict:
         return {"calls": self.calls, "prompt_chars": self.prompt_chars, "calls_by_lane": dict(self.calls_by_lane),
