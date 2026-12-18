@@ -135,6 +135,73 @@ class GitSnapshotProvider:
             raise InputError("sealed diff integrity mismatch")
         return content.decode("utf-8", errors="replace")
 
+    def change_inventory(self, snapshot: ReviewSnapshot) -> list[dict]:
+        """Bounded NUL-delimited metadata from the exact same directional trees."""
+        self._assert_repository(snapshot)
+        common = ("--no-ext-diff", "--no-textconv", "--find-renames",
+                  snapshot.revision("base"), snapshot.head_sha, "--")
+        raw = self._git("diff", "--raw", "--no-abbrev", "-z", *common,
+                        limit=self.max_diff_bytes).split(b"\0")
+        stats = self._git("diff", "--numstat", "-z", *common,
+                          limit=self.max_diff_bytes).split(b"\0")
+        binary, line_counts = set(), {}
+        i = 0
+        while i < len(stats) and stats[i]:
+            fields = stats[i].split(b"\t", 2); i += 1
+            if len(fields) != 3:
+                raise InputError("invalid pinned Git numstat")
+            added, removed, path = fields
+            if not path:
+                if i + 1 >= len(stats):
+                    raise InputError("incomplete Git rename metadata")
+                i += 1; path = stats[i]; i += 1
+            if added == b"-" or removed == b"-":
+                binary.add(path)
+                line_counts[path] = (None, None)
+            else:
+                line_counts[path] = (int(added), int(removed))
+        entries = []
+        i = 0
+        while i < len(raw) and raw[i]:
+            metadata = raw[i].split(); i += 1
+            if len(metadata) != 5 or not metadata[0].startswith(b":") or i >= len(raw):
+                raise InputError("invalid pinned Git raw inventory")
+            old_mode, new_mode, old_blob, new_blob, change = metadata
+            old_path = new_path = raw[i]; i += 1
+            if change[:1] in {b"R", b"C"}:
+                if i >= len(raw):
+                    raise InputError("incomplete Git rename inventory")
+                new_path = raw[i]; i += 1
+            limitations = []
+            def path_text(value):
+                try:
+                    text = value.decode("utf-8")
+                    self._path(text)
+                    # Existing patch-header consumers do not handle quoted paths.
+                    if any(c.isspace() for c in text) or any(c in text for c in '\\"') or not text.isascii():
+                        limitations.append("unsupported_patch_path")
+                    return text
+                except (UnicodeError, InputError):
+                    limitations.append("unsupported_source_path")
+                    return value.decode("utf-8", errors="backslashreplace")
+            before, after = path_text(old_path), path_text(new_path)
+            modes = old_mode[1:].decode(), new_mode.decode()
+            if any(m not in {"000000", "100644", "100755"} for m in modes):
+                limitations.append("unsupported_file_type")
+            if new_path in binary:
+                limitations.append("binary_content")
+            if change[:1] in {b"R", b"C"}:
+                limitations.append("rename_relationship_only")
+            if old_blob == new_blob and modes[0] != modes[1]:
+                limitations.append("mode_only_change")
+            entries.append({"old_path": before, "path": after, "status": change[:1].decode(),
+                "old_mode": modes[0], "new_mode": modes[1], "old_blob": old_blob.decode(),
+                "new_blob": new_blob.decode(), "binary": new_path in binary,
+                "additions": line_counts.get(new_path, (None, None))[0],
+                "deletions": line_counts.get(new_path, (None, None))[1],
+                "limitations": sorted(set(limitations))})
+        return entries
+
     @staticmethod
     def _path(path: str) -> str:
         if (not path or "\\" in path or ":" in path or "\x00" in path

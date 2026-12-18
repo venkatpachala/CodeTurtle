@@ -47,12 +47,12 @@ DIFF_LOCK = (
 
 
 class Ctx:
-    def __init__(self, execute_tests=False, execute_install=False, number=1, sha="abc"):
+    def __init__(self, execute_tests=False, execute_install=False, number=0, sha="abc"):
         self.execute_tests = execute_tests
         self.execute_install = execute_install
         self.number = number
         self.pr_head_sha = sha
-        self.repo = "acme/widgets"
+        self.repo = ""  # Standalone mocked legacy execution, not an authenticated remote PR.
         self.repo_dir = ""
         self.repo_cfg = None
         self.change_units_payload = None

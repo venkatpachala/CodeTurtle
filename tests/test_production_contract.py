@@ -136,9 +136,10 @@ def test_unproven_hypothesis_never_becomes_clean():
     assert unresolved_hypotheses([run], [], [])[0]["reason"] == "proof_not_substantiated"
 
 
-def test_preview_json_terminal_benchmark_agree():
-    review = result()
-    plan = build_publication_plan(review, full_diff=DIFF)
+def test_preview_json_terminal_benchmark_agree(tmp_path):
+    from tests.input_identity_helpers import bind_remote_fixture
+    review, diff = bind_remote_fixture(result(), tmp_path)
+    plan = build_publication_plan(review, full_diff=diff)
     data = json.loads(json.dumps(review.to_dict()))
     benchmark = review_result_to_benchmark_review(review).to_dict()
     stream = io.StringIO()
@@ -149,31 +150,36 @@ def test_preview_json_terminal_benchmark_agree():
     assert plan.comments[0]["side"] == "RIGHT"
 
 
-def test_merge_is_comment_without_explicit_approval():
-    review = result(decision="MERGE", findings=[], approval_eligible=True)
-    assert build_publication_plan(review, full_diff=DIFF).event == "COMMENT"
-    assert build_publication_plan(review, full_diff=DIFF, approve=True).event == "APPROVE"
+def test_merge_is_comment_without_explicit_approval(tmp_path):
+    from tests.input_identity_helpers import bind_remote_fixture
+    review, diff = bind_remote_fixture(result(decision="MERGE", findings=[], approval_eligible=True), tmp_path)
+    assert build_publication_plan(review, full_diff=diff).event == "COMMENT"
+    assert build_publication_plan(review, full_diff=diff, approve=True).event == "APPROVE"
 
 
 @pytest.mark.parametrize("change", ["failed", "sha", "diff", "approval"])
-def test_bad_publication_plan_rejected(change):
-    review = result()
+def test_bad_publication_plan_rejected(change, tmp_path):
+    from tests.input_identity_helpers import bind_remote_fixture
+    review, diff = bind_remote_fixture(result(), tmp_path)
     if change == "failed": review.health = ReviewHealth(status="failed")
     if change == "sha": review.target = review.target.model_copy(update={"head_sha": ""})
     with pytest.raises(ValueError):
-        build_publication_plan(review, full_diff="bad" if change == "diff" else DIFF, approve=change == "approval")
+        build_publication_plan(review, full_diff="bad" if change == "diff" else diff, approve=change == "approval")
 
 
-def test_unanchorable_verified_finding_kept_in_summary():
-    review = result(findings=[finding(line=None)])
-    plan = build_publication_plan(review, full_diff=DIFF)
+def test_unanchorable_verified_finding_kept_in_summary(tmp_path):
+    from tests.input_identity_helpers import bind_remote_fixture
+    review, diff = bind_remote_fixture(result(findings=[finding(line=None)]), tmp_path)
+    plan = build_publication_plan(review, full_diff=diff)
     assert plan.comments == [] and plan.summary_only_findings == ["F-001"]
     assert finding().claim in plan.body
 
 
-def test_dry_delivery_requires_no_network():
+def test_dry_delivery_requires_no_network(tmp_path):
     # No fabricated GitHub client: dry-run deliberately needs no client.
-    plan = build_publication_plan(result(), full_diff=DIFF)
+    from tests.input_identity_helpers import bind_remote_fixture
+    review, diff = bind_remote_fixture(result(), tmp_path)
+    plan = build_publication_plan(review, full_diff=diff)
     assert deliver_review(None, plan).status == "dry_run"
     assert deliver_review(None, plan, dry_run=False).error_code == "publisher_identity_missing"
 

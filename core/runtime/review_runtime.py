@@ -343,6 +343,8 @@ class ReviewRuntime:
         repo: str = "",
         classification: str = "",
     ) -> ReviewResult:
+        from core.review.checkpoints import capture_reviewer_identity, reviewer_provenance
+        reviewer_start = capture_reviewer_identity()
         self.stage_errors = []
         self.budget = ReviewBudget()
         self.verification_usage = []
@@ -362,13 +364,40 @@ class ReviewRuntime:
         pr_snapshot = getattr(ctx, "pr_review_snapshot", None)
         pr_inputs = getattr(ctx, "pr_input_provider", None)
         prepared_pr = getattr(ctx, "source_preparation", None) is not None
+        remote_target = bool(getattr(ctx, 'repo', '') or getattr(ctx, 'number', 0))
+        if (remote_target and (not prepared_pr or pr_snapshot is None)) or (prepared_pr and pr_snapshot is None):
+            return ReviewResult(decision=None, health=ReviewHealth(status="failed", stages=[
+                StageOutcome(stage="input", status="failed", code="authoritative_input_unavailable")]),
+                target=ReviewTarget(repo=str(getattr(ctx, 'repo', '') or ''), number=int(getattr(ctx, 'number', 0) or 0),
+                    base_sha=str(getattr(ctx, 'pr_base_sha', '') or ''), head_sha=str(getattr(ctx, 'pr_head_sha', '') or '')),
+                provenance={**_provenance(self.agent, reviewer_provenance(reviewer_start, capture_reviewer_identity())),
+                    "source_preparation": getattr(ctx, 'source_preparation', None), "budget": self.budget.to_dict()})
         if pr_snapshot is not None:
             from core.input.snapshot import InputError
+            if repo and repo != getattr(ctx, 'repo', ''):
+                raise InputError('runtime repository override differs from captured target')
             preparation = getattr(ctx, "source_preparation", None) or {}
+            if (remote_target or preparation.get('remote_target') is not None) and preparation.get('remote_target') != {
+                    'repo': getattr(ctx, 'repo', ''), 'number': getattr(ctx, 'number', 0),
+                    'base_sha': getattr(ctx, 'pr_base_sha', ''), 'head_sha': getattr(ctx, 'pr_head_sha', '')}:
+                raise InputError('prepared PR repository/number differs from runtime review identity')
             if (pr_inputs is None or pr_snapshot.base_sha != getattr(ctx, "pr_base_sha", "")
                     or pr_snapshot.head_sha != getattr(ctx, "pr_head_sha", "")
                     or preparation.get("review_diff_sha256") != hashlib.sha256(diff.encode()).hexdigest()):
                 raise InputError("prepared PR source differs from runtime review identity")
+            from core.input.preparation import validate_prepared_input
+            validate_prepared_input(pr_inputs, pr_snapshot, preparation, diff, files,
+                list(getattr(getattr(ctx, 'repo_cfg', None), 'ignore_paths', None) or []))
+            if not files:
+                excluded = preparation['scope']['excluded']
+                ignored = bool(excluded) and all(e['reason'] in {'ignore_paths', 'non_source_binary'} for e in excluded)
+                return ReviewResult(decision=None, health=ReviewHealth(status="skipped" if ignored else "failed",
+                    stages=[StageOutcome(stage="input", status="skipped" if ignored else "failed", code="all_files_ignored" if ignored else "no_supported_input")]),
+                    target=ReviewTarget(repo=str(getattr(ctx, 'repo', '') or ''), number=int(getattr(ctx, 'number', 0) or 0),
+                        base_sha=pr_snapshot.base_sha, head_sha=pr_snapshot.head_sha,
+                        comparison_base_sha=pr_snapshot.comparison_base_sha or '', diff_sha256=pr_snapshot.diff_sha256),
+                    provenance={**_provenance(self.agent, reviewer_provenance(reviewer_start, capture_reviewer_identity())),
+                        'source_preparation': preparation, 'input_snapshot': pr_snapshot.model_dump(), 'budget': self.budget.to_dict()})
         investigation_snapshot = snapshot or pr_snapshot
         investigation_inputs = input_provider or pr_inputs
         identify(investigation_snapshot)
@@ -384,22 +413,25 @@ class ReviewRuntime:
                 raise InputError("runtime revision identity does not match the sealed snapshot")
             if getattr(ctx, "execute_tests", False):
                 raise InputError("snapshot review does not execute repository code")
-        facts = dict(pr_facts or getattr(ctx, "pr_facts", None) or {})
+        facts = {} if prepared_pr else dict(pr_facts or getattr(ctx, "pr_facts", None) or {})
         if not facts:
             facts = build_pr_facts(
-                title=str(facts.get("title") or ""),
+                title=str(getattr(getattr(ctx, 'pr', None), 'title', '') or '') if prepared_pr else str(facts.get("title") or ""),
+                body=str(getattr(getattr(ctx, 'pr', None), 'body', '') or '') if prepared_pr else str(facts.get("body") or ""),
                 files_changed=files,
                 full_diff=diff,
                 repo=repo or getattr(ctx, "repo", "") or "",
                 pr_number=getattr(ctx, "number", None),
             )
+            if prepared_pr:
+                ctx.pr_facts = facts
         if not files:
             files = [normalize_path(p) for p in (facts.get("files_changed") or []) if p]
         classif = classification or str(facts.get("classification") or "")
         index: DiffIndex = build_diff_index(diff)
 
-        payload = getattr(ctx, "change_units_payload", None) if ctx is not None else None
-        units = list(change_units or [])
+        payload = getattr(ctx, "change_units_payload", None) if ctx is not None and not prepared_pr else None
+        units = [] if prepared_pr else list(change_units or [])
         if not units and isinstance(payload, dict) and payload.get("change_units") is not None:
             units = list(payload.get("change_units") or [])
         if not units:
@@ -991,6 +1023,11 @@ class ReviewRuntime:
             if len([p for p in files if p.endswith(".py")]) > 1 and health.status == "completed":
                 health.status = "partial"
         intake_omissions = list(getattr(ctx, "intake_omissions", []) or [])
+        if prepared_pr:
+            from core.input.preparation import preparation_gaps
+            for gap in preparation_gaps(getattr(ctx, 'source_preparation', {})):
+                if gap not in intake_omissions:
+                    intake_omissions.append(gap)
         if intake_omissions and health.status == "completed":
             health.status = "partial"
         unresolved.extend(intake_omissions)
@@ -1080,6 +1117,12 @@ class ReviewRuntime:
         unresolved.extend({"requirement_id": item.requirement_id, "reason": item.reason}
                           for item in requirement_assessments if item.status in {"unverified", "not_assessed"})
         with timed(timing, "policy"):
+            reviewer_binding = reviewer_provenance(reviewer_start, capture_reviewer_identity())
+            if reviewer_binding['status'] != 'stable':
+                health.stages.append(StageOutcome(stage='reviewer_identity', status='degraded', code=reviewer_binding['status']))
+                if health.status == 'completed':
+                    health.status = 'partial'
+                unresolved.append({'stage': 'reviewer_identity', 'reason': reviewer_binding['status']})
             outcome = evaluate_policy(health=health, coverage=inspection, findings=review_findings,
                 unresolved=unresolved, execution=execution, classification=classif,
                 persistence_changed=any(touches_persistence(unit) for unit in units),
@@ -1133,7 +1176,7 @@ class ReviewRuntime:
                 diff_sha256=hashlib.sha256(diff.encode()).hexdigest()),
             health=health, inspection=inspection, unresolved=unresolved,
             approval_eligible=outcome.approval_eligible, policy_reasons=outcome.reasons,
-            provenance={**_provenance(self.agent), "budget": self.budget.to_dict(),
+            provenance={**_provenance(self.agent, reviewer_binding), "budget": self.budget.to_dict(),
                         "investigation_source": "git_snapshot" if investigation_snapshot is not None else "unavailable" if prepared_pr else "legacy_checkout",
                         "model_calls": [*getattr(self.agent, "usage_records", []), *self.verification_usage],
                         "requirement_strategy": requirement_strategy,
@@ -1144,9 +1187,9 @@ class ReviewRuntime:
                         **({"verification_snapshot_id": verification_snapshot.id,
                             "verification_snapshot": verification_snapshot.model_dump(mode="json")}
                            if verification_snapshot else {}),
-                        **({"input_snapshot": snapshot.model_dump(), "snapshot_id": snapshot.id,
-                            "source_input_id": snapshot.source_id}
-                           if snapshot is not None else {})},
+                        **({"input_snapshot": investigation_snapshot.model_dump(), "snapshot_id": investigation_snapshot.id,
+                            "source_input_id": investigation_snapshot.source_id}
+                           if investigation_snapshot is not None else {})},
             intent_sources=[intent.source] if intent is not None else [],
             requirements=intent.requirements if intent is not None else [],
             requirement_assessments=requirement_assessments,
@@ -1158,20 +1201,25 @@ class ReviewRuntime:
         return result
 
 
-def _provenance(agent: Any) -> dict:
+def _provenance(agent: Any, identity=None) -> dict:
     from core.agent.bundle_agent import PROMPT_VERSION, LEGACY_PROMPT_VERSION
     from config import settings
-    try:
-        commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10).stdout.strip()
-        dirty = bool(subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, timeout=10).stdout.strip())
-    except (OSError, subprocess.SubprocessError):
-        commit, dirty = "", None
+    from core.review.checkpoints import capture_reviewer_identity, reviewer_provenance
+    if identity is None:
+        captured = capture_reviewer_identity()
+        identity = reviewer_provenance(captured, captured)
+    commit = identity['git_commit'] if identity['status'] == 'stable' else ''
+    dirty = identity['git_dirty'] if identity['status'] == 'stable' else None
+    if identity['status'] == 'stable' and identity.get('source_git_status') == 'differs':
+        dirty = True
+    elif dirty is False and identity.get('source_git_status') != 'matches':
+        dirty = None
     import os
     records = list(getattr(agent, "usage_records", []) or [])
     model = records[-1]["model"] if records else (os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
         if settings.llm_backend == "openai" else settings.ollama_model)
     protocol = getattr(agent, "discovery_protocol", "custom")
-    return {"reviewer_commit": commit, "dirty": dirty,
+    return {"reviewer_commit": commit, "dirty": dirty, "reviewer_identity": identity,
             "prompt_version": LEGACY_PROMPT_VERSION if protocol == "legacy" else PROMPT_VERSION,
             "discovery_protocol": protocol,
             "provider": getattr(settings, "llm_backend", "ollama"),

@@ -15,13 +15,12 @@ from tests.test_input_snapshot import git, repository
 
 
 def context(root, base):
-    provider = GitSnapshotProvider(root)
-    snapshot = provider.resolve(base, comparison="merge_base")
+    from core.input.preparation import prepare_pr_snapshot
+    provider, snapshot, report = prepare_pr_snapshot(root, base, git(root, 'rev-parse', 'HEAD'), '')
     diff = provider.diff(snapshot)
     return SimpleNamespace(repo_dir=str(root), files_changed=["app.py"], full_diff=diff,
         pr_base_sha=base, pr_head_sha=snapshot.head_sha, pr_input_provider=provider,
-        pr_review_snapshot=snapshot, source_preparation={"status": "ready",
-            "review_diff_sha256": hashlib.sha256(diff.encode()).hexdigest()})
+        pr_review_snapshot=snapshot, source_preparation=report)
 
 
 def test_pr_routes_source_and_search_to_pinned_objects_before_any_agent_work(repository):
@@ -55,9 +54,8 @@ def test_unavailable_pr_snapshot_never_falls_back_to_checkout(repository):
             seen.append(tools.read_source("app.py"))
             return AgentRunResult(status="VALID_EMPTY")
     result = ReviewRuntime(agent=Inspector()).run(ctx)
-    assert seen[0]["error"] == "no_scoped_checkout"
-    assert result.provenance["investigation_source"] == "unavailable"
-    assert result.health.status == "partial"
+    assert seen == []  # 01D rejects missing authoritative input before any agent/tool work.
+    assert result.health.status == "failed" and result.provenance['budget']['calls'] == 0
 
 
 def test_snapshot_source_window_uses_only_requested_files_change_units(repository):

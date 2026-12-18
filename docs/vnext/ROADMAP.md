@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+Current boundary,2026-12-18: original01C is owner ACCEPTED and checkpointed at178d9fb. Original01D is IMPLEMENTED with963full-suite passes/5existingDocker skips,468exactCI passes/5skips overlapping and fiveCLIhelps0; independent findings resolved. See [01D](tasks/01D-20261218-implementation.md). Implementation acceptance and Phase01 closure remain pending owner decision; no automatic01D commit, native experiment rerun or Phase02/Graphify transition. Earlier status paragraphs below are historical task updates, superseded by this boundary.
+
 Phase gates are sequential for dependent changes; benchmark and documentation work continuous. Dates are not deadlines guaranteed by Codex. Start from actual existing code. Narrow preview before broad scope.
 
 Owner update,2026-12-18: Phase00 is closed;01.1/01.2 are owner ACCEPTED, checkpointed at55c9362/873ba37. Owner-approved01.3 qualification reliability is implemented and deterministically validated, awaiting acceptance;it remains uncommitted. No automatic01.4 or model experiment.

@@ -48,6 +48,14 @@ def _validate(path: Path, payload: dict) -> dict:
     from core.review.contract import REVIEW_RESULT_SCHEMA_VERSION
     if result.schema_version != REVIEW_RESULT_SCHEMA_VERSION:
         raise ValueError("historical review cannot qualify current worker completion")
+    from core.review.checkpoints import validate_reviewer_provenance
+    validate_reviewer_provenance(result.provenance, payload['reviewer'])
+    if result.target.repo or result.target.number:
+        from core.input.preparation import validate_publication_input
+        from core.input.snapshot import GitSnapshotProvider, ReviewSnapshot
+        raw = result.provenance.get('input_snapshot') or {}
+        snapshot = ReviewSnapshot.model_validate(raw)
+        validate_publication_input(result, GitSnapshotProvider(snapshot.repository_identity).diff(snapshot))
     snapshot = result.provenance.get("input_snapshot") or {}
     if (result.target.base_sha != payload["base_sha"] or result.target.head_sha != payload["head_sha"]
             or snapshot.get("repository_identity") != payload["repo"] or snapshot.get("diff_sha256") != payload["diff_sha256"]):
@@ -73,9 +81,13 @@ def work_once(store: JobStore, *, poll_seconds=0.25) -> dict | None:
             try:
                 report = _validate(prior, payload)
                 if report["health"]["status"] != "failed":
+                    if payload['reviewer'] != reviewer_identity() or payload['review_config'] != review_config():
+                        raise ValueError('reviewer/configuration changed during recovery')
                     return store.finish(job_id, token, artifact=str(prior), report=report)
             except (ValueError, KeyError, OSError):
                 continue
+        if payload['reviewer'] != reviewer_identity() or payload['review_config'] != review_config():
+            raise ValueError('reviewer/configuration changed before child launch')
         command = [sys.executable, "-m", "cli.main", "review-local", "--repo", payload["repo"],
                    "--base", payload["base_sha"], "--head", payload["head_sha"], "--bundle-max", str(payload["bundle_max"]),
                    "--json-output", str(output), "--checkpoint-dir", str(root/"checkpoints")]

@@ -60,6 +60,10 @@ def build_publication_plan(result: ReviewResult, *, full_diff: str,
     target = result.target
     if not target.repo or target.number <= 0 or not re.fullmatch(r"[0-9a-fA-F]{40}", target.head_sha):
         raise ValueError("publication requires repository, PR number, and exact HEAD SHA")
+    from core.review.checkpoints import reviewer_identity, validate_reviewer_provenance
+    from core.input.preparation import validate_publication_input
+    validate_reviewer_provenance(result.provenance, reviewer_identity())
+    validate_publication_input(result, full_diff)
     if target.diff_sha256 != hashlib.sha256(full_diff.encode()).hexdigest():
         raise ValueError("publication diff differs from reviewed diff")
     event = "REQUEST_CHANGES" if result.decision == "REQUEST_CHANGES" else "COMMENT"

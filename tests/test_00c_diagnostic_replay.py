@@ -29,6 +29,7 @@ pytestmark = pytest.mark.skipif(not FROZEN.is_dir(), reason="requires preserved 
 def normalize_historical(value):
     """Only historical clocks, random run IDs and reviewer identity may differ."""
     value = json.loads(json.dumps(value))
+    value['provenance'].pop('reviewer_identity', None)  # 01D binding independently validated below.
     # 01C adds backend accounting only; asserted independently before comparison.
     for key in ("verification_work", "max_verification_attempts", "max_verification_survivors",
                 "provider_attempts", "provider_successes", "provider_failures", "gateway_failures"):
@@ -245,6 +246,8 @@ def test_frozen_native_requests_and_results_are_identical_with_diagnostics(case,
                 return [s for i, (x, y) in enumerate(zip(a, b)) for s in differences(x, y, f"{path}[{i}]")]
             return [] if a == b else [path]
         assert outputs[0] == outputs[1] == outputs[2], differences(outputs[0], outputs[1])
+        from core.review.checkpoints import reviewer_identity, validate_reviewer_provenance
+        validate_reviewer_provenance(outputs[0]['provenance'], reviewer_identity())
         accounting = outputs[0]['provenance']['budget']
         assert accounting['provider_attempts'] == accounting['provider_successes'] == len(exchanges)
         assert accounting['provider_failures'] == accounting['gateway_failures'] == 0

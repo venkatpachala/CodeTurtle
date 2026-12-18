@@ -76,6 +76,18 @@ Budget denial before a response is deferred, not a fabricated provider failure. 
 
 Wall limits are admission checks, not cancellation of in-flight work; character ceilings are not token-level guarantees. Strict cancellation/transport accounting and token admission remain later hardening concerns. Implementation and deterministic evidence: [01C record](tasks/01C-20261218-implementation.md).
 
+## Original01D — authoritative remote input and reviewer identity
+
+Remote API descriptors are a nonauthoritative acquisition channel. The existing Git snapshot seals the complete merge-base-to-HEAD comparison; target BASE remains distinct. Bounded NUL-delimited raw/numstat inventory records path/status/blob/mode/binary facts. API counts, paths, statuses, rename, available blob/stat fields and acquisition failures are reconciled explicitly; API patch formatting is never required to equal Git text.
+
+Preparation keeps `(provider,snapshot,report)` and one canonical diff body in pipeline context. Snapshot configuration binds the captured remote target, API/inventory hashes, exclusions and preparation version. Complete canonical inventory/diff is separate from admitted paths. Existing ignores and nonsource binary exclusions are explicit; unsupported material source/paths cannot disappear from completeness accounting. Facts/units are reconstructed from canonical input while original untrusted PR title/body metadata survives.
+
+Runtime authenticates target, canonical input, inventory and scope before inference, and derives health gaps from the authenticated report rather than only mutable pipeline omissions. Missing authoritative input fails before agent work; all-ignored scope skips. Publication independently reopens pinned Git, checks current input/reviewer bindings and preserves all prior finding/diff/live-tip guards. Unsupported patch/source types remain inventoried or explicitly unavailable, not semantic proofs.
+
+Existing `reviewer_identity()` now hashes versioned framed path/SHA256 records via existing canonical JSON digest. Scope is application Python under core/cli plus config.py; it includes untracked/ignored source but is not dependency identity or loaded-code attestation. Bounded regular-file/no-follow/nonblocking reads avoid special-file blocking. Source-root Git metadata requires matching show-toplevel and checked exits; unknown metadata never means clean. Scoped tracked membership also detects ignored source differing from a commit despite Git dirty=False.
+
+Runtime captures start/end identity and records stable/drifted/unavailable. Drift prevents approval. Jobs/checkpoints reuse the framed helper; current worker normal/recovery completion requires matching queued identity. Old IDs miss/resubmit; old results remain readable but cannot acquire current eligibility by omitting new metadata. Schema stays2.6; no policy, prompt, model, context, budget, dependency or analyzer redesign. Final deterministic evidence and supported limits: [01D implementation](tasks/01D-20261218-implementation.md). Phase01 closure remains owner-gated.
+
 ## Orchestration
 1. Validate request, capture sealed snapshots, reconcile diff inventory; freeze scope before filtering. Avoid dirty source capture until atomicity tests exist.
 2. Compare Python AST definitions/module statements; classify signature/return/predicate/exception/async/resource/unknown. Renames and dynamic dispatch unresolved when ambiguous. Map risk to required dependency questions.

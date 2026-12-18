@@ -1,5 +1,7 @@
 # Phase 01 — Repair core contracts and unsafe gates
 
+Current closure boundary,2026-12-18: owner accepted original01C; authorized checkpoint178d9fb preserves its reviewed13members. Original01D canonical remote input/reviewer identity is implemented and deterministically validated; [record](../tasks/01D-20261218-implementation.md). Phase01 is **not closed** until owner acceptance. Carry negative native-quality result and unresolved environment/Docker/platform/semantic limits. Phase02 requires separate authorization; no automatic experiment or commit.
+
 ## Objective
 Start with verified current-state risks, not a new workspace module.
 

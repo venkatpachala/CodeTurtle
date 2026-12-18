@@ -1,5 +1,7 @@
 import os
 import time
+import hashlib
+import json
 from dataclasses import dataclass, field
 from typing import Any, List, Optional
 
@@ -74,6 +76,8 @@ class PipelineContext:
     pr_input_provider: Optional[object] = None
     pr_review_snapshot: Optional[object] = None
     source_preparation: Optional[dict] = None
+    remote_inventory: Optional[dict] = None
+    remote_identity_error: str = ""
 
 
 def get_current_session() -> str:
@@ -318,56 +322,54 @@ class ReviewPipeline:
         if why:
             raise _SkipReview(why)
 
+    def _refresh_pr_identity(self):
+        if not self.context.repo or not self.context.number:
+            return
+        pr = self.context.pr
+        try:
+            pr.update()
+            if (pr.base.repo.full_name.lower() != self.context.repo.lower()
+                    or pr.number != self.context.number
+                    or pr.base.sha != self.context.pr_base_sha or pr.head.sha != self.context.pr_head_sha):
+                self.context.remote_identity_error = "remote_revision_or_repository_changed"
+        except Exception:
+            self.context.remote_identity_error = "remote_identity_unavailable"
+
     def _build_full_diff(self):
-        from core.ignore import is_ignored
+        """Capture the unfiltered API channel; never analytical authority."""
+        self._refresh_pr_identity()
+        rows, parts, reasons, size = [], [], [], 0
+        try:
+            for f in self.context.pr.get_files():
+                name = str(f.filename or "")
+                prev = str(getattr(f, 'previous_filename', None) or name)
+                patch = f.patch or ""
+                row = {"path": name, "previous_path": prev,
+                    "status": str(getattr(f, 'status', 'modified')).lower(),
+                    "blob": getattr(f, 'sha', None), "patch_status": 'present_unverified' if patch else 'absent',
+                    "additions": getattr(f, 'additions', None), "deletions": getattr(f, 'deletions', None),
+                    "patch_sha256": hashlib.sha256(patch.encode()).hexdigest()}
+                size += len(json.dumps(row).encode()) + len(patch.encode())
+                if size > 5_000_000:
+                    reasons.append('remote_inventory_byte_limit'); break
+                rows.append(row)
+                parts.append(f"diff --git a/{prev} b/{name}\n--- a/{prev}\n+++ b/{name}\n{patch}\n")
+        except Exception:
+            reasons.append('remote_pagination_failed')
+        self._refresh_pr_identity()
+        self.context.remote_inventory = {"entries": rows, "expected_count": getattr(self.context.pr, 'changed_files', None),
+            "status": 'incomplete' if reasons else 'complete', "reasons": reasons}
+        self.context.full_diff = "".join(parts)
+        self.context.files_changed = [r['path'] for r in rows]
+        # Compatibility preview only, replaced from pinned input before runtime.
+        self.context.intake_omissions = [{'file': r['path'], 'reason': 'missing_patch'} for r in rows if r['patch_status'] == 'absent']
+        self._rebuild_facts()
 
-        files = list(self.context.pr.get_files())
-        patterns = []
-        cfg = self.context.repo_cfg
-        if cfg is not None:
-            patterns = list(getattr(cfg, "ignore_paths", None) or [])
-        if patterns:
-            kept = []
-            dropped = []
-            for f in files:
-                name = (f.filename or "").replace("\\", "/")
-                if is_ignored(name, patterns):
-                    dropped.append(name)
-                else:
-                    kept.append(f)
-            if dropped:
-                print(f"[Review] ignore_paths dropped={dropped[:12]}")
-            files = kept
-            if not files:
-                print("[Review] skip reason=all_files_ignored")
-                raise _SkipReview("all_files_ignored")
-        self.context.files_changed = [f.filename for f in files]
-        parts = []
-        for f in files:
-            name = (f.filename or "").replace("\\", "/")
-            prev = (getattr(f, "previous_filename", None) or name).replace("\\", "/")
-            status = (getattr(f, "status", None) or "modified").lower()
-            parts.append(f"diff --git a/{prev} b/{name}")
-            if status == "added":
-                parts.append("--- /dev/null")
-                parts.append(f"+++ b/{name}")
-            elif status in ("removed", "deleted"):
-                parts.append(f"--- a/{prev}")
-                parts.append("+++ /dev/null")
-            else:
-                parts.append(f"--- a/{prev}")
-                parts.append(f"+++ b/{name}")
-            if f.patch:
-                parts.append(f.patch)
-            else:
-                self.context.intake_omissions.append({"file": name, "reason": "missing_patch"})
-            parts.append("")
-        self.context.full_diff = "\n".join(parts)
-
+    def _rebuild_facts(self):
         from core.pr_facts import build_pr_facts
         facts = build_pr_facts(
-            title=self.context.pr.title or "",
-            body=self.context.pr.body or "",
+            title=getattr(self.context.pr, 'title', '') or "",
+            body=getattr(self.context.pr, 'body', '') or "",
             files_changed=list(self.context.files_changed or []),
             full_diff=self.context.full_diff or "",
             pr_number=self.context.number,
@@ -385,6 +387,9 @@ class ReviewPipeline:
             f"paths={facts['files_changed'][:10]}"
         )
         self.context.change_units_payload = None
+        if not self.context.files_changed:
+            self.context.change_units_payload = {"change_units": []}
+            return
         try:
             from core.change_units import attach_change_units
 
@@ -402,20 +407,33 @@ class ReviewPipeline:
 
     def _prepare_source_snapshot(self):
         """Resolve comparison source before inference; retain missing history explicitly."""
-        from core.input.preparation import prepare_pr_snapshot
+        from core.input.preparation import prepare_pr_snapshot, preparation_gaps
         from core.input.snapshot import InputError
         self.context.pr_input_provider = None
         self.context.pr_review_snapshot = None
         try:
+            if self.context.remote_identity_error:
+                raise InputError(self.context.remote_identity_error)
             provider, snapshot, report = prepare_pr_snapshot(
                 self.context.repo_dir, self.context.pr_base_sha, self.context.pr_head_sha,
-                self.context.full_diff)
+                self.context.full_diff, remote_inventory=self.context.remote_inventory,
+                ignore_paths=list(getattr(self.context.repo_cfg, 'ignore_paths', None) or []),
+                remote_target={'repo': self.context.repo, 'number': self.context.number,
+                    'base_sha': self.context.pr_base_sha, 'head_sha': self.context.pr_head_sha})
+            self.context.full_diff = provider.diff(snapshot)
+            self.context.files_changed = report['scope']['admitted_paths']
+            self.context.intake_omissions = preparation_gaps(report)
+            self._rebuild_facts()
             self.context.pr_input_provider = provider
             self.context.pr_review_snapshot = snapshot
             self.context.source_preparation = report
             print(f"[Source] pinned comparison ready base={snapshot.revision('base')[:12]} head={snapshot.head_sha[:12]}")
         except InputError as exc:
             self.context.source_preparation = {"status": "unavailable", "reason": str(exc)}
+            if self.context.repo or self.context.number:
+                self.context.source_preparation.update(remote_target={'repo': self.context.repo, 'number': self.context.number,
+                    'base_sha': self.context.pr_base_sha, 'head_sha': self.context.pr_head_sha},
+                    remote_inventory=self.context.remote_inventory)
             print("[Source] pinned comparison unavailable; source-dependent conclusions remain unresolved")
 
     def _add_langfuse_metadata(self):
