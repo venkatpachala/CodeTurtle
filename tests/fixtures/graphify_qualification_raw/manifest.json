@@ -1,0 +1,62 @@
+[
+  {
+    "path": "01_direct-base.json",
+    "sha256": "9840820793a4d5facdd365d014b6d6dfc613903fee0db28979b034775b58b9e3",
+    "origin": ".validation/02a-execution-20261218/01_direct-base/output/raw.json"
+  },
+  {
+    "path": "01_direct-head.json",
+    "sha256": "9840820793a4d5facdd365d014b6d6dfc613903fee0db28979b034775b58b9e3",
+    "origin": ".validation/02a-execution-20261218/01_direct-head/output/raw.json"
+  },
+  {
+    "path": "05_unchanged_caller-base.json",
+    "sha256": "66cea09eb004507b270cd609a579ef52ff85fa61c4fa4dd468ccebd764f207b5",
+    "origin": ".validation/02a-execution-20261218/05_unchanged_caller-base/output/raw.json"
+  },
+  {
+    "path": "05_unchanged_caller-head.json",
+    "sha256": "66cea09eb004507b270cd609a579ef52ff85fa61c4fa4dd468ccebd764f207b5",
+    "origin": ".validation/02a-execution-20261218/05_unchanged_caller-head/output/raw.json"
+  },
+  {
+    "path": "08_tests-base.json",
+    "sha256": "158797fcbed26f5c359a9d38e5436b753646b7ca6d75c631638c4dc3226b5984",
+    "origin": ".validation/02a-execution-20261218/08_tests-base/output/raw.json"
+  },
+  {
+    "path": "08_tests-head.json",
+    "sha256": "158797fcbed26f5c359a9d38e5436b753646b7ca6d75c631638c4dc3226b5984",
+    "origin": ".validation/02a-execution-20261218/08_tests-head/output/raw.json"
+  },
+  {
+    "path": "09_identity-base.json",
+    "sha256": "4a1f8e0fec3e29e263c9c6500c5da56231384a47e42c7426a0bb37fc815f4f6f",
+    "origin": ".validation/02a-execution-20261218/09_identity-base/output/raw.json"
+  },
+  {
+    "path": "09_identity-head.json",
+    "sha256": "4a1f8e0fec3e29e263c9c6500c5da56231384a47e42c7426a0bb37fc815f4f6f",
+    "origin": ".validation/02a-execution-20261218/09_identity-head/output/raw.json"
+  },
+  {
+    "path": "10_sides-base.json",
+    "sha256": "4f2195cb127855f9a60ad96421e8fc8b6eee2a859e5fa761e7ca90a4247a20ee",
+    "origin": ".validation/02a-execution-20261218/10_sides-base/output/raw.json"
+  },
+  {
+    "path": "10_sides-head.json",
+    "sha256": "5b6b7daffc5f5ec01f2f35b325f1a6116f1043ceb2cba63b9e852ec4d267c66e",
+    "origin": ".validation/02a-execution-20261218/10_sides-head/output/raw.json"
+  },
+  {
+    "path": "11_dynamic-base.json",
+    "sha256": "6f25feaaadf7b9fe2172ab791b84633e412b5507a28f46cbe3422160c47704d0",
+    "origin": ".validation/02a-execution-20261218/11_dynamic-base/output/raw.json"
+  },
+  {
+    "path": "11_dynamic-head.json",
+    "sha256": "6f25feaaadf7b9fe2172ab791b84633e412b5507a28f46cbe3422160c47704d0",
+    "origin": ".validation/02a-execution-20261218/11_dynamic-head/output/raw.json"
+  }
+]

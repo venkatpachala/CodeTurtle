@@ -1,0 +1,278 @@
+"""Snapshot-bound Graphify context artifacts. Hashes authenticate bytes, not semantics."""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+import hashlib
+import importlib.metadata
+import json
+import os
+from pathlib import Path, PurePosixPath
+import stat
+import tempfile
+import time
+
+from core.input.snapshot import InputError
+
+VERSION = '0.9.50'
+UPSTREAM = '43d54acbfa9e731f7a592bb582c1f4b9d48ed73e'
+SCHEMA = 'graphify-context-1'
+PINS = {
+    'extract.py': 'f631577b92acc83f15eb91f06ca6c09e1f2f6409cd9214e162655bd0e7eb57b6',
+    'build.py': '35a50348920df64acd468164e2ef6790eb7603353c64553848b912b6c56da74f',
+    'ids.py': 'd9befd67479a2e484e0fdb884cdbfd77ee0c96487970196abda68751d4e69e4e',
+    'serve.py': '830df558a4b6843c9ad7a253cde3431379e1ecebb280a8028ba2bd3da3d56e54',
+    'cli.py': '9b57a75d056acc509a51fe20bf508b6b8c4bd0f1469f835e75b0744627a721c6',
+    'cache.py': '8576f46c7f647b2d390f1e9a9d2bda732e68cb3768a3ded216d0180869b025d2',
+    'extractors/engine.py': 'bd689ace3cdcb7bf8ec2473d62d805e95b864c5e0cce6c405b9606d145f0e128',
+    'symbol_resolution.py': '2430b652840912a77f9a1a234fa27e6a51a269bc43f810c8574ea826ed1d27fb',
+}
+
+
+class GraphUnavailable(ValueError):
+    """Optional context is unavailable; callers retain lexical fallback."""
+
+
+def encode(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
+
+
+def digest(value):
+    return hashlib.sha256(encode(value)).hexdigest()
+
+
+def check_deadline(deadline):
+    if deadline is not None and time.monotonic() >= deadline:
+        raise GraphUnavailable('retrieval_deadline')
+
+
+def inventory_paths(provider, snapshot, side):
+    inventory = getattr(provider, 'context_paths', None)
+    if inventory is not None:
+        if side != 'head':
+            raise GraphUnavailable('side_inventory_unavailable')
+        return inventory(snapshot)
+    return provider.paths(snapshot, side)
+
+
+def relative_path(value):
+    if not isinstance(value, str) or not value or '\\' in value or '\x00' in value:
+        raise GraphUnavailable('invalid_graph_path')
+    path = PurePosixPath(value)
+    if path.is_absolute() or '..' in path.parts or path.as_posix() != value or ':' in value:
+        raise GraphUnavailable('invalid_graph_path')
+    return value
+
+
+def bounded_file(path, limit):
+    """Nonblocking/no-follow regular-file read, including corrupt FIFO/symlink caches."""
+    try:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    except AttributeError as exc:
+        raise GraphUnavailable('cache_platform_unavailable') from exc
+    fd = os.open(path, flags)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            raise GraphUnavailable('artifact_size_or_type')
+        result = stream.read(limit + 1)
+        if len(result) > limit:
+            raise GraphUnavailable('artifact_size_or_type')
+        return result
+
+
+def installed_identity():
+    """Read package metadata/source only; never import Graphify on the review host."""
+    try:
+        dist = importlib.metadata.distribution('graphifyy')
+        if dist.version != VERSION:
+            raise GraphUnavailable('unqualified_provider_version')
+        for name, expected in PINS.items():
+            if hashlib.sha256(bounded_file(dist.locate_file('graphify/' + name), 2_000_000)).hexdigest() != expected:
+                raise GraphUnavailable('provider_source_drift')
+        records = sorted((d.metadata['Name'], d.version, hashlib.sha256((d.read_text('RECORD') or '').encode()).hexdigest())
+                         for d in importlib.metadata.distributions())
+    except (OSError, importlib.metadata.PackageNotFoundError) as exc:
+        raise GraphUnavailable('provider_unavailable') from exc
+    return {'version': VERSION, 'upstream': UPSTREAM, 'source_hash': digest(PINS), 'dependencies_hash': digest(records)}
+
+
+@dataclass(frozen=True)
+class GraphLimits:
+    max_files: int = 200
+    max_source_bytes: int = 2_000_000
+    max_artifact_bytes: int = 8_000_000
+    max_nodes: int = 20_000
+    max_edges: int = 50_000
+
+    def __post_init__(self):
+        if any(type(x) is not int or x <= 0 for x in asdict(self).values()):
+            raise ValueError('positive graph limits required')
+        if self.max_source_bytes > 2_000_000 or self.max_files > 200 or self.max_artifact_bytes > 8_000_000 or self.max_nodes > 20_000 or self.max_edges > 50_000:
+            raise ValueError('graph limits exceed qualified profile')
+
+
+@dataclass(frozen=True)
+class GraphArtifact:
+    manifest_json: bytes
+    raw_json: bytes
+    source_bodies: tuple[tuple[str, bytes], ...] = ()
+
+    @property
+    def manifest(self):
+        return json.loads(self.manifest_json)
+
+    @property
+    def raw(self):
+        return json.loads(self.raw_json)
+
+    @property
+    def id(self):
+        return digest(self.manifest)
+
+
+class SnapshotGraphStore:
+    """Explicit build; read-only review-time load. No implicit indexing or mutable tree."""
+    def __init__(self, root, *, limits=None, identity=None):
+        self.root = Path(root)
+        self.limits = limits or GraphLimits()
+        self.identity = identity if identity is not None else installed_identity()
+        if self.identity.get('version') != VERSION or self.identity.get('upstream') != UPSTREAM or self.identity.get('source_hash') != digest(PINS):
+            raise GraphUnavailable('unqualified_provider_identity')
+
+    def _projection(self, provider, snapshot, side, deadline=None):
+        deadline = deadline if deadline is not None else time.monotonic() + 30
+        check_deadline(deadline)
+        if side not in {'base', 'head'}:
+            raise GraphUnavailable('invalid_side')
+        files, bodies, omissions, used = [], {}, [], 0
+        # Inventory is bounded by the existing immutable provider before selection.
+        paths = inventory_paths(provider, snapshot, side)
+        skip = {'.git', '.venv', 'node_modules', 'vendor', 'dist', 'build', '__pycache__'}
+        for path in sorted(paths):
+            check_deadline(deadline)
+            relative_path(path)
+            if not path.endswith('.py') or skip.intersection(PurePosixPath(path).parts):
+                continue
+            if any(p.lower().startswith(('.env', 'secret', 'credential')) for p in PurePosixPath(path).parts):
+                omissions.append({'path':path, 'reason':'source_policy'})
+                continue
+            if len(files) >= min(self.limits.max_files, getattr(provider, 'context_file_limit', self.limits.max_files)):
+                omissions.append({'path':path, 'reason':'file_limit'})
+                continue
+            try:
+                source = provider.read(snapshot, path, side)
+                check_deadline(deadline)
+                source.content.decode('utf-8')
+                if source.snapshot_id != snapshot.id or source.side != side or source.revision_sha != snapshot.revision(side):
+                    raise GraphUnavailable('source_identity')
+                actual = hashlib.sha256(source.content).hexdigest()
+                if actual != source.content_sha256:
+                    raise GraphUnavailable('source_hash')
+                if used + len(source.content) > self.limits.max_source_bytes:
+                    omissions.append({'path':path, 'reason':'source_limit'})
+                    continue
+            except (InputError, UnicodeError):
+                omissions.append({'path':path, 'reason':'source_unavailable'})
+                continue
+            files.append({'path': path, 'sha256': actual, 'bytes': len(source.content)})
+            bodies[path] = source.content
+            used += len(source.content)
+        identity = {'schema': SCHEMA, 'repository': snapshot.repository_identity, 'snapshot_id': snapshot.id,
+                    'side': side, 'revision': snapshot.revision(side), 'source_manifest_hash': digest(files),
+                    'files': files, 'omissions': omissions, 'provider': self.identity,
+                    'config': {'limits': asdict(self.limits), 'source_policy': 'python-regular-utf8-v1',
+                               'parallel': False, 'max_workers': 1, 'extractor': 'raw-extract-v1', 'execution_profile': 'bwrap-2GiB-60cpu-120wall-v1'}}
+        return identity, bodies
+
+    def path(self, provider, snapshot, side='head'):
+        identity, _ = self._projection(provider, snapshot, side)
+        return self.root / (digest(identity) + '.json')
+
+    def _decode(self, data, expected, bodies=(), deadline=None):
+        check_deadline(deadline)
+        envelope = json.loads(data)
+        if not isinstance(envelope, dict) or set(envelope) != {'identity', 'output_hash', 'raw'} or envelope['identity'] != expected:
+            raise GraphUnavailable('artifact_identity')
+        raw = envelope['raw']
+        if not isinstance(raw, dict) or not isinstance(raw.get('nodes'), list) or not isinstance(raw.get('edges'), list):
+            raise GraphUnavailable('artifact_schema')
+        if len(raw['nodes']) > self.limits.max_nodes or len(raw['edges']) > self.limits.max_edges:
+            raise GraphUnavailable('graph_size_limit')
+        if digest(raw) != envelope['output_hash']:
+            raise GraphUnavailable('artifact_hash')
+        members = {f['path'] for f in expected['files']}
+        for item in (*raw['nodes'], *raw['edges']):
+            check_deadline(deadline)
+            if not isinstance(item, dict):
+                raise GraphUnavailable('artifact_schema')
+            for name, maximum in (('id',512),('label',512),('source',512),('target',512),('relation',64),('confidence',32),('source_location',32),('_origin',64),('context',128)):
+                if name in item and (not isinstance(item[name],str) or len(item[name]) > maximum):
+                    raise GraphUnavailable('artifact_field_limit')
+            if 'source_file' in item and relative_path(item['source_file']) not in members:
+                raise GraphUnavailable('foreign_source')
+        return GraphArtifact(encode(expected | {'output_hash': envelope['output_hash']}), encode(raw), tuple(sorted(dict(bodies).items())))
+
+    def load(self, provider, snapshot, side='head', *, deadline=None):
+        try:
+            if not self.root.is_dir():
+                raise GraphUnavailable('artifact_missing')
+            expected, bodies = self._projection(provider, snapshot, side, deadline)
+            data = bounded_file(self.root / (digest(expected) + '.json'), self.limits.max_artifact_bytes)
+            return self._decode(data, expected, bodies, deadline)
+        except (OSError, ValueError, TypeError, KeyError, RecursionError, InputError) as exc:
+            raise GraphUnavailable('artifact_unavailable:' + type(exc).__name__) from exc
+
+    def build(self, provider, snapshot, side='head', *, extractor=None):
+        """Index an explicit pinned projection; publish one validated envelope atomically."""
+        if extractor is None:
+            try:
+                from core.repository_knowledge.graph_extract import RestrictedGraphifyExtractor
+            except ImportError as exc:
+                raise GraphUnavailable('restricted_extractor_unavailable') from exc
+            extractor = RestrictedGraphifyExtractor()
+        expected, bodies = self._projection(provider, snapshot, side)
+        if not bodies:
+            raise GraphUnavailable('no_eligible_python_source')
+        self.root.mkdir(parents=True, exist_ok=True)
+        key = digest(expected)
+        # Cache root is caller-owned, never derived from target paths.
+        try:
+            import fcntl
+        except ImportError as exc:
+            raise GraphUnavailable('atomic_cache_unavailable') from exc
+        fd = os.open(self.root / (key + '.lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        with os.fdopen(fd, 'a+b') as lock:
+            if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
+                raise GraphUnavailable('invalid_lock')
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise GraphUnavailable('artifact_build_busy') from exc
+            with tempfile.TemporaryDirectory(prefix='graphify-build-') as work:
+                projection = Path(work) / 'source'
+                projection.mkdir()
+                for path, content in bodies.items():
+                    p = projection / path
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_bytes(content)
+                raw = extractor.extract(projection, expected)
+                for path, content in bodies.items():
+                    if bounded_file(projection / path, self.limits.max_source_bytes) != content:
+                        raise GraphUnavailable('index_source_drift')
+                current, _ = self._projection(provider, snapshot, side)
+                if current != expected:
+                    raise GraphUnavailable('snapshot_source_drift')
+                envelope = encode({'identity': expected, 'output_hash': digest(raw), 'raw': raw})
+                if len(envelope) > self.limits.max_artifact_bytes:
+                    raise GraphUnavailable('artifact_size_limit')
+                artifact = self._decode(envelope, expected, bodies)
+                with tempfile.NamedTemporaryFile(dir=self.root, prefix=key + '.', suffix='.tmp', delete=False) as out:
+                    temporary = Path(out.name)
+                    try:
+                        out.write(envelope)
+                        out.flush()
+                        os.fsync(out.fileno())
+                        os.replace(temporary, self.root / (key + '.json'))
+                    finally:
+                        temporary.unlink(missing_ok=True)
+                return artifact

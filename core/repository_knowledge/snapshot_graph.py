@@ -1,0 +1,348 @@
+"""Directional Graphify contextual leads, authenticated source, and shared fallback budgets."""
+from __future__ import annotations
+
+import ast
+from collections import defaultdict
+import copy
+from dataclasses import dataclass, field
+import hashlib
+import json
+import re
+import time
+
+from core.input.impact import SnapshotImpactIndex
+from core.input.snapshot import InputError
+from core.repository_knowledge.graph_artifacts import GraphUnavailable, relative_path, check_deadline, inventory_paths
+
+LIMITATIONS = (
+    'Graphify relationships are contextual leads, not runtime or semantic proof.',
+    'Missing edges never establish dependency absence, test irrelevance or refutation.',
+    'Repeated call sites, aliased test callers and dynamic Python can be omitted.',
+)
+
+
+@dataclass(frozen=True)
+class LeadResult:
+    status: str
+    reason: str = ''
+    artifact_id: str = ''
+    leads_json: str = '[]'
+    limitations: tuple[str, ...] = LIMITATIONS
+
+    @property
+    def leads(self):
+        return json.loads(self.leads_json)
+
+
+def location(value):
+    match = re.fullmatch(r'L([1-9][0-9]*)', str(value or ''))
+    return int(match[1]) if match else None
+
+
+def definitions(body):
+    """Only identify source scopes. Do not resolve a single call/import target."""
+    found = []
+    def walk(node, parents=()):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                name = '.'.join((*parents, child.name))
+                found.append((name, child.lineno, child.end_lineno))
+                walk(child, (*parents, child.name))
+            else:
+                walk(child, parents)
+    walk(ast.parse(body))
+    return found
+
+
+class SnapshotGraphProvider:
+    def __init__(self, store, provider, snapshot):
+        self.store, self.provider, self.snapshot = store, provider, snapshot
+        self._sides = {}
+
+    def _index(self, side, deadline=None):
+        check_deadline(deadline)
+        if side in self._sides:
+            return self._sides[side]
+        artifact = self.store.load(self.provider, self.snapshot, side, deadline=deadline)
+        raw = artifact.raw
+        sources, defs, nodes, conflicts = {}, {}, defaultdict(list), set()
+        bodies = dict(artifact.source_bodies)
+        from core.input.snapshot import SourceRead
+        sites_by_path = {}
+        defs_by_location = {}
+        for entry in artifact.manifest['files']:
+            check_deadline(deadline)
+            source = SourceRead(snapshot_id=self.snapshot.id, revision_sha=self.snapshot.revision(side), side=side,
+                                path=entry['path'],content=bodies[entry['path']],content_sha256=entry['sha256'])
+            if (source.snapshot_id != self.snapshot.id or source.revision_sha != self.snapshot.revision(side)
+                    or source.side != side or hashlib.sha256(source.content).hexdigest() != entry['sha256'] or source.content_sha256 != entry['sha256']):
+                raise GraphUnavailable('source_drift')
+            sources[entry['path']] = source
+            try:
+                defs[entry['path']] = definitions(source.content.decode('utf-8'))
+            except (SyntaxError, UnicodeError, RecursionError):
+                defs[entry['path']] = []
+            sites_by_path[entry['path']] = {d[1] for d in defs[entry['path']]}
+            by_line = defaultdict(list)
+            for definition in defs[entry['path']]:
+                by_line[definition[1]].append(definition)
+            defs_by_location[entry['path']] = by_line
+        invalid = 0
+        for node in raw['nodes']:
+            check_deadline(deadline)
+            try:
+                nid = node['id']
+                if not isinstance(nid, str) or not nid:
+                    raise ValueError('missing identity')
+                path = relative_path(node.get('source_file'))
+                first = location(node.get('source_location'))
+                label = node.get('label', '')
+                if not isinstance(label, str):
+                    raise ValueError('invalid label')
+                candidates = [d for d in defs_by_location[path][first] if d[0].split('.')[-1] == label.removesuffix('()')]
+                if len(candidates) == 1:
+                    name, first, last = candidates[0]
+                elif first == 1 and label in {path, path.rsplit('/', 1)[-1]}:
+                    name, first, last = '<module>', 1, max(1, len(sources[path].content.decode().splitlines()))
+                else:
+                    raise ValueError('unvalidated symbol')
+                nodes[nid].append({'id': nid, 'path': path, 'name': name, 'first': first, 'last': last})
+            except (KeyError, TypeError, ValueError):
+                invalid += 1
+        conflicts.update(nid for nid, members in nodes.items() if len(members) != 1)
+        # Upstream can collapse two definitions into one node. Definition-site containment
+        # still exposes the conflict; never reconstruct or redirect a missing symbol.
+        sites = defaultdict(set)
+        for edge in raw['edges']:
+            check_deadline(deadline)
+            if edge.get('relation') not in {'contains', 'method', 'defines'}:
+                continue
+            nid = edge.get('target')
+            if not isinstance(nid, str):
+                continue
+            path, line = edge.get('source_file'), location(edge.get('source_location'))
+            if path in sites_by_path and line in sites_by_path[path]:
+                sites[nid].add((path, line))
+        for nid, anchors in sites.items():
+            if len(anchors) > 1:
+                conflicts.add(nid)
+            elif nid in nodes and any((n['path'], n['first']) not in anchors for n in nodes[nid]):
+                conflicts.add(nid)
+        result = (artifact, raw, sources, nodes, conflicts, invalid)
+        self._sides[side] = result
+        return result
+
+    def query(self, symbol, *, kind='callers', side='head', path='', preferred_paths=(), deadline=None):
+        deadline = deadline if deadline is not None else time.monotonic() + 30
+        if not isinstance(symbol, str) or len(symbol) > 512 or not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*|<module>', symbol):
+            return LeadResult('unavailable', 'invalid_symbol')
+        if kind not in {'node', 'callers', 'callees', 'imports', 'tests'} or side not in {'base', 'head'}:
+            return LeadResult('unavailable', 'invalid_query')
+        try:
+            artifact, raw, sources, nodes, conflicts, invalid = self._index(side, deadline)
+            if path:
+                relative_path(path)
+            matches = [(nid, n) for nid, members in nodes.items() for n in members
+                       if (not path or n['path'] == path) and n['name'] == symbol]
+            if not path and preferred_paths:
+                preferred = [(nid, n) for nid, n in matches if n['path'] in preferred_paths]
+                if preferred:
+                    matches = preferred
+            if len(matches) != 1 or (matches and matches[0][0] in conflicts):
+                return LeadResult('ambiguous' if matches else 'unavailable',
+                                  'conflicting_or_ambiguous_identity' if matches else 'symbol_not_indexed', artifact.id)
+            nid, node = matches[0]
+            rows, rejected = [], invalid
+            if kind == 'node':
+                rows.append({'path': node['path'], 'line': node['first'], 'symbol': node['name'],
+                             'node_id': nid, 'artifact_id': artifact.id, 'resolution': 'source_anchored_lead'})
+            else:
+                for edge in raw['edges']:
+                    check_deadline(deadline)
+                    if edge.get('relation') not in ({'imports', 'imports_from'} if kind == 'imports' else {'calls'}):
+                        continue
+                    if edge.get('target' if kind in {'callers', 'tests'} else 'source') != nid:
+                        continue
+                    try:
+                        src_id, tgt_id = edge['source'], edge['target']
+                        if src_id in conflicts or tgt_id in conflicts or len(nodes[src_id]) != 1 or len(nodes[tgt_id]) != 1:
+                            raise ValueError('conflicting_endpoint')
+                        src, tgt = nodes[src_id][0], nodes[tgt_id][0]
+                        path = relative_path(edge.get('source_file'))
+                        line = location(edge.get('source_location'))
+                        if path != src['path'] or line is None or not src['first'] <= line <= src['last']:
+                            raise ValueError('invalid_call_site')
+                        lines = sources[path].content.decode('utf-8').splitlines()
+                        if line > len(lines):
+                            raise ValueError('invalid_call_site')
+                        if kind == 'tests' and not ('tests' in path.split('/') or path.rsplit('/', 1)[-1].startswith('test_')):
+                            continue
+                        rows.append({'path': path, 'line': line, 'symbol': src['name'],
+                            'source_id': src_id, 'target_id': tgt_id, 'source_path': src['path'], 'target_path': tgt['path'],
+                            'source_symbol': src['name'], 'target_symbol': tgt['name'],
+                            'relation': edge['relation'], 'confidence': edge.get('confidence', 'UNKNOWN'),
+                            'resolution': 'inferred' if edge.get('confidence') == 'INFERRED' else 'source_anchored_lead',
+                            'artifact_id': artifact.id, 'provenance': {k: edge[k] for k in ('source_file','source_location','_origin','context') if k in edge}})
+                        if len(rows) >= 40:
+                            rejected += 1
+                            break
+                    except (KeyError, TypeError, ValueError):
+                        rejected += 1
+            omitted = len(artifact.manifest['omissions']) + len(raw.get('failed_sources', []))
+            return LeadResult('partial', 'invalid_graph_entries' if rejected else 'graph_source_omissions' if omitted else 'graph_coverage_unknown', artifact.id,
+                              json.dumps(rows), LIMITATIONS + ((f'{rejected} invalid entries omitted',) if rejected else ())
+                              + ((f'{omitted} source omissions reported',) if omitted else ()))
+        except (GraphUnavailable, InputError, OSError, TypeError, ValueError, RecursionError):
+            return LeadResult('unavailable', 'artifact_or_source_unavailable')
+
+
+@dataclass
+class RetrievalBudget:
+    max_queries: int = 4
+    max_spans: int = 20
+    max_chars: int = 16000
+    max_seconds: float = 30
+    queries: int = 0
+    spans: int = 0
+    chars: int = 0
+    started: float = field(default_factory=time.monotonic)
+    seen: set = field(default_factory=set)
+
+    def reserve(self):
+        if self.queries >= self.max_queries or time.monotonic() - self.started >= self.max_seconds:
+            return False
+        self.queries += 1
+        return True
+
+    def admit(self, identity, chars, metadata_chars=0):
+        new_span = identity not in self.seen
+        chars = (chars if new_span else 0) + metadata_chars
+        if ((new_span and self.spans >= self.max_spans) or self.chars + chars > self.max_chars
+                or time.monotonic() - self.started >= self.max_seconds):
+            return False
+        self.seen.add(identity)
+        self.spans += int(new_span)
+        self.chars += chars
+        return True
+
+
+class SnapshotLeadRetrieval:
+    """One review-shared graph+lexical budget/cache; compatible search() for path selection."""
+    def __init__(self, provider, snapshot, *, graph=None, changed_paths=(), budget=None):
+        self.provider, self.snapshot, self.graph = provider, snapshot, graph
+        self.changed = tuple(changed_paths)
+        self.budget = budget or RetrievalBudget()
+        self._cache, self._lexical = {}, {}
+        self.observations = {}
+        self.trace = []
+        self.context_queries = {}
+
+    def search(self, symbol, *, tests_only=False):
+        return self.query(symbol, kind='tests' if tests_only else 'callers')
+
+    def query(self, symbol, *, kind='callers', side='head', path=''):
+        key = (symbol, kind, side, path)
+        if key in self._cache:
+            return copy.deepcopy(self._cache[key])
+        result = {'symbol': symbol, 'source': 'snapshot_graphify_lexical', 'side': side,
+                  'snapshot_id': self.snapshot.id, 'revision_sha': self.snapshot.revision(side) if side in {'base','head'} else '',
+                  'matches': [], 'graph_status': 'unavailable', 'limitations': list(LIMITATIONS),
+                  'truncated': False, 'status': 'partial', 'n': 0}
+        if side not in {'base', 'head'} or not isinstance(symbol, str) or len(symbol) > 512 or not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', symbol):
+            return result | {'error': 'invalid_query', 'status': 'denied'}
+        leads = []
+        if self.graph is not None:
+            if self.budget.reserve():
+                try:
+                    observed = self.graph.query(symbol, kind=kind, side=side, path=path, preferred_paths=self.changed, deadline=self.budget.started + self.budget.max_seconds)
+                    result['graph_status'] = observed.status
+                    result['limitations'] = list(observed.limitations)
+                    result['graph_reason'] = observed.reason
+                    result['artifact_id'] = observed.artifact_id
+                    leads = [(row['path'], row['line'], row) for row in observed.leads]
+                except Exception:
+                    result['graph_reason'] = 'provider_failed'
+            else:
+                result['truncated'] = True
+        # Fallback is a separate actual query charged to the same review budget.
+        if self.budget.reserve():
+            if side not in self._lexical:
+                outer = self
+                class SelectedSide:
+                    context_file_limit = getattr(outer.provider, 'context_file_limit', 200)
+                    context_inventory_limited = getattr(outer.provider, 'context_inventory_limited', False)
+                    def paths(self, snapshot):
+                        try:
+                            check_deadline(outer.budget.started + outer.budget.max_seconds)
+                            return inventory_paths(outer.provider, snapshot, side)
+                        except GraphUnavailable as exc:
+                            raise InputError('retrieval_inventory_unavailable') from exc
+                    def read(self, snapshot, name):
+                        try:
+                            check_deadline(outer.budget.started + outer.budget.max_seconds)
+                            source = outer.provider.read(snapshot, name, side)
+                            check_deadline(outer.budget.started + outer.budget.max_seconds)
+                            return source
+                        except GraphUnavailable as exc:
+                            raise InputError('retrieval_deadline') from exc
+                self._lexical[side] = SnapshotImpactIndex(SelectedSide(), self.snapshot, self.changed)
+            found = self._lexical[side].search(symbol, tests_only=kind == 'tests')
+            leads.extend((h['path'], h['line'], None) for h in found.get('matches', ()))
+            result['truncated'] |= bool(found.get('truncated') or found.get('error'))
+            result['lexical_status'] = found.get('status')
+        else:
+            result['truncated'] = True
+            result['lexical_status'] = 'budget_exhausted'
+        grouped = {}
+        for name, line, relation in leads[:40]:
+            if time.monotonic() - self.budget.started >= self.budget.max_seconds:
+                result['truncated'] = True
+                break
+            try:
+                relative_path(name)
+                if type(line) is not int or line <= 0:
+                    raise ValueError('invalid_anchor')
+                source = self.provider.read(self.snapshot, name, side)
+                if source.snapshot_id != self.snapshot.id or source.side != side or source.revision_sha != self.snapshot.revision(side):
+                    raise ValueError('source_identity')
+                lines = source.content.decode('utf-8').splitlines()
+                if line > len(lines) or hashlib.sha256(source.content).hexdigest() != source.content_sha256:
+                    raise ValueError('source_identity')
+                first, last = max(1,line-1), min(len(lines),line+1)
+                text = '\n'.join(lines[first-1:last])
+                span_key = (self.snapshot.id, side, name, first, last, source.content_sha256)
+                from core.domain.observations import SourceObservation, observation_id
+                obs = SourceObservation(id=observation_id(self.snapshot.id, side, name, text, 'truncated', start_line=first, scope='window'),
+                    snapshot_id=self.snapshot.id, revision_sha=source.revision_sha, revision_side=side, path=name,
+                    status='truncated', start_line=first, end_line=last, text=text, file_sha256=source.content_sha256,
+                    excerpt_sha256=hashlib.sha256(text.encode()).hexdigest(), scope='window',
+                    detail='Bounded source window selected by optional contextual retrieval; relationship not semantic proof.')
+                prior = grouped.get(span_key)
+                candidate = copy.deepcopy(prior) if prior is not None else {
+                    'path': name, 'line': line, 'text': lines[line-1].strip()[:240],
+                    'content_sha256': source.content_sha256, 'changed': name in self.changed,
+                    'kind': 'test' if 'tests' in name.split('/') or name.rsplit('/',1)[-1].startswith('test_') else 'source',
+                    'context': [{'line': n, 'text': lines[n-1][:240]} for n in range(first,last+1)],
+                    'observation_id': obs.id, 'relationships': []}
+                if relation is not None:
+                    candidate['relationships'].append(relation)
+                metadata_cost = len(json.dumps(candidate, sort_keys=True)) - (len(json.dumps(prior, sort_keys=True)) if prior else 0)
+                if not self.budget.admit(span_key, len(text), metadata_cost):
+                    result['truncated'] = True
+                    continue
+                self.observations[obs.id] = obs
+                grouped[span_key] = candidate
+            except (ValueError, TypeError, KeyError, InputError, UnicodeError):
+                result['truncated'] = True
+        result['truncated'] |= len(leads) > 40
+        result['matches'] = list(grouped.values())
+        result['n'] = len(result['matches'])
+        result['text'] = '\n'.join(f"{h['path']}:{h['line']}: {h['text']}" for h in result['matches'])
+        result['retrieval_budget'] = {'queries': self.budget.queries, 'spans': self.budget.spans, 'chars': self.budget.chars}
+        self.trace.append({'symbol': symbol, 'kind': kind, 'side': side, 'graph_status': result['graph_status'],
+                           'artifact_id': result.get('artifact_id'), 'matches': result['n'], 'truncated': result['truncated']})
+        from core.review.context_health import request_outcome
+        row = request_outcome(self.snapshot, kind, result, side=side, path=path, symbol=symbol)
+        self.context_queries[(row['id'], row['status'], row['reason'])] = row
+        self._cache[key] = copy.deepcopy(result)
+        return result

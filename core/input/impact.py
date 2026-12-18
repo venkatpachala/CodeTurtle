@@ -18,6 +18,7 @@ class SnapshotImpactIndex:
         self.errors: list[str] = []
         self.loaded = False
         self.omitted = 0
+        self.context_queries = {}
 
     def _load(self):
         if self.loaded:
@@ -47,6 +48,13 @@ class SnapshotImpactIndex:
         self.loaded = True
 
     def search(self, symbol: str, *, tests_only=False) -> dict:
+        result = self._search(symbol, tests_only=tests_only)
+        from core.review.context_health import request_outcome
+        row = request_outcome(self.snapshot, 'tests' if tests_only else 'callers', result, symbol=symbol)
+        self.context_queries[(row['id'], row['status'], row['reason'])] = row
+        return result
+
+    def _search(self, symbol: str, *, tests_only=False) -> dict:
         if not re.fullmatch(r"[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)*", symbol):
             return {"error": "invalid_symbol", "status": "denied"}
         try:

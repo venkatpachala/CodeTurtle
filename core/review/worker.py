@@ -16,11 +16,15 @@ from core.runtime.models import ReviewResult
 
 def review_config() -> dict:
     from config import settings
-    return {"provider": settings.llm_backend,
+    config = {"provider": settings.llm_backend,
             "model": os.environ.get("OPENAI_MODEL", "gpt-4o-mini") if settings.llm_backend == "openai" else settings.ollama_model,
             "context_tokens": settings.ollama_context_tokens,
             "rules": settings.rules_enabled, "verification": settings.verification_enabled,
             "endpoint_fingerprint": digest(settings.ollama_base_url) if settings.llm_backend == "ollama" else None}
+    if settings.graphify_enabled and settings.graphify_snapshot_artifact_dir:
+        config['snapshot_graph'] = {'profile':'optional-graphify-leads-v1',
+                                    'artifact_root_hash':digest(str(Path(settings.graphify_snapshot_artifact_dir).expanduser().resolve()))}
+    return config
 
 
 def terminate_tree(process):

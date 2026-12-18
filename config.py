@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     )
     # Graphify (structural knowledge)
     graphify_enabled: bool = False
+    # Optional sealed-snapshot lead artifacts; reviews never build implicitly.
+    graphify_snapshot_artifact_dir: str = ""
     graphify_graph_path: str = "graphify-out/graph.json"
     graphify_http_url: str = "http://localhost:8080/mcp"
     graphify_python: str = sys.executable

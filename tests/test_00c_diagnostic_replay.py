@@ -26,6 +26,49 @@ FROZEN = Path("/phase00c/cases")
 pytestmark = pytest.mark.skipif(not FROZEN.is_dir(), reason="requires preserved 00C replay sandbox mounts")
 
 
+def assert_and_project_context_health(current, original, snapshot, case):
+    """Only independently checked 02D accounting may differ from frozen results."""
+    ledger = current['provenance'].pop('context_obligations')
+    assert ledger and all(row['snapshot_id'] == snapshot.id for row in ledger)
+    for row in ledger:
+        assert row['status'] in {'satisfied','unavailable','ambiguous','clipped','deferred','unresolved'}
+        if row['side'] == 'comparison':
+            assert row['base_sha'] == snapshot.base_sha and row['head_sha'] == snapshot.head_sha
+        else:
+            assert row['revision_sha'] == snapshot.revision(row['side'])
+    gaps = [row for row in ledger if row['status'] != 'satisfied']
+    if gaps:
+        assert current['health']['status'] in {'partial', 'failed', 'skipped'}
+    stages = [row for row in current['health']['stages'] if row['stage'] == 'required_context']
+    assert len(stages) == 1
+    assert stages[0]['status'] == ('degraded' if gaps else 'succeeded')
+    assert stages[0]['code'] == ('required_context_unresolved' if gaps else 'bounded_obligations_satisfied')
+    added = [row for row in current['unresolved'] if row.get('stage') == 'required_context']
+    assert added == [dict(row, stage='required_context') for row in gaps]
+    current['unresolved'] = [row for row in current['unresolved'] if row.get('stage') != 'required_context']
+    for run in current['agent_runs']:
+        rows = run.pop('context_obligations', [])
+        assert all(row['snapshot_id'] == snapshot.id and row['bundle_id'] == run['bundle_id'] for row in rows)
+    current['health']['stages'] = [row for row in current['health']['stages'] if row['stage'] != 'required_context']
+    original['health']['stages'] = [row for row in original['health']['stages']
+        if not (row['stage'] == 'graph' and row['code'] == 'graph_unavailable')]
+    # C04's pre-existing unresolved requirement was the one completed-health hole.
+    # Its decision/approval and all verification/disposition data stay exact.
+    assert current['decision'] == original['decision']
+    assert current['approval_eligible'] == original['approval_eligible']
+    if case == 'C04':
+        assert gaps and current['health']['status'] == 'partial' and original['health']['status'] == 'completed'
+        assert current['pipeline_health']['status'] == 'partial' and not current['pipeline_health']['healthy']
+        assert current['policy_reasons'] == ['partial_analysis', *original['policy_reasons']]
+        assert current['policy_reason'] == 'partial_analysis'
+        current['health']['status'] = original['health']['status']
+        current['pipeline_health'].update(status=original['pipeline_health']['status'], healthy=original['pipeline_health']['healthy'])
+        current['policy_reasons'] = current['policy_reasons'][1:]
+        current['policy_reason'] = original['policy_reason']
+    else:
+        assert current['health']['status'] == original['health']['status']
+
+
 def normalize_historical(value):
     """Only historical clocks, random run IDs and reviewer identity may differ."""
     value = json.loads(json.dumps(value))
@@ -282,6 +325,8 @@ def test_frozen_native_requests_and_results_are_identical_with_diagnostics(case,
         current_obs = {o['id']:o for o in current['source_observations']}
         assert all(current_obs[o['id']] == o for o in original['source_observations'])
         current['source_observations'] = [o for o in current['source_observations'] if o['id'] in old_ids]
+        original = json.loads(json.dumps(original))
+        assert_and_project_context_health(current, original, snapshot, case)
         assert normalize_historical(current) == normalize_historical(original), differences(normalize_historical(current), normalize_historical(original))
         assert diagnostics["status"] == "recorded", diagnostics
         events = diagnostics["events"]

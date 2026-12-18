@@ -322,6 +322,9 @@ class BundleAgent:
             if "source" in requests:
                 planned.append({"tool": "read_hunk", "path": hyp.file})
                 planned.append({"tool": "read_source", "path": hyp.file, "symbol": hyp.symbol})
+            if not hyp.symbol and hasattr(tools, 'record_context'):
+                for operation in sorted(requests & {'symbol', 'callers', 'callees', 'tests'}):
+                    tools.record_context(operation, {'error': 'required_symbol_unavailable'}, path=hyp.file, symbol='')
             if hyp.symbol:
                 if "symbol" in requests:
                     planned.append({"tool": "graph_node", "symbol": hyp.symbol})
@@ -345,7 +348,12 @@ class BundleAgent:
                 if request["tool"] == "read_source":
                     target += "#" + request.get("symbol", "")
                 key = (request["tool"], target)
-                if key in seen or len(tool_calls) >= 12:
+                if key in seen:
+                    continue
+                if len(tool_calls) >= 12:
+                    if hasattr(tools, 'record_context'):
+                        tools.record_context(request['tool'], {'status': 'deferred'},
+                                             path=request.get('path', ''), symbol=request.get('symbol', ''))
                     continue
                 seen.add(key)
                 result = tools.dispatch(request)

@@ -17,10 +17,21 @@ class SnapshotBundleTools(BundleTools):
         self.snapshot = snapshot
         self.source_observations = {}
         self.evidence_view = None
+        self.context_obligations = {}
         from core.input.impact import SnapshotImpactIndex
         self.impact = impact or SnapshotImpactIndex(provider, snapshot, bundle.paths)
 
-    def read_source(self, path: str, *, symbol: str = "", side: str = "head", anchor: int | None = None) -> dict:
+    def record_context(self, operation, result, *, side='head', **scope):
+        from core.review.context_health import request_outcome
+        row = request_outcome(self.snapshot, operation, result, side=side, bundle_id=self.bundle.id, **scope)
+        self.context_obligations[(row['id'], row['status'], row['reason'])] = row
+
+    def read_source(self, path: str, *, symbol: str = '', side: str = 'head', anchor: int | None = None) -> dict:
+        result = self._read_source(path, symbol=symbol, side=side, anchor=anchor)
+        self.record_context('read_source', result, side=side, path=path, symbol=symbol, anchor=anchor)
+        return result
+
+    def _read_source(self, path: str, *, symbol: str = "", side: str = "head", anchor: int | None = None) -> dict:
         resolved = self._in_bundle(path)
         if not resolved:
             return {"error": "outside_bundle", "status": "denied"}
@@ -77,10 +88,40 @@ class SnapshotBundleTools(BundleTools):
                 "limitations": ["Completeness refers only to the declared source scope; runtime contracts may require more context."],
                 "status": "truncated" if truncated else "success"}
 
+    def _graph_leads(self, symbol: str, kind: str) -> dict:
+        if hasattr(self.impact, 'query'):
+            result = self.impact.query(symbol, kind=kind)
+            for obs in self.impact.observations.values():
+                self.source_observations[obs.id] = obs
+            if self.evidence_view is not None:
+                self.evidence_view.register(self.impact.observations.values())
+            self.record_context(kind, result, symbol=symbol)
+            return result
+        result = self._search_repository(symbol, tests_only=kind == 'tests')
+        self.record_context(kind, result, symbol=symbol)
+        return result
+
     def graph_node(self, symbol: str) -> dict:
-        return self._search_repository(symbol, tests_only=False)
+        return self._graph_leads(symbol, 'node')
+
+    def graph_callers(self, symbol: str) -> dict:
+        from core.graphctx.symbols import is_valid_symbol
+        return self._graph_leads(symbol, 'callers') if is_valid_symbol(symbol) else {'error':'invalid_symbol'}
+
+    def graph_callees(self, symbol: str) -> dict:
+        from core.graphctx.symbols import is_valid_symbol
+        return self._graph_leads(symbol, 'callees') if is_valid_symbol(symbol) else {'error':'invalid_symbol'}
+
+    def graph_tests(self, symbol: str) -> dict:
+        from core.graphctx.symbols import is_valid_symbol
+        return self._graph_leads(symbol, 'tests') if is_valid_symbol(symbol) else {'error':'invalid_symbol'}
 
     def callee_contract(self, symbol: str) -> dict:
+        result = self._callee_contract(symbol)
+        self.record_context('callee_contract', result, symbol=symbol)
+        return result
+
+    def _callee_contract(self, symbol: str) -> dict:
         if "." not in symbol:
             return {"error": "invalid_symbol", "status": "denied"}
         receiver, method = symbol.rsplit(".", 1)

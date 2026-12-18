@@ -314,6 +314,8 @@ def run_semantic(agent, bundle, tools):
             observe_context("context.retrieved", observed.get("matches", []), bundle_id=bundle.id,
                             symbol=symbol, query_kind="graph_callers", source=observed.get("source"),
                             truncated=observed.get("truncated"), packaged_match_cap=3)
+            if len(observed.get('matches', [])) > 3 and hasattr(tools, 'record_context'):
+                tools.record_context('caller_packaging', {'truncated': True}, symbol=symbol)
             impact[symbol] = {
                 k: observed[k] for k in ("symbol", "source", "snapshot_id", "revision_sha",
                                           "truncated", "error", "limitations") if k in observed

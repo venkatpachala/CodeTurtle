@@ -227,7 +227,8 @@ class ReviewPipeline:
                     head_sha=self.context.pr_head_sha or "",
                 )
                 print(f"[Workspace] checkout={checkout}")
-                if bool(getattr(settings, "graphify_enabled", False)):
+                if (bool(getattr(settings, "graphify_enabled", False))
+                        and not settings.graphify_snapshot_artifact_dir):
                     try:
                         graph = ensure_index(repo)
                         print(f"[Workspace] graph={graph}")
@@ -237,7 +238,8 @@ class ReviewPipeline:
                             f"with diff evidence: {graph_exc}[/yellow]"
                         )
                 else:
-                    print("[Workspace] graphify=disabled")
+                    print("[Workspace] graphify=snapshot-artifacts-only" if settings.graphify_enabled and settings.graphify_snapshot_artifact_dir
+                          else "[Workspace] graphify=disabled")
             except WorkspaceError as exc:
                 console.print(f"[red]{exc}[/red]")
                 raise SystemExit(1) from exc

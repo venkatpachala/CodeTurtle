@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-Current boundary,2026-12-18: original01C is owner ACCEPTED and checkpointed at178d9fb. Original01D is IMPLEMENTED with963full-suite passes/5existingDocker skips,468exactCI passes/5skips overlapping and fiveCLIhelps0; independent findings resolved. See [01D](tasks/01D-20261218-implementation.md). Implementation acceptance and Phase01 closure remain pending owner decision; no automatic01D commit, native experiment rerun or Phase02/Graphify transition. Earlier status paragraphs below are historical task updates, superseded by this boundary.
+Current boundary, 2026-12-18: Phase01 CLOSED at1227cd7;02A and scoped02B/02C integration owner ACCEPTED. Graphify remains optional contextual leads, disabled by default; frozen strict34/38 and edge34/44 failed gates remain. Remaining original02D required-context health accounting is implemented and deterministically qualified (1058passes/zero failures/5existingDocker skips, independent reviews). Phase02 closure awaits owner acceptance. No new phases, automatic checkpoint commit or Phase03. See [02D record](tasks/02D-20261218-context-health.md).
 
 Phase gates are sequential for dependent changes; benchmark and documentation work continuous. Dates are not deadlines guaranteed by Codex. Start from actual existing code. Narrow preview before broad scope.
 

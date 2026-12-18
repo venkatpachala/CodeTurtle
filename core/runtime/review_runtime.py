@@ -449,9 +449,12 @@ class ReviewRuntime:
                     pass
 
         cfg = getattr(ctx, "repo_cfg", None) if ctx is not None else None
+        optional_snapshot_graph = False
         try:
             from config import settings as _settings
 
+            optional_snapshot_graph = bool(investigation_snapshot is not None and _settings.graphify_enabled
+                                           and _settings.graphify_snapshot_artifact_dir)
             bundle_max = int(
                 getattr(cfg, "bundle_max", None)
                 or getattr(_settings, "bundle_max", 4)
@@ -491,9 +494,8 @@ class ReviewRuntime:
                     "behavioral_examples": build_behavior_context(investigation_inputs, investigation_snapshot, bundle.paths),
                 }
         repo_name = repo or getattr(ctx, "repo", "") or str(facts.get("repo") or "")
-        client = self._client(repo_name)
-        if investigation_snapshot is not None or prepared_pr:
-            client = None  # No graph may establish facts without matching snapshot provenance.
+        # Snapshot reviews must not even initialize a legacy mutable-checkout graph.
+        client = None if investigation_snapshot is not None or prepared_pr else self._client(repo_name)
         repo_dir = str(getattr(ctx, "repo_dir", "") or "")
         if not repo_dir and repo_name:
             try:
@@ -539,7 +541,7 @@ class ReviewRuntime:
             self.agent.budget = self.budget
         checkpoints = None
         checkpoint_dir = getattr(ctx, "checkpoint_dir", None)
-        if checkpoint_dir and isinstance(self.agent, BundleAgent) and self.agent.llm is None and investigation_snapshot is not None:
+        if checkpoint_dir and not optional_snapshot_graph and isinstance(self.agent, BundleAgent) and self.agent.llm is None and investigation_snapshot is not None:
             from pathlib import Path
             from core.review.checkpoints import BundleCheckpoints, reviewer_identity
             from core.review.worker import review_config
@@ -569,6 +571,23 @@ class ReviewRuntime:
         if investigation_snapshot is not None:
             from core.input.impact import SnapshotImpactIndex
             impact_index = SnapshotImpactIndex(investigation_inputs, investigation_snapshot, files)
+            # Optional snapshot leads never reach the legacy verification graph client.
+            # Disabled mode keeps the original lexical path, payloads and work unchanged.
+            try:
+                from config import settings as graph_settings
+                if graph_settings.graphify_enabled and graph_settings.graphify_snapshot_artifact_dir:
+                    from core.repository_knowledge.graph_artifacts import SnapshotGraphStore, GraphUnavailable
+                    from core.repository_knowledge.snapshot_graph import SnapshotGraphProvider, SnapshotLeadRetrieval
+                    try:
+                        graph = SnapshotGraphProvider(SnapshotGraphStore(graph_settings.graphify_snapshot_artifact_dir),
+                                                      investigation_inputs, investigation_snapshot)
+                    except Exception:
+                        # Optional setup failures never bypass the pinned lexical path.
+                        graph = None
+                    impact_index = SnapshotLeadRetrieval(investigation_inputs, investigation_snapshot,
+                                                        graph=graph, changed_paths=files)
+            except ImportError:
+                pass
         from core.review.evidence_transport import EvidenceView, resolve_evidence_context, merge_contexts
         evidence_view = (EvidenceView(investigation_inputs, investigation_snapshot, intent=intent)
                          if investigation_snapshot is not None else None)
@@ -601,6 +620,11 @@ class ReviewRuntime:
                                     for hit in impact_index.search(h.get('symbol', '')).get('matches', ())
                                     if not hit.get('changed')][:2]
                                 allowed = tuple(dict.fromkeys((*allowed,*related)))
+                            from core.review.context_health import valid_recorded_obligations
+                            if not valid_recorded_obligations(cached[1].get('context_obligations'), investigation_snapshot, bundle.id):
+                                raise ValueError('checkpoint context accounting unavailable')
+                            from core.review.context_health import replay_context_work
+                            replay_context_work(tools, cached[1])
                             evidence_view.restore_record(cached[1], bundle_id=bundle.id, paths=allowed)
                             if any(c.evidence_context is None or not resolve_evidence_context(c.evidence_context, evidence_view, paths=allowed, candidate_path=c.file).complete for c in cached[0]):
                                 cached = None
@@ -630,6 +654,8 @@ class ReviewRuntime:
                             owner_context = next((c.evidence_context for c in bundle_candidates if c.hypothesis_id == h['id']), None)
                             if owner_context is not None:
                                 h['evidence_context'] = owner_context.model_dump(mode='json')
+                        if hasattr(tools, 'context_obligations'):
+                            agent_record['context_obligations'] = list(tools.context_obligations.values())
                         if checkpoints:
                             checkpoints.save(bundle, bundle_candidates, agent_record)
                 candidates.extend(bundle_candidates)
@@ -1016,12 +1042,8 @@ class ReviewRuntime:
         health.stages.extend(self.stage_errors)
         if self.stage_errors and health.status == "completed":
             health.status = "partial"
-        if client is None and inspection.eligible:
-            health.stages.append(StageOutcome(stage="graph", status="degraded", code="graph_unavailable"))
-            # A local bounded source search is useful, but not equivalent to
-            # complete cross-file structural context.
-            if len([p for p in files if p.endswith(".py")]) > 1 and health.status == "completed":
-                health.status = "partial"
+        if getattr(impact_index, 'trace', None):
+            emit('graph.context', queries=impact_index.trace)
         intake_omissions = list(getattr(ctx, "intake_omissions", []) or [])
         if prepared_pr:
             from core.input.preparation import preparation_gaps
@@ -1116,6 +1138,12 @@ class ReviewRuntime:
                     finding.evidence_ids.append(eid)
         unresolved.extend({"requirement_id": item.requirement_id, "reason": item.reason}
                           for item in requirement_assessments if item.status in {"unverified", "not_assessed"})
+        from core.review.context_health import context_obligations, apply_context_health
+        required_context = context_obligations(investigation_snapshot, inspection, agent_runs,
+            queries=getattr(impact_index, 'context_queries', {}).values(),
+            semantic_gaps=semantic_context.unresolved_context if semantic_context else (),
+            requirement_runs=requirement_runs)
+        apply_context_health(health, unresolved, required_context)
         with timed(timing, "policy"):
             reviewer_binding = reviewer_provenance(reviewer_start, capture_reviewer_identity())
             if reviewer_binding['status'] != 'stable':
@@ -1179,6 +1207,9 @@ class ReviewRuntime:
             provenance={**_provenance(self.agent, reviewer_binding), "budget": self.budget.to_dict(),
                         "investigation_source": "git_snapshot" if investigation_snapshot is not None else "unavailable" if prepared_pr else "legacy_checkout",
                         "model_calls": [*getattr(self.agent, "usage_records", []), *self.verification_usage],
+                        **({'optional_graph_context': {'treatment': 'contextual_leads_only', 'queries': impact_index.trace}}
+                           if hasattr(impact_index, 'trace') else {}),
+                        "context_obligations": required_context,
                         "requirement_strategy": requirement_strategy,
                         "requirement_runs": [run.to_dict() for run in requirement_runs],
                         "finding_verifier_mode": self.finding_verifier_mode,
