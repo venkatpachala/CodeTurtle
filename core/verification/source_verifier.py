@@ -10,7 +10,7 @@ from core.agent.parse import parse_agent_document
 from core.domain.finding_verification import CLAIM_FIELDS, FindingClaim, FindingDecision, FindingVerificationRecord, VerificationAttempt
 from core.domain.finding_verification import BehavioralClaim, DispositionAssessment, Outcome, SourceHeuristicCheck, disposition_for, response_conclusion
 from core.domain.observations import SourceObservation
-from core.input.snapshot import GitSnapshotProvider, ReviewSnapshot
+from core.input.snapshot import GitSnapshotProvider, InputError, ReviewSnapshot
 from core.intent.observations import collect_observations
 from core.review.budget import BudgetExceeded, ReviewBudget
 from core.review.diagnostics import diagnostic_call, emit, rejection
@@ -130,6 +130,52 @@ class SourceFindingVerifier:
         self.evidence_view = evidence_view
         self.records: list[FindingVerificationRecord] = []
         self.observations: dict[str, SourceObservation] = {}
+
+    def validated_refutation(self, candidate: Candidate) -> FindingVerificationRecord | None:
+        """Authenticate the producer's final record without inference or candidate mutation."""
+        if self.snapshot is None or self.evidence_view is None:
+            return None
+        try:
+            fingerprint = candidate_fingerprint(candidate)
+            cid = candidate.candidate_id or fingerprint[:16]
+            records = [r for r in self.records if r.candidate_id == cid]
+            if len(records) != 1:
+                return None
+            record = FindingVerificationRecord.model_validate(records[0])
+            if (record.candidate_fingerprint != fingerprint or record.snapshot_id != self.snapshot.id
+                    or record.status != "completed" or record.verdict != "refuted"
+                    or record.verification_method not in {"model", "source_rule"}
+                    or record.assessment is None or record.assessment.disposition != "refuted"
+                    or any(g.required for g in record.evidence_gaps)
+                    or record.evidence_context is None
+                    or not any(o.bundle_id == candidate.bundle_id for o in record.evidence_context.origins)
+                    or record.behavior is None
+                    or record.behavior.hypothesis_refs != ((candidate.hypothesis_id,) if candidate.hypothesis_id else ())
+                    or (not self._standalone_view and candidate.evidence_context is None)
+                    or (candidate.evidence_context is not None and candidate.evidence_context != record.evidence_context)):
+                return None
+            paths = tuple(dict.fromkeys((candidate.file, *self.context_paths(candidate, None))))
+            for ref in record.observation_refs:
+                observation = self.observations.get(ref)
+                if observation is None or not self.evidence_view.authenticate(observation, paths):
+                    return None
+            from core.review.evidence_transport import resolve_evidence_context
+            resolved = resolve_evidence_context(record.evidence_context, self.evidence_view,
+                paths=paths, candidate_path=candidate.file)
+            if not resolved.complete:
+                return None
+            requirements = {r['requirement']['id']: r['requirement']
+                            for r in resolved.packet().get('original_requirements', ())}
+            if any(ref not in requirements for ref in record.behavior.requirement_refs):
+                return None
+            if (record.behavior.expectation_authority == 'explicit_requirement' and
+                any(requirements[ref]['acceptance_criterion'] != record.claim.invariant
+                    for ref in record.behavior.requirement_refs)):
+                return None
+            record.validate_current(self.observations)
+            return record
+        except (ValueError, TypeError, AttributeError, InputError, OSError):
+            return None
 
     def verify(self, candidate: Candidate, bundle: Bundle | None, hints: list[str]) -> str:
         cid = candidate.candidate_id or "invalid"

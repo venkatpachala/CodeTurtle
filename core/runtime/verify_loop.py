@@ -121,7 +121,7 @@ def _inv_tokens(text: str) -> List[str]:
 
 
 def snippet_enforces_invariant(cand: Candidate, hunk: str = "") -> bool:
-    """True when existing_code is the guard that already enforces the invariant."""
+    """Legacy lexical hint only; never authorizes semantic refutation."""
     _ = hunk
     blob = cand.existing_code or ""
     if not blob or not _ENFORCE_RE.search(blob):
@@ -279,9 +279,9 @@ def _falsify_llm(cand: Candidate, llm: Optional[Callable[[str], str]], hunk: str
     return m.group(1).upper()
 
 
-def _drop(cand: Candidate, reason: str, dropped: List[dict], assessment=None) -> None:
+def _drop(cand: Candidate, reason: str, dropped: List[dict], assessment=None, *, validated_refutation=False) -> None:
     from core.domain.finding_verification import DispositionAssessment, disposition_for
-    cand.verify_status = "disproved" if reason in ("disproved", "not_a_defect") else "uncertain"
+    cand.verify_status = "disproved" if validated_refutation else "uncertain"
     assessment = assessment or (disposition_for("budget_exhausted",category="budget",code=reason) if reason == "verification_limit" else
         DispositionAssessment(work_status="completed",disposition="unresolved",reason_category="unsupported",reason_code=reason))
     dropped.append({**cand.to_dict(), "drop_reason": reason,"assessment":assessment.model_dump(mode="json")})
@@ -298,6 +298,7 @@ def verify_candidates(
     source_verifier: Optional[Callable[[Candidate, Optional[Bundle], List[str]], str]] = None,
     source_check_recorder: Optional[Callable] = None,
     verification_records=None,
+    refutation_validator: Optional[Callable] = None,
 ) -> Tuple[List[Candidate], List[dict]]:
     """Return (verified survivors, dropped). Uncertain is not a comment."""
     kept: List[Candidate] = []
@@ -329,9 +330,6 @@ def verify_candidates(
         if q.status == PLAUSIBLE_BUT_UNPROVEN and q.reason != "plausible":
             _drop(cand, q.reason or "unproven", dropped)
             continue
-        if source_verifier is None and snippet_enforces_invariant(cand, hunk):
-            _drop(cand, "not_a_defect", dropped)
-            continue
         if not (cand.execution_path or cand.symbol):
             _drop(cand, "no_execution_path", dropped)
             continue
@@ -345,26 +343,12 @@ def verify_candidates(
             continue
         last = _last_symbol(cand.execution_path) or cand.symbol
         hints: List[str] = []
-        disproved, counter = _graph_disproves(client, last, cand.invariant, graph_budget)
-        if disproved:
-            if source_verifier is not None:
-                hints.append("Unverified graph keyword match (not a refutation): " + counter[:400])
-            else:
-                if counter:
-                    cand.counter_evidence = list(cand.counter_evidence or []) + [counter]
-                _drop(cand, "disproved", dropped)
-                continue
+        graph_match, counter = _graph_disproves(client, last, cand.invariant, graph_budget)
+        if graph_match:
+            hints.append("Unverified graph keyword match (not a refutation): " + counter[:400])
         bundle = _bundle_for(cand, bundles or [])
         if _test_covers_invariant(cand, bundle):
-            claim = f"{cand.title} {cand.claim}".lower()
-            if source_verifier is not None:
-                hints.append("Related test text exists; this is not execution evidence or proof of correctness.")
-            elif "test does not cover" not in claim:
-                cand.counter_evidence = list(cand.counter_evidence or []) + [
-                    "same-bundle test asserts invariant"
-                ]
-                _drop(cand, "disproved", dropped)
-                continue
+            hints.append("Related test text exists; this is not execution evidence or proof of correctness.")
         from core.rules.python_contracts import proves_removed_zero_guard
         if index is not None and proves_removed_zero_guard(cand, index):
             status = source_check_recorder(cand,"removed_zero_guard",bundle,hints) if source_check_recorder else "VERIFIED"
@@ -389,15 +373,19 @@ def verify_candidates(
         else:
             status = source_verifier(cand, bundle, hints) if source_verifier is not None else _falsify_llm(cand, llm, hunk)
         if status == "DISPROVED":
-            record = next((r for r in (verification_records or []) if r.candidate_id == cand.candidate_id),None)
-            _drop(cand, "disproved", dropped,record.assessment if record else None)
+            # A verdict word or matching prose is not an authenticated refutation.
+            record = refutation_validator(cand) if refutation_validator is not None else None
+            if record is not None:
+                _drop(cand, "disproved", dropped, record.assessment, validated_refutation=True)
+            else:
+                from core.domain.finding_verification import DispositionAssessment
+                _drop(cand, "unproven", dropped, DispositionAssessment(work_status="completed",
+                    reported_conclusion="DISPROVED", disposition="unresolved", reason_category="legacy" if source_verifier is None else "citation",
+                    reason_code="unauthenticated_refutation"))
             continue
         if status != "VERIFIED":
             record = next((r for r in (verification_records or []) if r.candidate_id == cand.candidate_id),None)
             _drop(cand, "unproven", dropped,record.assessment if record else None)
-            continue
-        if source_verifier is None and snippet_enforces_invariant(cand, hunk):
-            _drop(cand, "not_a_defect", dropped)
             continue
         q2 = qualify_finding(cand, hunk)
         if q2.status == NOT_A_DEFECT or (

@@ -19,3 +19,6 @@ Read root AGENTS.md and relevant LLD, SECURITY, BENCHMARKS; for graph tasks read
 
 ## Owner-scoped01.2
 Evidence and Requirement Transport implementation is authorized by the owner, using the [approved design](../tasks/01.2-20261217T183625Z-design.md). References and consumer reauthentication extend existing records; canonical version2.6, historical2.0–2.5 stay historical-only. [Implementation record](../tasks/01.2-20261217-implementation.md) carries actual final validation and limitations. Do not begin01.3 automatically.
+
+## Owner-scoped01.3
+Owner-approved qualification reliability is implemented: lexical admission is separated from authenticated source refutation;unchanged witnesses require backend authentication while finding anchors remain changed and scoped. See [implementation/validation](../tasks/01.3-20261218-implementation.md). Existing2.6 promotion, budgets and policy remain. Await owner acceptance;no automatic01.4.

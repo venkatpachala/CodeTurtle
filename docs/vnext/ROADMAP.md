@@ -2,7 +2,7 @@
 
 Phase gates are sequential for dependent changes; benchmark and documentation work continuous. Dates are not deadlines guaranteed by Codex. Start from actual existing code. Narrow preview before broad scope.
 
-Owner update,2026-12-17: Phase00 exploratory work is closed. Phase01.1 is owner ACCEPTED and checkpointed as55c9362. Owner-approved01.2 evidence transport is implemented with deterministic validation complete, awaiting implementation acceptance; it remains uncommitted. The earlier01A–01D sequence is not automatically started. No new model experiment or01.3 is authorized.
+Owner update,2026-12-18: Phase00 is closed;01.1/01.2 are owner ACCEPTED, checkpointed at55c9362/873ba37. Owner-approved01.3 qualification reliability is implemented and deterministically validated, awaiting acceptance;it remains uncommitted. No automatic01.4 or model experiment.
 
 | Phase | Work | Objective |
 |---|---|---|
@@ -20,3 +20,6 @@ Owner update,2026-12-17: Phase00 exploratory work is closed. Phase01.1 is owner 
 
 ### Scoped01.2 implementation checkpoint
 Owner approved Evidence and Requirement Transport. Schema2.6 references/resolution, original authority/applicability, bounded fact identity and cold-resume reauthentication are implemented; deterministic validation passed815 tests/5existingDocker skips, exact CI468passed/5skips overlapping, five helps0; independent findings resolved in the [task record](tasks/01.2-20261217-implementation.md). Stop for implementation acceptance; no automatic01.3. No inference, model/context/dependency/policy or Graphify change.
+
+### Scoped01.3 qualification reliability
+Implemented removal of lexical semantic refutations, producer-authenticated disproof, exact witness/anchor scope and unresolved accounting. Final877passed/5existingDocker skips;CI468passed/5skips overlapping;five helps0. [Record](tasks/01.3-20261218-implementation.md). Stop for owner acceptance;schema2.6/budgets/model/policy unchanged,no automatic commit or01.4.

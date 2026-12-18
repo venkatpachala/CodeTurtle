@@ -42,7 +42,7 @@ def _cand(**kwargs) -> Candidate:
 
 
 class TestQualifyFinding(unittest.TestCase):
-    def test_xor_raise_is_not_a_defect(self):
+    def test_xor_text_requires_semantic_verification(self):
         cand = _cand(
             title="Inconsistent task path and reference handling",
             claim="Exactly one of task_path or task_ref should be provided",
@@ -54,9 +54,10 @@ class TestQualifyFinding(unittest.TestCase):
             violating_condition="both or neither",
         )
         q = qualify_finding(cand)
-        self.assertEqual(q.status, NOT_A_DEFECT)
+        self.assertEqual(q.status, PLAUSIBLE_BUT_UNPROVEN)
+        self.assertEqual(q.reason, "plausible")
 
-    def test_error_print_is_not_a_defect(self):
+    def test_error_print_does_not_establish_semantic_protection(self):
         cand = _cand(
             title="Missing error handling for missing verifier sources",
             claim="regrade should handle missing verifier sources",
@@ -64,7 +65,8 @@ class TestQualifyFinding(unittest.TestCase):
             invariant="regrade should handle the case where no verifier sources are provided",
         )
         q = qualify_finding(cand)
-        self.assertEqual(q.status, NOT_A_DEFECT)
+        self.assertEqual(q.status, PLAUSIBLE_BUT_UNPROVEN)
+        self.assertEqual(q.reason, "plausible")
 
     def test_guard_removed_no_consumer_not_posted(self):
         cand = _cand(

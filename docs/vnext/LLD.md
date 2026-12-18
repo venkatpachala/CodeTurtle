@@ -58,6 +58,12 @@ Existing checkpoints persist capture bodies for cold reconstruction; canonical r
 
 The existing bounded interpreter is unchanged; its optional status path distinguishes unsupported/unavailable/incomplete from no_sampled_difference. Cross-file source/import text can be transported; general call-target resolution, dynamic Python semantics, executable verification and defect-recall improvements are not established. [01.2 implementation and validation](tasks/01.2-20261217-implementation.md).
 
+## Implemented 01.3 qualification boundary
+
+`qualify_finding` admits complete observable allegations; it does not refute from guard/error keywords in mixed BASE/HEAD text. Verify-loop legacy snippets/graph/test text are hints, and bare DISPROVED remains unresolved. Only `SourceFindingVerifier.validated_refutation` can authorize disproved: it reuses the producer's current snapshot, exact observations, context/authority and record validation. Source_heuristic positive predicates cannot be inverted into refutation; source-based model reasoning retains its actual nonformal strength.
+
+Reflection accepts unchanged witnesses only from an exact backend-selected/authenticated path allowlist. Missing selected captures can be recollected through the existing bounded collector; invalid refs never grant access. Finding file/bundle/line/grounding remain separate exact-path gates; basename similarity is not path identity. Rejected or unavailable witness work remains uncertain/unresolved and degrades context health. Existing promotion ownership, source rules, schema2.6, budgets, prompts and policy remain. [01.3 implementation](tasks/01.3-20261218-implementation.md) documents supported domains, red/pass evidence and limitations.
+
 ## Orchestration
 1. Validate request, capture sealed snapshots, reconcile diff inventory; freeze scope before filtering. Avoid dirty source capture until atomicity tests exist.
 2. Compare Python AST definitions/module statements; classify signature/return/predicate/exception/async/resource/unknown. Renames and dynamic dispatch unresolved when ambiguous. Map risk to required dependency questions.

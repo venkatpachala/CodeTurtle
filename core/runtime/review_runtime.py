@@ -642,6 +642,19 @@ class ReviewRuntime:
                 if c.evidence_context is None:
                     c.evidence_context = evidence_view.context((c.file,), bundle_id=c.bundle_id,
                         origin_id=c.hypothesis_id or c.source, kind='rule' if c.source == 'rule' else 'hypothesis')
+        def finding_context_paths(candidate: Candidate, bundle: Bundle | None) -> tuple[str, ...]:
+            context_paths = []
+            if intent is not None:
+                for item in intent.items:
+                    if candidate.file in item.paths:
+                        context_paths.extend(item.paths)
+                        context_paths.extend(item.context_paths)
+            if impact_index is not None:
+                matches = impact_index.search(candidate.symbol).get("matches", [])
+                related = [hit["path"] for hit in matches if not hit["changed"] and hit["path"] != candidate.file]
+                context_paths.extend(related[:2])
+            return tuple(dict.fromkeys(context_paths))
+
         attach_signals_to_candidates(candidates, risk_signals, index)
 
         comments: List[Comment] = []
@@ -680,6 +693,54 @@ class ReviewRuntime:
                     (list(b.paths or []) for b in bundles if b.id == cand.bundle_id),
                     None,
                 )
+                authenticated_witnesses = ()
+                witness_failure = None
+                changed_paths = {normalize_path(p) for p in files}
+                external_witnesses = tuple(dict.fromkeys(normalize_path(p) for p in cand.evidence_paths or ()
+                    if normalize_path(p) not in changed_paths and normalize_path(p) not in index.files))
+                if external_witnesses:
+                    owner = next((b for b in bundles if b.id == cand.bundle_id), None)
+                    selected = tuple(dict.fromkeys((cand.file, *finding_context_paths(cand, owner))))
+                    if any(p not in selected for p in external_witnesses):
+                        witness_failure = "evidence_not_in_pr"
+                    elif evidence_view is None:
+                        witness_failure = "evidence_context_unavailable"
+                    else:
+                        try:
+                            resolution = resolve_evidence_context(cand.evidence_context, evidence_view,
+                                paths=selected, candidate_path=cand.file)
+                            authenticated_witnesses = tuple(dict.fromkeys(o.path for o in resolution.observations
+                                if o.status in {"success", "truncated"}))
+                            missing = tuple(p for p in external_witnesses if p not in authenticated_witnesses)
+                            if resolution.complete and missing:
+                                # Recollect only already-selected paths. Existing invalid refs never enter this branch.
+                                from core.intent.observations import collect_observations
+                                from core.domain.finding_verification import EvidenceContext, SourceReference
+                                captured, capture_gaps = collect_observations(evidence_view.provider, evidence_view.snapshot,
+                                    missing, max_chars=10_000)
+                                evidence_view.register(captured)
+                                cand.evidence_context = merge_contexts(cand.evidence_context, EvidenceContext(
+                                    snapshot_id=evidence_view.snapshot.id, required_paths=missing,
+                                    sources=tuple(SourceReference.from_observation(o) for o in captured)))
+                                resolution = resolve_evidence_context(cand.evidence_context, evidence_view,
+                                    paths=selected, candidate_path=cand.file)
+                                authenticated_witnesses = tuple(dict.fromkeys(o.path for o in resolution.observations
+                                    if o.status in {"success", "truncated"}))
+                                if capture_gaps:
+                                    witness_failure = "evidence_context_unavailable"
+                            if not resolution.complete or any(p not in authenticated_witnesses for p in external_witnesses):
+                                witness_failure = "evidence_context_unavailable"
+                        except (ValueError, TypeError, RuntimeError, OSError):
+                            witness_failure = "evidence_context_unavailable"
+                if witness_failure is not None:
+                    cand.verify_status = "uncertain"
+                    from core.domain.finding_verification import DispositionAssessment
+                    dropped.append({**cand.to_dict(), "drop_reason": witness_failure,
+                        "assessment": DispositionAssessment(work_status="failed", disposition="unresolved",
+                            reason_category="context", reason_code=witness_failure).model_dump(mode="json")})
+                    self.stage_errors.append(StageOutcome(stage="reflection_context", status="degraded", code=witness_failure))
+                    trace.drop(cid, STAGE_REFLECTOR, witness_failure, cand)
+                    continue
                 keep, reason = reflect_candidate(
                     cand,
                     files_changed=files,
@@ -687,6 +748,7 @@ class ReviewRuntime:
                     line=line,
                     bundle_paths=own_paths,
                     allow_summary_only=True,
+                    authenticated_evidence_paths=authenticated_witnesses,
                 )
                 if not keep:
                     drop_r = reason
@@ -739,19 +801,6 @@ class ReviewRuntime:
             self.verification_usage.append(response.telemetry.model_dump(mode="json"))
             return str(response.content or "")
 
-        def finding_context_paths(candidate: Candidate, bundle: Bundle | None) -> tuple[str, ...]:
-            context_paths = []
-            if intent is not None:
-                for item in intent.items:
-                    if candidate.file in item.paths:
-                        context_paths.extend(item.paths)
-                        context_paths.extend(item.context_paths)
-            if impact_index is not None:
-                matches = impact_index.search(candidate.symbol).get("matches", [])
-                related = [hit["path"] for hit in matches if not hit["changed"] and hit["path"] != candidate.file]
-                context_paths.extend(related[:2])
-            return tuple(dict.fromkeys(context_paths))
-
         def contract_completion(prompt: str) -> str:
             finding_generation_metadata.clear()
             from core.gateway.gateway import AIGateway
@@ -792,6 +841,7 @@ class ReviewRuntime:
                     [c for c, _ in survivors], index=index, bundles=bundles, client=client,
                     source_check_recorder=source_verifier.record_source_check,
                     verification_records=source_verifier.records,
+                    refutation_validator=source_verifier.validated_refutation,
                     llm=verify_completion,
                     source_verifier=(lambda candidate, bundle, hints: "UNCERTAIN" if static_only
                                      else source_verifier.verify(candidate, bundle, hints))

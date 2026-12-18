@@ -185,7 +185,7 @@ class TestVerifyLoop(unittest.TestCase):
         self.assertEqual(len(kept), 1)
         self.assertEqual(dropped, [])
 
-    def test_falsify_disproved_drops(self):
+    def test_bare_falsifier_disproved_remains_unresolved(self):
         kept, dropped = verify_candidates(
             [_cand()],
             index=self.idx,
@@ -193,7 +193,7 @@ class TestVerifyLoop(unittest.TestCase):
             llm=lambda _p: "DISPROVED: raise ValueError already",
         )
         self.assertEqual(kept, [])
-        self.assertTrue(any(d.get("drop_reason") == "disproved" for d in dropped))
+        self.assertTrue(any(d.get("drop_reason") == "unproven" and d.get("verify_status") == "uncertain" for d in dropped))
 
     def test_hedge_not_promoted_to_verified(self):
         kept, dropped = verify_candidates(
@@ -249,7 +249,7 @@ class TestVerifyLoop(unittest.TestCase):
         self.assertEqual(kept, [])
         self.assertTrue(any(d.get("drop_reason") == "incomplete_proof" for d in dropped))
 
-    def test_same_bundle_test_covers_invariant(self):
+    def test_same_bundle_test_is_a_hint_not_a_refutation(self):
         bundle = Bundle(
             id="B-001",
             paths=[LOADER, "tests/test_loader.py"],
@@ -261,14 +261,16 @@ class TestVerifyLoop(unittest.TestCase):
             ],
             kind="source",
         )
+        calls = []
         kept, dropped = verify_candidates(
             [_cand()],
             index=self.idx,
             bundles=[bundle],
-            llm=lambda _p: "VERIFIED",
+            llm=lambda prompt: calls.append(prompt) or "UNCERTAIN",
         )
         self.assertEqual(kept, [])
-        self.assertTrue(any(d.get("drop_reason") == "disproved" for d in dropped))
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(all(d["verify_status"] == "uncertain" and d["assessment"]["disposition"] == "unresolved" for d in dropped))
 
 
 class TestVerifyPolicy(unittest.TestCase):
@@ -330,7 +332,7 @@ class TestVerifyPolicy(unittest.TestCase):
 class TestQualificationGate(unittest.TestCase):
     """Live #3237-shaped false positives must DROP, not COMMENT."""
 
-    def test_guard_snippet_is_not_a_defect(self):
+    def test_guard_shaped_incomplete_claim_is_unproven(self):
         jobs = "pkg/cli/jobs.py"
         snippet = (
             "if not task_paths and not task_refs and not dataset_specs:\n"
@@ -367,9 +369,9 @@ class TestQualificationGate(unittest.TestCase):
             llm=lambda _p: "VERIFIED",
         )
         self.assertEqual(kept, [])
-        self.assertTrue(any(d.get("drop_reason") == "not_a_defect" for d in dropped))
+        self.assertTrue(any(d.get("drop_reason") == "unproven" and d.get("verify_status") == "uncertain" for d in dropped))
 
-    def test_raise_valueerror_is_not_a_defect(self):
+    def test_exception_text_without_semantic_proof_is_unproven(self):
         trials = "pkg/cli/trials.py"
         snippet = (
             "if (task_path is None) == (task_ref is None):\n"
@@ -404,7 +406,7 @@ class TestQualificationGate(unittest.TestCase):
             llm=lambda _p: "UNCERTAIN",
         )
         self.assertEqual(kept, [])
-        self.assertTrue(any(d.get("drop_reason") == "not_a_defect" for d in dropped))
+        self.assertTrue(any(d.get("drop_reason") == "unproven" and d.get("verify_status") == "uncertain" for d in dropped))
 
     def test_potential_guard_is_unproven(self):
         kept, dropped = verify_candidates(

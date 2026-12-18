@@ -57,10 +57,8 @@ def _in_pr(path: str, allowed: Set[str], index: Optional[DiffIndex]) -> bool:
         return False
     if n in allowed:
         return True
-    base = n.split("/")[-1]
-    if base and any(a.split("/")[-1] == base for a in allowed):
-        return True
-    if index is not None and index.has_file(n):
+    # Basename similarity is not repository-relative path identity.
+    if index is not None and n in index.files:
         return True
     return False
 
@@ -119,6 +117,7 @@ def reflect_candidate(
     line: Optional[int] = None,
     bundle_paths: Optional[Iterable[str]] = None,
     allow_summary_only: bool = False,
+    authenticated_evidence_paths: Optional[Iterable[str]] = None,
 ) -> Tuple[bool, str]:
     """Return (keep, reason). DROP rules are numbered in the v4 spec."""
     allowed = _files_set(files_changed)
@@ -163,8 +162,9 @@ def reflect_candidate(
     if _TEST_FOR_RE.search(title) and not _is_test_path(path):
         return _drop("test_for_on_nontest")
 
+    witnesses = {normalize_path(p) for p in (authenticated_evidence_paths or ())}
     for ep in candidate.evidence_paths or []:
-        if not _in_pr(str(ep), allowed, index):
+        if normalize_path(str(ep)) not in witnesses and not _in_pr(str(ep), allowed, index):
             return _drop("evidence_not_in_pr")
 
     if candidate.symbol and _looks_like_path_or_py(candidate.symbol):
