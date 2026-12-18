@@ -190,6 +190,7 @@ class BundleAgent:
             max_tokens=max_tokens,
             retries=0,
             response_schema=response_schema,
+            budget=self.budget, budget_lane=lane if self.budget is not None else "general",
         )
         self.usage_records.append({**resp.telemetry.model_dump(mode="json"), "stage": stage})
         return str(getattr(resp, "content", None) or "")

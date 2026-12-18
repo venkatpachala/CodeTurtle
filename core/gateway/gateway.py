@@ -116,6 +116,8 @@ class AIGateway:
         retries: int = 3,
         agent_name: str = "unknown",
         response_schema: type[BaseModel] | None = None,
+        budget=None,
+        budget_lane="general",
     ) -> GatewayResponse:
         """
         Main entry point for all agents with full observability.
@@ -133,9 +135,14 @@ class AIGateway:
         last_error = None
 
         for attempt in range(attempt_limit):
+            if budget is not None:
+                if attempt:
+                    budget.reserve(prompt, lane=budget_lane)
+                budget.provider_start()
             emit("provider.attempt", agent_name=agent_name, provider=provider.__name__.split('.')[-1],
                  model=model, attempt=attempt+1, output_cap=max_tokens, temperature=temperature,
                  http_attempts="unknown")
+            provider_returned = False
             try:
                 if structured_output:
                     response = provider.structured_generate(
@@ -155,11 +162,15 @@ class AIGateway:
                         **schema_options,
                     )
 
+                provider_returned = True
+                if budget is not None:
+                    budget.provider_successes += 1
                 latency = time.time() - start_time
                 metadata = getattr(response, "metadata", {}) or {}
+                event_metadata = metadata if isinstance(metadata, dict) else {}
                 emit("provider.succeeded", agent_name=agent_name, attempt=attempt+1,
-                     usage=response.usage, latency_seconds=latency, finish_reason=metadata.get("finish_reason"),
-                     context_tokens=metadata.get("context_tokens"), transport_status="provider_returned")
+                     usage=getattr(response, "usage", None), latency_seconds=latency, finish_reason=event_metadata.get("finish_reason"),
+                     context_tokens=event_metadata.get("context_tokens"), transport_status="provider_returned")
 
                 telemetry = GatewayTelemetry(
                     timestamp=datetime.now(),
@@ -199,7 +210,12 @@ class AIGateway:
                 )
 
             except Exception as e:
-                emit("provider.failed", agent_name=agent_name, attempt=attempt+1,
+                if budget is not None:
+                    if provider_returned:
+                        budget.gateway_failures += 1
+                    else:
+                        budget.provider_failures += 1
+                emit("gateway.failed" if provider_returned else "provider.failed", agent_name=agent_name, attempt=attempt+1,
                      error_type=type(e).__name__, usage="unknown", http_attempts="unknown")
                 last_error = str(e)
                 if attempt == attempt_limit - 1:

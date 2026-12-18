@@ -240,8 +240,11 @@ class VerificationAttempt(DomainRecord):
         if self.assessment is not None and self.stage != "legacy_unknown":
             if self.response is not None and any(x is None for x in (self.response_sha256,self.response_characters,self.retained_sha256)):
                 raise ValueError("current response requires complete capture metadata")
-            if self.response is None and (self.response_clipped or self.assessment.work_status != "failed" or self.assessment.reason_category != "provider"):
-                raise ValueError("absent response requires an actual provider failure")
+            provider_failure = self.assessment.work_status == "failed" and self.assessment.reason_category == "provider"
+            budget_deferral = (self.assessment.work_status == "deferred" and
+                self.assessment.disposition == "deferred" and self.assessment.reason_category == "budget")
+            if self.response is None and (self.response_clipped or not (provider_failure or budget_deferral)):
+                raise ValueError("absent response requires an actual provider failure or budget deferral")
         if self.response is not None and self.retained_sha256 is not None:
             if hashlib.sha256(self.response.encode()).hexdigest() != self.retained_sha256:
                 raise ValueError("retained response hash mismatch")

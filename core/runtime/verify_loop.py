@@ -203,15 +203,15 @@ def _graph_disproves(client: Any, symbol: str, invariant: str, budget: list) -> 
     label = symbol.split(".")[-1] if "." in symbol else symbol
     text = ""
     try:
-        node = client.get_node(label)
         budget[0] += 1
+        node = client.get_node(label)
         if node is not None:
             text += str(getattr(node, "raw_text", None) or getattr(node, "raw", {}) or "")
             if isinstance(getattr(node, "raw", None), dict):
                 text += str(node.raw.get("text") or "")
         if budget[0] < MAX_GRAPHIFY:
-            neigh = client.get_neighbors(label)
             budget[0] += 1
+            neigh = client.get_neighbors(label)
             text += str(getattr(neigh, "raw_text", None) or "")
     except Exception:
         return False, ""
@@ -269,10 +269,7 @@ def _falsify_llm(cand: Candidate, llm: Optional[Callable[[str], str]], hunk: str
         f"hunk:\n{hunk[:1500]}\n"
         "Answer with one of: DISPROVED VERIFIED UNCERTAIN"
     )
-    try:
-        raw = str(llm(prompt) or "")
-    except Exception:
-        return "UNCERTAIN"
+    raw = str(llm(prompt) or "")
     m = _STATUS_RE.match(raw.strip())
     if not m or len(set(_STATUS_RE.findall(raw.upper()))) != 1:
         return "UNCERTAIN"
@@ -299,21 +296,20 @@ def verify_candidates(
     source_check_recorder: Optional[Callable] = None,
     verification_records=None,
     refutation_validator: Optional[Callable] = None,
+    budget=None,
 ) -> Tuple[List[Candidate], List[dict]]:
     """Return (verified survivors, dropped). Uncertain is not a comment."""
     kept: List[Candidate] = []
     dropped: List[dict] = []
     graph_budget = [0]
-    verified_n = 0
+    from core.review.budget import ReviewBudget, BudgetExceeded
+    work = budget if budget is not None else ReviewBudget(max_verification_survivors=MAX_VERIFY)
     for cand in candidates:
         if str(getattr(cand, "kind", "defect") or "defect").lower() != "defect":
             _drop(cand, "note", dropped)
             continue
         if not proof_complete(cand.to_dict()):
             _drop(cand, "incomplete_proof", dropped)
-            continue
-        if verified_n >= MAX_VERIFY:
-            _drop(cand, "verification_limit" if source_verifier else "unproven", dropped)
             continue
         if is_hedge(cand.title, cand.claim, getattr(cand, "confidence", None)):
             cand.severity = "nit"
@@ -341,6 +337,26 @@ def verify_candidates(
                 break
         if bad_sym:
             continue
+        try:
+            work.admit_verification(cand.candidate_id)
+        except BudgetExceeded as exc:
+            from core.domain.finding_verification import disposition_for
+            _drop(cand, "verification_limit", dropped, disposition_for("budget_exhausted", category="budget", code=str(exc)))
+            continue
+        failed = False
+        exhausted = False
+        deterministic = False
+        def invoke(call, *, source_check=False):
+            nonlocal failed, deterministic, exhausted
+            deterministic = deterministic or source_check
+            try:
+                return call()
+            except BudgetExceeded:
+                exhausted = True
+                return "UNCERTAIN"
+            except Exception:
+                failed = True
+                return "UNCERTAIN"
         last = _last_symbol(cand.execution_path) or cand.symbol
         hints: List[str] = []
         graph_match, counter = _graph_disproves(client, last, cand.invariant, graph_budget)
@@ -351,10 +367,12 @@ def verify_candidates(
             hints.append("Related test text exists; this is not execution evidence or proof of correctness.")
         from core.rules.python_contracts import proves_removed_zero_guard
         if index is not None and proves_removed_zero_guard(cand, index):
-            status = source_check_recorder(cand,"removed_zero_guard",bundle,hints) if source_check_recorder else "VERIFIED"
+            deterministic = True
+            status = invoke(lambda: source_check_recorder(cand,"removed_zero_guard",bundle,hints), source_check=True) if source_check_recorder else "VERIFIED"
             print(f"[Verify] deterministic=removed_zero_guard file={cand.file}")
         elif source_proves_config_regression(cand, index):
-            status = source_check_recorder(cand,"config_lookup",bundle,hints) if source_check_recorder else "VERIFIED"
+            deterministic = True
+            status = invoke(lambda: source_check_recorder(cand,"config_lookup",bundle,hints), source_check=True) if source_check_recorder else "VERIFIED"
             impact = f"{cand.title or ''} {cand.claim or ''} {cand.actual or ''}"
             if not _HIGH_IMPACT_RE.search(impact):
                 cand.severity = "low"
@@ -363,37 +381,53 @@ def verify_candidates(
                 f"file={cand.file} title={cand.title!r}"
             )
         elif source_proves_duplicate_override(cand):
-            status = source_check_recorder(cand,"duplicate_override",bundle,hints) if source_check_recorder else "VERIFIED"
+            deterministic = True
+            status = invoke(lambda: source_check_recorder(cand,"duplicate_override",bundle,hints), source_check=True) if source_check_recorder else "VERIFIED"
             cand.severity = "medium"
             print(f"[Verify] deterministic=duplicate_definition_override file={cand.file} title={cand.title!r}")
         elif source_proves_external_cli_contract(cand):
-            status = source_check_recorder(cand,"external_cli",bundle,hints) if source_check_recorder else "VERIFIED"
+            deterministic = True
+            status = invoke(lambda: source_check_recorder(cand,"external_cli",bundle,hints), source_check=True) if source_check_recorder else "VERIFIED"
             cand.severity = "medium"
             print(f"[Verify] deterministic=external_cli_contract file={cand.file} title={cand.title!r}")
         else:
-            status = source_verifier(cand, bundle, hints) if source_verifier is not None else _falsify_llm(cand, llm, hunk)
+            status = invoke(lambda: source_verifier(cand, bundle, hints)) if source_verifier is not None else invoke(lambda: _falsify_llm(cand, llm, hunk))
+        deterministic = deterministic or source_verifier is None and status == "VERIFIED" and llm is None
+        record = next((r for r in (verification_records or []) if r.candidate_id == cand.candidate_id), None)
+        deterministic = deterministic or bool(record and record.verification_method != "model")
+        failed = failed or bool(record and record.status in {"provider_error", "internal_error", "invalid_response", "invalid_claim"})
         if status == "DISPROVED":
             # A verdict word or matching prose is not an authenticated refutation.
-            record = refutation_validator(cand) if refutation_validator is not None else None
+            try:
+                record = refutation_validator(cand) if refutation_validator is not None else None
+            except Exception:
+                record = None
+                failed = True
             if record is not None:
+                work.complete_verification(cand.candidate_id, "refuted", deterministic=deterministic)
                 _drop(cand, "disproved", dropped, record.assessment, validated_refutation=True)
             else:
-                from core.domain.finding_verification import DispositionAssessment
-                _drop(cand, "unproven", dropped, DispositionAssessment(work_status="completed",
+                work.complete_verification(cand.candidate_id, "failed" if failed else "unresolved", deterministic=deterministic)
+                from core.domain.finding_verification import DispositionAssessment, disposition_for
+                _drop(cand, "unproven", dropped, disposition_for("internal_error", category="internal") if failed else DispositionAssessment(work_status="completed",
                     reported_conclusion="DISPROVED", disposition="unresolved", reason_category="legacy" if source_verifier is None else "citation",
                     reason_code="unauthenticated_refutation"))
             continue
         if status != "VERIFIED":
+            work.complete_verification(cand.candidate_id, "exhausted" if exhausted or record and record.status == "budget_exhausted" else "failed" if failed else "unresolved", deterministic=deterministic)
             record = next((r for r in (verification_records or []) if r.candidate_id == cand.candidate_id),None)
-            _drop(cand, "unproven", dropped,record.assessment if record else None)
+            from core.domain.finding_verification import disposition_for
+            _drop(cand, "unproven", dropped, record.assessment if record else disposition_for("budget_exhausted", category="budget") if exhausted else disposition_for("internal_error", category="internal") if failed else None)
             continue
+        work.verification_work["verified"] += 1
         q2 = qualify_finding(cand, hunk)
         if q2.status == NOT_A_DEFECT or (
             q2.status == PLAUSIBLE_BUT_UNPROVEN and q2.reason != "plausible"
         ):
+            work.complete_verification(cand.candidate_id, "unresolved", deterministic=deterministic)
             _drop(cand, q2.reason or "unproven", dropped)
             continue
         cand.verify_status = "verified"
         kept.append(cand)
-        verified_n += 1
+        work.complete_verification(cand.candidate_id, "survivors", deterministic=deterministic)
     return kept, dropped

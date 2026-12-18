@@ -248,7 +248,7 @@ class ReviewRuntime:
         try:
             self.budget.reserve(prompt, lane="verification")
             response = AIGateway().generate(prompt=prompt, capability="correctness_review",
-                agent_name="FindingVerifier", temperature=0.0, max_tokens=96, retries=1)
+                agent_name="FindingVerifier", temperature=0.0, max_tokens=96, retries=1, budget=self.budget, budget_lane="verification")
             self.verification_usage.append(response.telemetry.model_dump(mode="json"))
             return str(response.content or "")
         except Exception:
@@ -616,7 +616,7 @@ class ReviewRuntime:
                     return str(injected(prompt))
                 from core.gateway.gateway import AIGateway
                 response = AIGateway().generate(prompt=prompt, capability="correctness_review",
-                    agent_name=f"Requirement:{stage}", temperature=0.0, max_tokens=1400, retries=0)
+                    agent_name=f"Requirement:{stage}", temperature=0.0, max_tokens=1400, retries=0, budget=self.budget, budget_lane="investigation")
                 self.verification_usage.append(response.telemetry.model_dump(mode="json"))
                 return str(response.content or "")
             requirement_runs = RequirementInvestigator(complete_requirement_stage, self.budget,
@@ -796,7 +796,7 @@ class ReviewRuntime:
             from core.domain.finding_verification import FindingDecision
             response = AIGateway().generate(prompt=prompt, capability="correctness_review",
                 agent_name="FindingVerifier:structured", temperature=0.0, max_tokens=1400, retries=0,
-                response_schema=FindingDecision)
+                response_schema=FindingDecision, budget=self.budget, budget_lane="verification")
             finding_generation_metadata.update(response.telemetry.model_dump(mode="json"))
             self.verification_usage.append(response.telemetry.model_dump(mode="json"))
             return str(response.content or "")
@@ -806,7 +806,7 @@ class ReviewRuntime:
             from core.gateway.gateway import AIGateway
             from core.intelligence.contract_question import ContractAnswer
             response=AIGateway().generate(prompt=prompt,capability="correctness_review",agent_name="FindingVerifier:contract",
-                temperature=0.0,max_tokens=400,retries=0,response_schema=ContractAnswer)
+                temperature=0.0,max_tokens=400,retries=0,response_schema=ContractAnswer, budget=self.budget, budget_lane="verification")
             finding_generation_metadata.update(response.telemetry.model_dump(mode="json"))
             self.verification_usage.append(response.telemetry.model_dump(mode="json"))
             return str(response.content or "")
@@ -840,7 +840,7 @@ class ReviewRuntime:
                 verified_cands, vdrop = verify_candidates(
                     [c for c, _ in survivors], index=index, bundles=bundles, client=client,
                     source_check_recorder=source_verifier.record_source_check,
-                    verification_records=source_verifier.records,
+                    verification_records=source_verifier.records, budget=self.budget,
                     refutation_validator=source_verifier.validated_refutation,
                     llm=verify_completion,
                     source_verifier=(lambda candidate, bundle, hints: "UNCERTAIN" if static_only
@@ -855,7 +855,7 @@ class ReviewRuntime:
             file_ = vd.get("file", "") if isinstance(vd, dict) else ""
             title_ = vd.get("title", "") if isinstance(vd, dict) else ""
             # Best-effort: match by file+title to candidate_id
-            matching_cid = next(
+            matching_cid = vd.get("candidate_id") or next(
                 (
                     getattr(c, "_candidate_id", "?")
                     for c, _ in survivors
@@ -1037,7 +1037,7 @@ class ReviewRuntime:
                     return str((self.verification_llm or self.llm)(prompt))
                 from core.gateway.gateway import AIGateway
                 response = AIGateway().generate(prompt=prompt, capability="correctness_review",
-                    agent_name="RequirementAssessor", temperature=0.0, max_tokens=64, retries=1)
+                    agent_name="RequirementAssessor", temperature=0.0, max_tokens=64, retries=1, budget=self.budget, budget_lane="verification")
                 self.verification_usage.append(response.telemetry.model_dump(mode="json"))
                 return str(response.content or "")
             requirement_assessments, requirement_investigations, requirement_evidence = assess_verified_findings(

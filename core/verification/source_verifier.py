@@ -199,6 +199,10 @@ class SourceFindingVerifier:
                 raw = str(diagnostic_call(lambda: complete(prompt), prompt, stage, output_cap=cap,
                     candidate_id=cid, candidate_fingerprint=fingerprint, hypothesis_id=candidate.hypothesis_id,
                     **({"bundle_id":candidate.bundle_id,"attempt":attempt} if stage == "verification:final" else {})))
+            except BudgetExceeded:
+                attempts.append(VerificationAttempt.capture(prompt, None, attempt, stage,
+                    disposition_for("budget_exhausted", category="budget")))
+                raise
             except Exception:
                 provider_failed = True
                 attempts.append(VerificationAttempt.capture(prompt, None, attempt, stage,

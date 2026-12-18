@@ -4,6 +4,8 @@ Phase gates are sequential for dependent changes; benchmark and documentation wo
 
 Owner update,2026-12-18: Phase00 is closed;01.1/01.2 are owner ACCEPTED, checkpointed at55c9362/873ba37. Owner-approved01.3 qualification reliability is implemented and deterministically validated, awaiting acceptance;it remains uncommitted. No automatic01.4 or model experiment.
 
+Current owner disposition supersedes that historical update:01.3 is ACCEPTED and checkpointed at4ea03a5. The completed native-quality-recovery diagnostic is ACCEPTED with a negative end-to-end result:0/3 defects promoted,precision undefined,recall0%,countF1=0. Original01C (native traces and separate attempt/survivor quotas) is implemented with897passing tests/5existingDocker skips and468passing exactCI tests/5skips overlapping,awaiting owner acceptance;original01D patch/provenance reconciliation remains next and is not started. No artificial01.4 or automatic experiment rerun.
+
 | Phase | Work | Objective |
 |---|---|---|
 | 00 | [Baseline qualification](phases/00-baseline.md) | Preserve exact audited implementation; no production changes. |
@@ -23,3 +25,10 @@ Owner approved Evidence and Requirement Transport. Schema2.6 references/resoluti
 
 ### Scoped01.3 qualification reliability
 Implemented removal of lexical semantic refutations, producer-authenticated disproof, exact witness/anchor scope and unresolved accounting. Final877passed/5existingDocker skips;CI468passed/5skips overlapping;five helps0. [Record](tasks/01.3-20261218-implementation.md). Stop for owner acceptance;schema2.6/budgets/model/policy unchanged,no automatic commit or01.4.
+
+### Accepted native diagnostic lessons for later work
+
+Preserve these evidence-backed priorities without expanding01C: contradictory model verdicts and behavioral reasoning; imprecise model citations and ineffective repairs; possible authenticated backend-owned evidence IDs at the model boundary; generalized deterministic verification coverage including positional argument binding; and requirement applicability, repairs and public/private caller scope. The six-case diagnostic showed no final detection improvement despite working evidence transport. These are future priorities, not authorization for a new interpreter, prompt change or broad verification redesign. Do not rerun those six cases without a substantive implementation change and separate owner authorization.
+
+### Original01C implementation boundary
+Independent candidate-attempt/survivor quotas,shared provider/retry accounting,typed budget deferral and existing-event reconciliation are implemented. No new schema/platform/model/prompt/policy change. See [implementation and validation](tasks/01C-20261218-implementation.md). Changes remain uncommitted;stop for owner acceptance. Original01D is next and has not begun.

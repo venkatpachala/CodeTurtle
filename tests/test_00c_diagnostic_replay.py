@@ -29,6 +29,10 @@ pytestmark = pytest.mark.skipif(not FROZEN.is_dir(), reason="requires preserved 
 def normalize_historical(value):
     """Only historical clocks, random run IDs and reviewer identity may differ."""
     value = json.loads(json.dumps(value))
+    # 01C adds backend accounting only; asserted independently before comparison.
+    for key in ("verification_work", "max_verification_attempts", "max_verification_survivors",
+                "provider_attempts", "provider_successes", "provider_failures", "gateway_failures"):
+        value['provenance']['budget'].pop(key, None)
     if value['schema_version'] == '2.6':
         value['schema_version'] = '2.5'
         for req in value['requirements']:
@@ -241,6 +245,14 @@ def test_frozen_native_requests_and_results_are_identical_with_diagnostics(case,
                 return [s for i, (x, y) in enumerate(zip(a, b)) for s in differences(x, y, f"{path}[{i}]")]
             return [] if a == b else [path]
         assert outputs[0] == outputs[1] == outputs[2], differences(outputs[0], outputs[1])
+        accounting = outputs[0]['provenance']['budget']
+        assert accounting['provider_attempts'] == accounting['provider_successes'] == len(exchanges)
+        assert accounting['provider_failures'] == accounting['gateway_failures'] == 0
+        assert accounting['max_verification_attempts'] == accounting['max_verification_survivors'] == 3
+        attempts = 1 if case in {'C01', 'C03', 'C05'} else 0
+        assert accounting['verification_work'] == dict(admitted=attempts, attempted=attempts,
+            survivors=0, refuted=0, unresolved=0, failed=attempts, deferred=0, exhausted=0,
+            verified=0, deterministic=0)
         if case in {"C01","C03"}:
             final=outputs[0]["finding_verifications"][0]
             assert final["assessment"]["reported_conclusion"]=="refuted"
@@ -270,6 +282,11 @@ def test_frozen_native_requests_and_results_are_identical_with_diagnostics(case,
         assert normalize_historical(current) == normalize_historical(original), differences(normalize_historical(current), normalize_historical(original))
         assert diagnostics["status"] == "recorded", diagnostics
         events = diagnostics["events"]
+        assert sum(e['event'] == 'provider.attempt' for e in events) == accounting['provider_attempts']
+        assert sum(e['event'] == 'provider.succeeded' for e in events) == accounting['provider_successes']
+        assert sum(e['event'] == 'verification.started' for e in events) == accounting['verification_work']['attempted']
+        assert sum(e['event'] == 'verification.finished' for e in events) == accounting['verification_work']['attempted']
+        assert sum(e['event'] == 'verification.deferred' for e in events) == accounting['verification_work']['deferred']
         requests = [e for e in events if e["event"] == "model.request"]
         responses = [e for e in events if e["event"] == "model.response"]
         assert len(requests) == len(responses) == len(exchanges)
