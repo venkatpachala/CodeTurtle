@@ -13,6 +13,7 @@ class SourceExcerpt:
     symbol: str
     complete: bool
     unresolved_dependencies: tuple[str, ...] = ()
+    fragments: tuple[tuple[int,int,str], ...] = ()
 
 
 _BUILTINS = {"len", "isinstance", "issubclass", "abs", "min", "max", "sum", "all", "any",
@@ -83,6 +84,7 @@ def capture_excerpt(content: str, path: str, *, symbol: str = "", anchor: int = 
     if len(lines) <= max_lines and len("\n".join(lines)) <= max_chars:
         return SourceExcerpt("\n".join(lines), 1, "file", "", True)
     selected = None
+    bounds=None
     if path.endswith(".py"):
         try:
             tree = ast.parse(content)
@@ -105,8 +107,15 @@ def capture_excerpt(content: str, path: str, *, symbol: str = "", anchor: int = 
                 if node.end_lineno - start + 1 <= max_lines and len(text) <= max_chars:
                     return SourceExcerpt(text, start, "python_function", name, True, dependencies)
                 selected = anchor if start <= anchor <= node.end_lineno else start
+                bounds=(start,node.end_lineno)
         except (SyntaxError, ValueError, RecursionError):
             pass
+    if path.endswith('.py'):
+        fragments=source_fragments(content,anchor=selected or anchor,max_lines=max_lines,max_chars=max_chars,bounds=bounds)
+        if fragments:
+            first=min(fragments,key=lambda r:(not r[0]<=anchor<=r[1],abs(r[0]-anchor)))
+            return SourceExcerpt(first[2],first[0],'window',symbol,False,
+                ('complete requested source scope unavailable',),fragments)
     start = max(1, (selected or anchor) - 20)
     selected_lines = []
     for line in lines[start - 1:start - 1 + max_lines]:
@@ -115,3 +124,41 @@ def capture_excerpt(content: str, path: str, *, symbol: str = "", anchor: int = 
         selected_lines.append(line)
     return SourceExcerpt("\n".join(selected_lines), start, "window", symbol, False,
                          ("complete requested source scope unavailable",))
+
+
+def operation_ranges(content: str, *, start_line: int = 1) -> tuple[tuple[int, int], ...]:
+    """Physical statement envelopes from a parseable capture, never partial syntax.
+
+    Compound statements are retained only as whole nodes. Consumers decide their
+    citation/capture bounds; this helper does not authenticate or prove behavior.
+    """
+    import textwrap
+    try:
+        tree=ast.parse(textwrap.dedent(content))
+    except (SyntaxError,ValueError,RecursionError):
+        return ()
+    ranges=set()
+    for node in ast.walk(tree):
+        if isinstance(node,ast.stmt):
+            first=min([node.lineno,*(d.lineno for d in getattr(node,'decorator_list',()))])
+            ranges.add((start_line+first-1,start_line+node.end_lineno-1))
+    return tuple(sorted(ranges))
+
+
+def source_fragments(content: str, *, anchor: int = 1, max_lines: int = 100,
+                     max_chars: int = 4000, bounds=None) -> tuple[tuple[int,int,str], ...]:
+    """Split at whole statement boundaries within ONE aggregate capture allowance.
+
+    No overlapping fragments are admitted. An indivisible operation that cannot
+    fit is omitted, never sliced. Returned windows cannot fulfill a whole scope.
+    """
+    lines=content.splitlines();used_chars=used_lines=0;selected=[]
+    ranges=sorted(operation_ranges(content),key=lambda r:(not r[0]<=anchor<=r[1],r[1]-r[0],abs(r[0]-anchor),r[0]))
+    for first,last in ranges:
+        if bounds and not bounds[0]<=first<=last<=bounds[1]:continue
+        if any(first<=b and a<=last for a,b,_ in selected):continue
+        text='\n'.join(lines[first-1:last])
+        cost=len(text)+(1 if selected else 0)
+        if used_lines+last-first+1>max_lines or used_chars+cost>max_chars:continue
+        selected.append((first,last,text));used_chars+=cost;used_lines+=last-first+1
+    return tuple(sorted(selected))

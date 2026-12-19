@@ -88,9 +88,10 @@ class SnapshotImpactIndex:
             first, last = max(1, number - 1), min(len(lines), number + 1)
             hits.append({"path": path, "line": number, "text": line.strip()[:240], "content_sha256": digest,
                          "changed": path in self.changed, "kind": unit_kind(path),
+                         "preview_only": True, "preview_truncated": any(len(lines[n-1])>240 for n in range(first,last+1)),
                          "context": [{"line": n, "text": lines[n - 1][:240]}
                                      for n in range(first, last + 1)]})
-        truncated = bool(self.omitted or self.errors or capped or getattr(self.provider, "context_inventory_limited", False))
+        truncated = bool(any(h["preview_truncated"] for h in hits) or self.omitted or self.errors or capped or getattr(self.provider, "context_inventory_limited", False))
         return {"symbol": symbol, "matches": hits, "n": len(hits),
                 "text": "\n".join(f"{h['path']}:{h['line']}: {h['text']}" for h in hits),
                 "source": "snapshot_lexical_search", "snapshot_id": self.snapshot.id,

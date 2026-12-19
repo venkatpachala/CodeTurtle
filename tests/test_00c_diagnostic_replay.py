@@ -153,6 +153,22 @@ def test_frozen_native_requests_and_results_are_identical_with_diagnostics(case,
             rows.append(SimpleNamespace(path=change.path,model_dump=lambda data=data:dict(data)))
         return SimpleNamespace(changes=rows,limitations=context.limitations,unresolved_context=context.unresolved_context)
     monkeypatch.setattr(changes_module,'build_change_context',historical_projection)
+    # 03B changes packing/spans. Replay the pinned accepted03A implementations
+    # for this historical protocol control; current03B requests are independently
+    # tested through the normal SDK with scripted responses, not archived answers.
+    from importlib import util as import_util
+    import sys
+    def accepted_module(name, relative):
+        path=Path('/accepted03a')/relative
+        assert path.is_file(), 'historical replay requires accepted03A readonly projection'
+        spec=import_util.spec_from_file_location(name,path)
+        module=import_util.module_from_spec(spec);sys.modules[name]=module
+        spec.loader.exec_module(module)
+        return module
+    old_semantic=accepted_module('core.agent._03a_replay_semantic','core/agent/semantic.py')
+    old_impact=accepted_module('core.input._03a_replay_impact','core/input/impact.py')
+    monkeypatch.setattr(importlib.import_module('core.agent.semantic'),'run_semantic',old_semantic.run_semantic)
+    monkeypatch.setattr(importlib.import_module('core.input.impact').SnapshotImpactIndex,'_search',old_impact.SnapshotImpactIndex._search)
     gateway = importlib.import_module("core.gateway.gateway")
     class Clock:
         @staticmethod

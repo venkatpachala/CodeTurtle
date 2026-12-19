@@ -324,7 +324,8 @@ class SnapshotLeadRetrieval:
                     'content_sha256': source.content_sha256, 'changed': name in self.changed,
                     'kind': 'test' if 'tests' in name.split('/') or name.rsplit('/',1)[-1].startswith('test_') else 'source',
                     'context': [{'line': n, 'text': lines[n-1][:240]} for n in range(first,last+1)],
-                    'observation_id': obs.id, 'relationships': []}
+                    'observation_id': obs.id, 'relationships': [],
+                    'preview_only': True, 'preview_truncated': any(len(lines[n-1])>240 for n in range(first,last+1))}
                 if relation is not None:
                     candidate['relationships'].append(relation)
                 metadata_cost = len(json.dumps(candidate, sort_keys=True)) - (len(json.dumps(prior, sort_keys=True)) if prior else 0)

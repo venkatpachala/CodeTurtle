@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import json
 from pathlib import PurePosixPath
 
 from core.agent.tools import BundleTools
@@ -50,7 +51,20 @@ class SnapshotBundleTools(BundleTools):
         from core.input.excerpts import capture_excerpt
         excerpt = capture_excerpt("\n".join(lines), resolved, symbol=symbol,
                                   anchor=max(1, anchor or min(starts or [1])), max_lines=100, max_chars=4000)
-        # The unchanged tool projection may replacement-decode; canonical evidence may not.
+        # Split only at actual statement boundaries; every fragment retains its
+        # physical range. All fragments share the original capture allowance.
+        fragments=excerpt.fragments or ((excerpt.start_line,excerpt.start_line+len(excerpt.text.splitlines())-1,excerpt.text),)
+        admitted=[];numbered=[];used=0;fragment_omitted=False
+        for first,last,body in sorted(fragments,key=lambda f:(not f[0]<=max(1,anchor or min(starts or [1]))<=f[1],f[0])):
+            rendered="\n".join(f"{i}: {line}" for i,line in enumerate(body.splitlines(),first))
+            if used+len(rendered)+(1 if numbered else 0)>5000:
+                fragment_omitted=True;continue
+            admitted.append((first,last,body));numbered.append(rendered);used+=len(rendered)+(1 if len(numbered)>1 else 0)
+        observations=[]
+        fragment_budget=None
+        if excerpt.fragments:
+            from core.review.context_selection import ensure_retrieval
+            fragment_budget=getattr(ensure_retrieval(self),'budget',None)
         try:
             source.content.decode('utf-8')
         except UnicodeDecodeError:
@@ -58,33 +72,43 @@ class SnapshotBundleTools(BundleTools):
         else:
             import hashlib
             from core.domain.observations import SourceObservation, observation_id
-            status = 'success' if excerpt.complete and not excerpt.unresolved_dependencies else 'truncated'
-            observation = SourceObservation(
-                id=observation_id(self.snapshot.id, side, resolved, excerpt.text, status,
-                    start_line=excerpt.start_line, scope=excerpt.scope, symbol=excerpt.symbol),
-                snapshot_id=self.snapshot.id, revision_sha=source.revision_sha, revision_side=side,
-                path=resolved, status=status, text=excerpt.text, start_line=excerpt.start_line,
-                end_line=excerpt.start_line + len(excerpt.text.splitlines()) - 1,
-                file_sha256=source.content_sha256, excerpt_sha256=hashlib.sha256(excerpt.text.encode()).hexdigest(),
-                scope=excerpt.scope, scope_symbol=excerpt.symbol,
-                detail=('Complete lexical function scope; other module source omitted. Runtime monkey-patching and external caller contracts are not established.'
-                    if status == 'success' and excerpt.scope == 'python_function' else
-                    '; '.join(excerpt.unresolved_dependencies) or 'source exceeded shared character or per-file line budget' if status == 'truncated' else ''),
-                unresolved_dependencies=excerpt.unresolved_dependencies)
-            self.source_observations[observation.id] = observation
-            if self.evidence_view is not None:
-                self.evidence_view.register((observation,))
-        text = "\n".join(f"{i}: {line}" for i, line in enumerate(excerpt.text.splitlines(), start=excerpt.start_line))
-        truncated = not excerpt.complete or bool(excerpt.unresolved_dependencies) or len(text) > 5000
-        if len(text) > 5000:
-            text = text[:5000].rpartition("\n")[0]
+            for first,last,body in admitted:
+                status='success' if excerpt.complete and not excerpt.unresolved_dependencies and not fragment_omitted else 'truncated'
+                observation=SourceObservation(id=observation_id(self.snapshot.id,side,resolved,body,status,
+                    start_line=first,scope=excerpt.scope,symbol=excerpt.symbol),snapshot_id=self.snapshot.id,
+                    revision_sha=source.revision_sha,revision_side=side,path=resolved,status=status,text=body,
+                    start_line=first,end_line=last,file_sha256=source.content_sha256,
+                    excerpt_sha256=hashlib.sha256(body.encode()).hexdigest(),scope=excerpt.scope,scope_symbol=excerpt.symbol,
+                    detail=('Complete lexical function scope; other module source omitted. Runtime monkey-patching and external caller contracts are not established.'
+                        if status=='success' and excerpt.scope=='python_function' else
+                        '; '.join(excerpt.unresolved_dependencies) or 'source exceeded shared character or per-file line budget' if status=='truncated' else ''),
+                    unresolved_dependencies=excerpt.unresolved_dependencies)
+                if excerpt.fragments and (fragment_budget is None or not fragment_budget.admit(
+                        (self.snapshot.id,side,resolved,first,last,source.content_sha256),len(body),
+                        len(json.dumps(observation.model_dump(mode='json'))))):
+                    fragment_omitted=True
+                    continue
+                self.source_observations[observation.id]=observation
+                if self.evidence_view is not None:self.evidence_view.register((observation,))
+                observations.append(observation.model_dump(mode='json'))
+        if excerpt.fragments:
+            allowed={(o['start_line'],o['end_line']) for o in observations}
+            admitted=[f for f in admitted if f[:2] in allowed]
+            numbered=["\n".join(f"{i}: {line}" for i,line in enumerate(body.splitlines(),first))
+                      for first,last,body in admitted]
+        text="\n".join(numbered)
+        truncated=not excerpt.complete or bool(excerpt.unresolved_dependencies) or fragment_omitted
         return {"path": resolved, "text": text, "source": "git_snapshot",
                 "side": side,
                 "snapshot_id": self.snapshot.id, "revision_sha": source.revision_sha,
                 "content_sha256": source.content_sha256, "truncated": truncated,
                 "scope": excerpt.scope, "scope_symbol": excerpt.symbol,
-                "start_line": excerpt.start_line, "end_line": excerpt.start_line + len(text.splitlines()) - 1,
+                "start_line": None if excerpt.fragments else excerpt.start_line,
+                "end_line": None if excerpt.fragments else excerpt.start_line + len(text.splitlines()) - 1,
                 "unresolved_dependencies": list(excerpt.unresolved_dependencies),
+                **({"fragments":observations,"fragment_omitted":fragment_omitted,
+                    "source_ranges":[{"start_line":first,"end_line":last} for first,last,_ in admitted]}
+                   if excerpt.fragments else {}),
                 "limitations": ["Completeness refers only to the declared source scope; runtime contracts may require more context."],
                 "status": "truncated" if truncated else "success"}
 

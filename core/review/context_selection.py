@@ -271,6 +271,7 @@ def retrieve_context_questions(tools, questions):
             lexical=q.callee.split('.')[-1] if q.relation=='callees' else ''
             result=tools._graph_leads(q.symbol,q.relation,side=q.side,path=q.path,lexical_symbol=lexical)
             record['lookup_status']=result.get('status','unavailable')
+            record['truncated']=bool(result.get('truncated'))
             if result.get('snapshot_id')!=q.snapshot_id or result.get('revision_sha')!=q.revision_sha:
                 raise ValueError('lookup_side_identity')
             if result.get('lexical_status')=='budget_exhausted' and not result.get('matches'):
@@ -394,3 +395,120 @@ def validate_question_records(tools, record):
     rows=record.get('context_questions')
     if not isinstance(rows,list) or len(rows)!=len(expected):return False
     return all(isinstance(r,dict) and r.get('question')==expected.get(r.get('question',{}).get('id')) for r in rows) and len({r['question']['id'] for r in rows})==len(expected)
+
+
+def pack_request_context(package, *, instruction, tools=None, stage='semantic_discovery', limit=22000):
+    """Pack this semantic stage only. Measure the exact JSON prompt, not tokens.
+
+    Required source/authority stays atomic. Optional rows never evict admitted
+    required source. Full omission identities live in the existing run ledger.
+    """
+    import copy
+    from core.review.budget import BudgetExceeded
+    package=copy.deepcopy(package)
+    optional=[]
+    omissions=[]
+    for field in ('behavioral_examples','related_tests','review_focus'):
+        for index,value in enumerate(package.pop(field,[])):
+            optional.append((field,index,value))
+        package[field]=[]
+    structural=package.get('structural_context')
+    if structural:
+        owners={(r.get('question',{}).get('path'),r.get('question',{}).get('symbol'))
+                for r in package.get('impact_context',[])+package.get('contract_context',[])}
+        required=[]
+        for index,value in enumerate(structural.get('changes',[])):
+            if (value.get('path'),value.get('symbol')) in owners:required.append(value)
+            else:optional.append(('structural_context.changes',index,value))
+        structural['changes']=required
+    context_key='impact_context' if 'impact_context' in package else 'contract_context'
+    rows=package.pop(context_key,[])
+    package[context_key]=[]
+    # The fixed summary is reserved before source. Its size does not grow with
+    # the number or length of omitted items; the full ledger stays external.
+    package['context_omissions']={'present':bool(package.get('context_omissions',{}).get('present')),
+                                  'details':'context_packing'}
+    def size(candidate):return len(instruction+'\nPACKAGE\n'+json.dumps(candidate))
+    def omit(field,index,value,reason,required=False):
+        identity={'field':field,'index':index,'sha256':hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()}
+        if isinstance(value,dict):
+            for name in ('path','side','revision_sha','snapshot_id','unit_id'):
+                if name in value:identity[name]=value[name]
+            if 'question' in value:identity['question']=value['question']
+        omissions.append(dict(identity,reason=reason,required=required))
+        package['context_omissions']['present']=True
+    if size(package)>limit:
+        omit('mandatory_base',0,package,'mandatory_packet_overflow',True)
+        if tools is not None:
+            tools.context_packing=getattr(tools,'context_packing',[])+[dict(stage=stage,omissions=omissions,status='unavailable')]
+            if hasattr(tools,'record_context'):tools.record_context('request_packing',{'truncated':True,'error':'mandatory_packet_overflow'},stage=stage)
+        raise BudgetExceeded('semantic prompt budget exhausted: mandatory context exceeds unchanged limit')
+    seen=set()
+    supplied={o['id']:o for r in rows for o in r.get('observations',())}
+    for index,row in enumerate(rows):
+        if 'question' not in row:
+            # Legacy lookup answers are contextual previews, not required proof.
+            optional.append((context_key,index,row));continue
+        packet={k:copy.deepcopy(v) for k,v in row.items() if k!='delivered_to'}
+        packet['delivery_boundary']='prepared_for_completion'
+        observations=packet.get('observations',[])
+        if not observations and packet.get('observation_refs'):
+            observations=[supplied[ref] for ref in packet['observation_refs'] if ref in supplied]
+            packet['observations']=observations
+        valid=True
+        if tools is not None:
+            known=getattr(tools,'context_questions',{}).get(packet['question'].get('id'))
+            valid=(known is not None and known.get('question')==packet['question'] and
+                   set(known.get('observation_refs',()))==set(packet.get('observation_refs',())))
+            if known is not None:packet['role_status']=known['role_status']
+        if tools is not None and (observations or packet.get('observation_refs')):
+            from core.review.evidence_transport import EvidenceView
+            view=getattr(tools,'evidence_view',None) or EvidenceView(tools.provider,tools.snapshot)
+            question=packet['question']
+            side=question.get('side')
+            known=getattr(tools,'context_questions',{}).get(question.get('id'))
+            if (side not in {'base','head'} or question.get('snapshot_id')!=tools.snapshot.id or
+                    known is None or known.get('question')!=question or
+                    question.get('revision_sha')!=tools.snapshot.revision(side) or
+                    set(packet.get('observation_refs',()))!={o.get('id') for o in observations}):
+                valid=False
+            for obs in observations:
+                canonical=getattr(tools,'source_observations',{}).get(obs.get('id'))
+                if (obs.get('revision_side')!=side or obs.get('snapshot_id')!=question.get('snapshot_id') or
+                        obs.get('revision_sha')!=question.get('revision_sha') or
+                        canonical is None or canonical.model_dump(mode='json')!=obs or
+                        not view.authenticate(canonical,(canonical.path,))):valid=False;break
+        if not valid:
+            omit(context_key,index,row,'unauthenticated_required_observation',True)
+            packet.update(observations=[],observation_refs=[],role_status='unavailable',reason='unauthenticated_required_observation')
+            row.update(role_status='unavailable',reason='unauthenticated_required_observation')
+        packet['observations']=[o for o in packet.get('observations',[]) if o['id'] not in seen]
+        # Generic unresolved leads are optional; never let them displace a role.
+        generic=packet.pop('generic_context',None)
+        if generic is not None:optional.append((context_key,index,dict(packet,observations=[],observation_refs=[],generic_context=generic)))
+        trial=copy.deepcopy(package);trial[context_key].append(packet)
+        if size(trial)<=limit:
+            package=trial;seen.update(o['id'] for o in packet['observations'])
+        else:
+            omit(context_key,index,row,'required_question_request_omission',True)
+            row.update(role_status='clipped',reason='required_question_request_omission')
+    for field,index,value in optional:
+        trial=copy.deepcopy(package)
+        destination=trial['structural_context']['changes'] if field=='structural_context.changes' else trial[field]
+        destination.append(value)
+        if size(trial)<=limit:package=trial
+        else:omit(field,index,value,'optional_context_request_omission')
+    assert size(package)<=limit
+    if tools is not None:
+        # Reflect only final role omissions, never speculative preflight states.
+        by_id=getattr(tools,'context_questions',{})
+        for row in rows:
+            qid=row.get('question',{}).get('id')
+            if qid in by_id and row.get('role_status') in {'clipped','unavailable'}:
+                by_id[qid].update(role_status=row['role_status'],reason=row['reason'])
+        tools.context_packing=getattr(tools,'context_packing',[])+[dict(stage=stage,omissions=omissions,
+            prompt_characters=size(package),status='clipped' if package['context_omissions']['present'] else 'prepared')]
+        if omissions and hasattr(tools,'record_context'):
+            tools.record_context('request_packing',{'truncated':True},stage=stage,
+                                 required_omissions=sum(o['required'] for o in omissions),omitted_items=len(omissions))
+    return package

@@ -135,7 +135,6 @@ def test_should_hydrate_outgoing_target_contract_not_only_callsite(tmp_path):
     assert any(o['path']=='helpers.py' and 'REQUIRED_HELPER_CONTRACT' in o['text'] for row in rows for o in row['observations'])
 
 
-@pytest.mark.xfail(strict=True, reason="Original03B plain lexical line projection is preserved; not a03A role delivery test")
 def test_should_retain_required_behavior_suffix_or_report_projection_clip(tmp_path):
     sentinel='EXPECTED_BEHAVIOR_SUFFIX'
     p,s,b,t,i=case(tmp_path,'def dispatch(value):\n    return value\n',
@@ -172,7 +171,6 @@ def test_control_source_identity_is_not_relational_relevance(tmp_path):
 from tests.test_gateway_http import ollama_server
 
 
-@pytest.mark.xfail(strict=True, reason="Original03B plain lexical projection loss remains outside03A")
 def test_should_deliver_behavior_suffix_or_omission_in_actual_SDK_request(tmp_path,ollama_server):
     requests,state=ollama_server
     sentinel='EXPECTED_BEHAVIOR_SUFFIX'

@@ -181,23 +181,28 @@ def evidence_spans(item: dict, anchor: int, symbol: str) -> list[dict]:
     if result.get("source") != "git_snapshot" or result.get("error"):
         return []
     numbered = numbered_lines(result)
-    anchors = sorted((n for n, text in numbered.items() if text.strip() and len(text) <= 300),
-                     key=lambda n: (abs(n - anchor), symbol not in numbered[n], n))
-    spans = []
-    for n in anchors[:8]:
-        finish = n
-        text = numbered[n]
-        for last in range(n + 1, n + 3):
-            if last not in numbered or len(text) + 1 + len(numbered[last]) > 420:
-                break
-            text += "\n" + numbered[last]
-            finish = last
-        for end, code in [(n, numbered[n]), *([(finish, text)] if finish > n else [])]:
-            provenance = (result["snapshot_id"], result["revision_sha"], result["side"], result["path"],
-                          result["content_sha256"], n, end)
-            span_id = "S-" + hashlib.sha256(json.dumps(provenance).encode()).hexdigest()[:16]
-            spans.append({"span_id": span_id, "side": result["side"], "path": result["path"],
-                          "start_line": n, "end_line": end, "text": code, "evidence_id": item["id"]})
+    from core.input.excerpts import operation_ranges
+    contiguous=sorted(numbered)
+    ranges=[]
+    groups=[]
+    for n in contiguous:
+        if not groups or n!=groups[-1][-1]+1:groups.append([])
+        groups[-1].append(n)
+    for group in groups:
+        body="\n".join(numbered[n] for n in group)
+        ranges.extend(r for r in operation_ranges(body,start_line=group[0]) if r[1]-r[0]<6)
+    # Non-Python/partial captures retain only single physical lines, with no
+    # assertion that they are complete Python operations.
+    if not ranges and not result.get('path','').endswith('.py'):
+        ranges=[(n,n) for n in numbered if numbered[n].strip()]
+    ranges=sorted(set(ranges),key=lambda r:(not r[0]<=anchor<=r[1],abs(r[0]-anchor),r[1]-r[0],r[0]))[:16]
+    spans=[]
+    for first,last in ranges:
+        code="\n".join(numbered[n] for n in range(first,last+1))
+        provenance=(result["snapshot_id"],result["revision_sha"],result["side"],result["path"],result["content_sha256"],first,last)
+        span_id="S-"+hashlib.sha256(json.dumps(provenance).encode()).hexdigest()[:16]
+        spans.append({"span_id":span_id,"side":result["side"],"path":result["path"],"start_line":first,
+                      "end_line":last,"text":code,"evidence_id":item["id"]})
     return spans
 
 
@@ -345,24 +350,34 @@ def run_semantic(agent, bundle, tools):
         schema = _assessment_schema(selected, bundle.requirements)
         package = {"units":[{"unit_id":uid,"path":_unit(by_id[uid],"path"),"kind":_unit(by_id[uid],"kind"),
                              "symbols":_unit(by_id[uid],"symbols",[]),"excerpt":_unit(by_id[uid],"excerpt")} for uid in selected],
-                   "related_tests": [{"path":_unit(u,"path"),"excerpt":str(_unit(u,"excerpt"))[:1800],
-                                      "clipped":len(str(_unit(u,"excerpt")))>1800}
-                                     for u in (bundle.units or []) if _unit(u,"kind")=="test"][:2],
+                   "related_tests": [{"path":_unit(u,"path"),"excerpt":str(_unit(u,"excerpt")),
+                                      "clipped":bool(_unit(u,"excerpt_truncated",False))}
+                                     for u in (bundle.units or []) if _unit(u,"kind")=="test"],
                    "explicit_requirements":bundle.requirements,"validation_feedback":errors[-1:]}
         selected_questions = [q for q in question_plan if q.unit_id in selected]
         package["impact_context"] = contract_context(
             str(symbol) for uid in selected for symbol in _unit(by_id[uid], "symbols", []))
         package["review_focus"] = review_focus([by_id[uid] for uid in selected])
         package["structural_context"] = {"snapshot_id": bundle.change_context.get("snapshot_id"),
-                                         "changes": bundle.change_context.get("changes", [])[:8],
+                                         "changes": bundle.change_context.get("changes", []),
                                          "limitations": bundle.change_context.get("limitations", [])}
         package["behavioral_examples"] = bundle.change_context.get("behavioral_examples", [])
-        if planned_context:
-            selected_rows = package['impact_context']
-            package['impact_context'] = []
-            remaining = max(0,22000-len(DISCOVER)-len(json.dumps(package))-100)
-            package['impact_context'] = packet_for_request(selected_rows,stage='semantic_discovery',remaining=remaining)
         try:
+            from core.review.context_selection import pack_request_context
+            if len(selected)>1:
+                # A dry run may shrink the existing unit batch. It cannot mark
+                # role ledgers clipped or spend another retrieval/model budget.
+                try:
+                    preview=pack_request_context(package,instruction=DISCOVER)
+                    needed={o['id'] for row in package['impact_context'] for o in row.get('observations',())}
+                    present={o['id'] for row in preview['impact_context'] for o in row.get('observations',())}
+                    split=not needed.issubset(present)
+                except BudgetExceeded:
+                    split=True
+                if split:
+                    retry_ids=selected[:1]
+                    continue
+            package=pack_request_context(package,instruction=DISCOVER,tools=tools,stage=next_stage)
             doc = complete(DISCOVER+"\nPACKAGE\n"+json.dumps(package),schema,next_stage,1100)
             rows = doc.get("assessments") if isinstance(doc,dict) and set(doc)=={"assessments"} else None
             if not isinstance(rows,list):
@@ -497,9 +512,8 @@ def run_semantic(agent, bundle, tools):
             if resolved is not None:
                 package['evidence_context'] = resolved.packet()
                 package['context_observations'] = [o.model_dump(mode='json') for o in resolved.observations]
-            if planned_context:
-                selected_rows = package['contract_context'];package['contract_context']=[]
-                package['contract_context']=packet_for_request(selected_rows,stage='semantic_proof',remaining=max(0,22000-len(PROVE)-len(json.dumps(package))-100))
+            from core.review.context_selection import pack_request_context
+            package=pack_request_context(package,instruction=PROVE,tools=tools,stage="semantic_proof")
             try:
                 answer = schema.model_validate(complete(PROVE + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof"))
             except ValueError as exc:
@@ -511,6 +525,7 @@ def run_semantic(agent, bundle, tools):
                     raise
                 proof_repair_available = False
                 package["validation_feedback"] = str(exc)[:500]
+                package=pack_request_context(package,instruction=PROVE,tools=tools,stage="semantic_proof_repair")
                 record["repair_attempted"] = True
                 answer = schema.model_validate(complete(PROVE + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof_repair"))
             proof = resolve_span_proof(answer, spans)
@@ -558,4 +573,5 @@ def run_semantic(agent, bundle, tools):
         proof_runs=proof_runs,stage_status={"discovery":"SEMANTIC_CONTRACT","proof":status},
         latency_ms=(time.monotonic()-started)*1000,
         discovery_protocol="semantic-v1",contract_assessments=contracts,semantic_rejections=rejections,request_attempts=attempts,
-        admission=admission,context_questions=question_records(tools) if planned_context else [])
+        admission=admission,context_questions=question_records(tools) if planned_context else [],
+        context_packing=getattr(tools,'context_packing',[]))
