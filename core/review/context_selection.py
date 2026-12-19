@@ -1,0 +1,396 @@
+"""Change-directed source questions. No semantic verdict or replacement call resolver."""
+from __future__ import annotations
+
+import ast
+from dataclasses import asdict, dataclass
+import hashlib
+import json
+from pathlib import PurePosixPath
+
+from core.input.snapshot import InputError
+from core.repository_knowledge.graph_artifacts import check_deadline
+from core.domain.observations import SourceObservation, observation_id
+from core.repository_knowledge.snapshot_graph import SnapshotLeadRetrieval, definitions
+from core.review.admission import get
+
+
+@dataclass(frozen=True)
+class ContextQuestion:
+    snapshot_id: str
+    revision_sha: str
+    unit_id: str
+    path: str
+    symbol: str
+    side: str
+    relation: str
+    role: str
+    reason: str
+    call_span: tuple[int, int] = ()
+    callee: str = ''
+
+    def __post_init__(self):
+        object.__setattr__(self,'call_span',tuple(self.call_span))
+        if self.side not in {'head','base'} or len(self.call_span) not in {0,2}:
+            raise ValueError('invalid context question')
+        if self.call_span and (any(type(n) is not int or n<1 for n in self.call_span) or self.call_span[1]<self.call_span[0]):
+            raise ValueError('invalid changed call span')
+
+    @property
+    def id(self):
+        return 'CQ-' + hashlib.sha256(json.dumps(asdict(self),sort_keys=True).encode()).hexdigest()[:24]
+
+    def record(self):
+        return json.loads(json.dumps(asdict(self) | {'id':self.id}))
+
+
+def changed_lines(unit, index):
+    selected = [h for h in index.hunks_for(get(unit,'path')) if h.new_start == get(unit,'start_line',1)] if index else []
+    lines = {'base':set(),'head':set()}
+    for h in selected:
+        old,new = h.old_start,h.new_start
+        for text in h.body.splitlines():
+            if text.startswith('\\'):
+                continue
+            if text.startswith('-'):
+                lines['base'].add(old);old+=1
+            elif text.startswith('+'):
+                lines['head'].add(new);new+=1
+            else:
+                old+=1;new+=1
+    return lines
+
+
+def plan_context_questions(units, change_context, *, snapshot, index):
+    if isinstance(change_context,dict) and change_context.get('snapshot_id')!=snapshot.id:
+        raise ValueError('structural context snapshot mismatch')
+    changes = change_context.get('changes',[]) if isinstance(change_context,dict) else [c.model_dump() for c in change_context.changes]
+    questions=[]
+    for unit in units:
+        path,uid=get(unit,'path'),get(unit,'id')
+        touched=changed_lines(unit,index)
+        owners=[]
+        for change in changes:
+            if change['path']!=path:
+                continue
+            for side in ('head','base'):
+                first,last=change.get(side+'_line'),change.get(side+'_end_line')
+                if first is None or last is None:
+                    continue
+                relevant=[n for n in touched[side] if first<=n<=last]
+                if not relevant and not any(touched.values()) and first<=get(unit,'end_line',get(unit,'start_line',1)) and last>=get(unit,'start_line',1):
+                    relevant=[first]
+                for line in relevant:
+                    nested=[c for c in changes if c['path']==path and c.get(side+'_line') is not None and c.get(side+'_end_line') is not None
+                            and c[side+'_line']<=line<=c[side+'_end_line'] and (c[side+'_line'],c[side+'_end_line'])!=(first,last)
+                            and first<=c[side+'_line'] and c[side+'_end_line']<=last]
+                    if not nested:
+                        owners.append(change);break
+        unique={c['symbol']:c for c in owners}
+        for change in unique.values():
+            symbol=change['symbol']
+            if change.get('signature_changed') or change['status'] in {'added','removed'}:
+                sides=('base',) if change['status']=='removed' else ('head',) if change['status']=='added' else ('head','base')
+                for side in sides:
+                    questions.append(ContextQuestion(snapshot.id,snapshot.revision(side),uid,path,symbol,side,'callers','caller_contract','signature_or_definition_compatibility'))
+            calls=change.get('changed_calls',())
+            for side,first,last,callee in calls:
+                if touched[side] and not any(first<=n<=last for n in touched[side]):
+                    continue
+                questions.append(ContextQuestion(snapshot.id,snapshot.revision(side),uid,path,symbol,side,'callees','callee_contract',
+                    'changed_invocation', (first,last),callee))
+        if not any(q.unit_id==uid for q in questions):
+            seed=next(iter(unique),'')
+            questions.append(ContextQuestion(snapshot.id,snapshot.revision('head'),uid,path,seed,'head','none','unsupported_change_context','no_supported_change_rule'))
+    return tuple({q.id:q for q in questions}.values())
+
+
+def ensure_retrieval(tools):
+    if not isinstance(tools.impact,SnapshotLeadRetrieval):
+        # Production disabled mode uses the same admission as optional graph mode.
+        # Existing injected route spies remain injectable for low-level adapter tests.
+        from core.input.impact import SnapshotImpactIndex
+        if isinstance(tools.impact,SnapshotImpactIndex):
+            tools.impact=SnapshotLeadRetrieval(tools.provider,tools.snapshot,changed_paths=tools.bundle.paths)
+    return tools.impact
+
+
+def _module(path):
+    parts=list(PurePosixPath(path).with_suffix('').parts)
+    if parts and parts[0]=='src':parts=parts[1:]
+    if parts and parts[-1]=='__init__':parts=parts[:-1]
+    return '.'.join(parts)
+
+
+def _imports(tree,path):
+    bindings={}
+    for node in tree.body:
+        if isinstance(node,ast.ImportFrom):
+            parent=_module(path).split('.') if path.endswith('/__init__.py') else _module(path).split('.')[:-1]
+            if node.level:
+                if node.level>len(parent)+1:
+                    continue
+                parent=parent[:len(parent)-node.level+1]
+                module='.'.join([*parent,*((node.module or '').split('.') if node.module else [])])
+            else:module=node.module or ''
+            for alias in node.names:
+                if alias.name!='*':bindings[alias.asname or alias.name]=(module,alias.name)
+        elif isinstance(node,ast.Import):
+            for alias in node.names:bindings[alias.asname or alias.name]=(alias.name,'')
+    for node in tree.body:
+        if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)) and node.name in bindings:
+            bindings[node.name]=(None,None)
+        if isinstance(node,(ast.Assign,ast.AnnAssign,ast.AugAssign)):
+            for bound in ast.walk(node):
+                if isinstance(bound,ast.Name) and isinstance(bound.ctx,ast.Store):bindings[bound.id]=(None,None)
+        if isinstance(node,(ast.If,ast.For,ast.AsyncFor,ast.While,ast.Try,ast.TryStar,ast.With,ast.AsyncWith,ast.Match)):
+            # Conditional module bindings are uncertain; do not choose a branch.
+            for bound in ast.walk(node):
+                if isinstance(bound,ast.Name) and isinstance(bound.ctx,ast.Store):bindings[bound.id]=(None,None)
+                if isinstance(bound,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):bindings[bound.name]=(None,None)
+                if isinstance(bound,(ast.Import,ast.ImportFrom)):
+                    for alias in bound.names:bindings[alias.asname or alias.name.split('.')[0]]=(None,None)
+                if isinstance(bound,(ast.ExceptHandler,ast.MatchAs,ast.MatchStar)) and bound.name:bindings[bound.name]=(None,None)
+                if isinstance(bound,ast.MatchMapping) and bound.rest:bindings[bound.rest]=(None,None)
+    return bindings
+
+
+def _function(tree,name):
+    found=[]
+    def walk(node,parents=()):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):
+                qualified='.'.join((*parents,child.name))
+                if qualified==name:found.append(child)
+                walk(child,(*parents,child.name))
+            else:walk(child,parents)
+    walk(tree)
+    return found
+
+
+def _call_name(node):
+    if isinstance(node,ast.Name):return node.id
+    if isinstance(node,ast.Attribute):
+        root=_call_name(node.value)
+        return root+'.'+node.attr if root else ''
+    return ''
+
+
+def _refers(callname, caller_path, caller_tree, target_path, target_symbol, bindings=None):
+    """Narrow syntactic relevance filter, not a runtime dispatch resolver."""
+    imports=_imports(caller_tree,caller_path) if bindings is None else bindings
+    first,*tail=callname.split('.')
+    if first in imports:
+        module,name=imports[first]
+        return module==_module(target_path) and '.'.join(([name] if name else [])+tail)==target_symbol
+    return caller_path==target_path and callname==target_symbol
+
+
+def _shadowed(owner, name):
+    if not isinstance(owner,(ast.FunctionDef,ast.AsyncFunctionDef)):
+        return False
+    parameters=[*owner.args.posonlyargs,*owner.args.args,*owner.args.kwonlyargs]
+    if owner.args.vararg:parameters.append(owner.args.vararg)
+    if owner.args.kwarg:parameters.append(owner.args.kwarg)
+    if name in {p.arg for p in parameters}:return True
+    for node in ast.walk(owner):
+        if isinstance(node,ast.Name) and isinstance(node.ctx,ast.Store) and node.id==name:return True
+        if node is not owner and isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)) and node.name==name:return True
+        if isinstance(node,(ast.Import,ast.ImportFrom)) and any((a.asname or a.name.split('.')[0])==name for a in node.names):return True
+        if isinstance(node,ast.ExceptHandler) and node.name==name:return True
+        if isinstance(node,(ast.MatchAs,ast.MatchStar)) and node.name==name:return True
+        if isinstance(node,ast.MatchMapping) and node.rest==name:return True
+    return False
+
+
+def _read(tools,path,side,retrieval):
+    budget=getattr(retrieval,'budget',None)
+    deadline=budget.started+budget.max_seconds if budget else None
+    check_deadline(deadline)
+    source=tools.provider.read(tools.snapshot,path,side)
+    check_deadline(deadline)
+    return source
+
+
+def _capture(tools,path,side,first,last,retrieval):
+    from core.repository_knowledge.graph_artifacts import relative_path
+    relative_path(path)
+    budget=getattr(retrieval,'budget',None)
+    if budget is None or not budget.reserve():return None,'deferred'
+    source=_read(tools,path,side,retrieval)
+    body=source.content.decode('utf-8');lines=body.splitlines()
+    if (source.snapshot_id!=tools.snapshot.id or source.side!=side or source.revision_sha!=tools.snapshot.revision(side)
+            or hashlib.sha256(source.content).hexdigest()!=source.content_sha256 or not 1<=first<=last<=len(lines)):
+        return None,'unavailable'
+    text='\n'.join(lines[first-1:last])
+    if last-first>=100 or len(text)>4000:return None,'clipped'
+    obs=SourceObservation(id=observation_id(tools.snapshot.id,side,path,text,'truncated',start_line=first,scope='window'),
+        snapshot_id=tools.snapshot.id,revision_sha=source.revision_sha,revision_side=side,path=path,status='truncated',
+        start_line=first,end_line=last,text=text,file_sha256=source.content_sha256,
+        excerpt_sha256=hashlib.sha256(text.encode()).hexdigest(),scope='window',
+        detail='Bounded source window selected by optional contextual retrieval; relationship not semantic proof.')
+    packet=obs.model_dump(mode='json')
+    if not budget.admit((tools.snapshot.id,side,path,first,last,source.content_sha256),len(text),len(json.dumps(packet))):return None,'clipped'
+    tools.source_observations[obs.id]=obs
+    retrieval.observations[obs.id]=obs
+    if tools.evidence_view is not None:tools.evidence_view.register((obs,))
+    return obs,'fulfilled'
+
+
+def retrieve_context_questions(tools, questions):
+    retrieval=ensure_retrieval(tools)
+    records=getattr(tools,'context_questions',None)
+    if records is None:tools.context_questions=records={}
+    packets=[]
+    budget=getattr(retrieval,'budget',None)
+    deadline=budget.started+budget.max_seconds if budget else None
+    for q in questions:
+        if q.id in records and records[q.id].get('attempted'):
+            packets.append(records[q.id]);continue
+        record={'question':q.record(),'lookup_status':'not_attempted','role_status':'unresolved','reason':q.reason,
+                'observation_refs':[],'observations':[],'delivered_to':[],'attempted':True,
+                'analytical_context':'unestablished','semantic_correctness':'not_verified'}
+        records[q.id]=record
+        try:
+            if q.snapshot_id!=tools.snapshot.id or q.revision_sha!=tools.snapshot.revision(q.side):raise ValueError('foreign_question')
+            if q.relation=='none' or q.callee=='<dynamic>':
+                if q.relation=='none' and q.symbol and q.symbol!='<module>':
+                    generic=tools._graph_leads(q.symbol,'callers',side=q.side,path=q.path)
+                    record['lookup_status']=generic.get('status','unavailable')
+                    record['generic_context']=generic
+                record['reason']='unsupported_change_or_dynamic_call';packets.append(record);continue
+            owner_source=_read(tools,q.path,q.side,retrieval)
+            owner_tree=ast.parse(owner_source.content.decode('utf-8'))
+            if len(_function(owner_tree,q.symbol))!=1:
+                record.update(role_status='ambiguous',reason='seed_definition_ambiguous');packets.append(record);continue
+            if q.relation=='callees' and not any(isinstance(n,ast.Call) and (n.lineno,n.end_lineno)==q.call_span and _call_name(n.func)==q.callee for n in ast.walk(_function(owner_tree,q.symbol)[0])):
+                raise ValueError('call_site_mismatch')
+            owner=_function(owner_tree,q.symbol)[0]
+            enclosing=[n for n in ast.walk(owner_tree) if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.lineno<=owner.lineno and owner.end_lineno<=n.end_lineno]
+            if q.relation=='callees' and any(_shadowed(n,q.callee.split('.')[0]) for n in enclosing):
+                record.update(role_status='ambiguous',reason='locally_shadowed_call_binding');packets.append(record);continue
+            lexical=q.callee.split('.')[-1] if q.relation=='callees' else ''
+            result=tools._graph_leads(q.symbol,q.relation,side=q.side,path=q.path,lexical_symbol=lexical)
+            record['lookup_status']=result.get('status','unavailable')
+            if result.get('snapshot_id')!=q.snapshot_id or result.get('revision_sha')!=q.revision_sha:
+                raise ValueError('lookup_side_identity')
+            if result.get('lexical_status')=='budget_exhausted' and not result.get('matches'):
+                record.update(role_status='deferred',reason='shared_query_budget');packets.append(record);continue
+            candidates=[]
+            visited=set()
+            for hit in result.get('matches',()):
+                check_deadline(deadline)
+                path,line=hit['path'],hit['line']
+                if q.relation=='callers' and path in visited:continue
+                visited.add(path)
+                source=_read(tools,path,q.side,retrieval)
+                tree=ast.parse(source.content.decode('utf-8'))
+                if q.relation=='callers':
+                    bindings=_imports(tree,path)
+                    scopes=[f for f in ast.walk(tree) if isinstance(f,(ast.FunctionDef,ast.AsyncFunctionDef))]
+                    for node in ast.walk(tree):
+                        check_deadline(deadline)
+                        if isinstance(node,ast.Call) and _refers(_call_name(node.func),path,tree,q.path,q.symbol,bindings):
+                            owners=[]
+                            for f in scopes:
+                                check_deadline(deadline)
+                                if f.lineno<=node.lineno<=node.end_lineno<=f.end_lineno:owners.append(f)
+                            scope=min(owners,key=lambda f:f.end_lineno-f.lineno) if owners else node
+                            if any(_shadowed(f,_call_name(node.func).split('.')[0]) for f in owners):continue
+                            candidates.append((path,scope.lineno,scope.end_lineno))
+                else:
+                    # Raw graph rows still describe the source call site, not target source.
+                    for edge in hit.get('relationships',()):
+                        check_deadline(deadline)
+                        if edge.get('source_path')==q.path and edge.get('source_symbol')==q.symbol and q.call_span[0]<=edge.get('line',0)<=q.call_span[1]:
+                            target=edge.get('target_path');name=edge.get('target_symbol')
+                            if not target or not name:continue
+                            target_source=_read(tools,target,q.side,retrieval)
+                            target_tree=ast.parse(target_source.content.decode('utf-8'))
+                            ds=_function(target_tree,name)
+                            if len(ds)==1 and _refers(q.callee,q.path,owner_tree,target,name):candidates.append((target,ds[0].lineno,ds[0].end_lineno))
+                    # Lexical definition is only relevant when direct import/local syntax
+                    # names that candidate. Unknown aliases/receivers stay unresolved.
+                    for name,first,last in definitions(source.content.decode('utf-8')):
+                        check_deadline(deadline)
+                        if name==q.callee.split('.')[-1] and _refers(q.callee,q.path,owner_tree,path,name):
+                            candidates.append((path,first,last))
+            candidates=list(dict.fromkeys(candidates))
+            if q.relation=='callees' and len(candidates)>1:
+                record.update(role_status='ambiguous',reason='target_identity_ambiguous')
+            elif candidates:
+                # One bounded source witness per role; further witnesses remain a limitation.
+                path,first,last=candidates[0]
+                obs,status=_capture(tools,path,q.side,first,last,retrieval)
+                record.update(role_status='retrieved' if obs else status,witness_status='relevant' if obs else 'unavailable',reason='required_syntactic_source_captured' if obs else 'required_source_'+status)
+                if obs:
+                    record['observation_refs']=[obs.id];record['observations']=[obs.model_dump(mode='json')]
+                    if hasattr(retrieval,'role_paths'):
+                        retrieval.role_paths.setdefault((q.path,q.symbol),set()).add(obs.path)
+            else:
+                record.update(role_status='ambiguous' if result.get('graph_status')=='ambiguous' else 'unresolved',reason='no_relevant_role_witness')
+        except (InputError,ValueError,KeyError,TypeError,UnicodeError,SyntaxError,RecursionError):
+            record.update(role_status='unavailable',reason='source_or_question_unavailable')
+        packets.append(record)
+    return packets
+
+
+def packet_for_request(records, *, stage, remaining):
+    """Only this task's selected evidence: retain it or emit an explicit omission."""
+    packets=[]
+    seen=set()
+    for row in records:
+        packet={k:v for k,v in row.items() if k!='delivered_to'}
+        packet['observations']=[o for o in packet['observations'] if o['id'] not in seen]
+        packet['delivery_boundary']='prepared_for_completion'
+        size=len(json.dumps(packet))+2
+        if size>remaining:
+            row.update(role_status='clipped',reason='required_question_request_omission')
+            packet={'question':{'id':row['question']['id']},'observations':[],
+                    'role_status':'clipped','reason':'required_question_request_omission'}
+            size=len(json.dumps(packet))+2
+            # Full identities and omitted rows remain in the external role ledger.
+            # Omission metadata cannot evict an already admitted source witness.
+            if size>remaining:
+                continue
+        else:
+            seen.update(o['id'] for o in packet['observations'])
+        remaining-=size
+        packets.append(packet)
+    return packets
+
+
+def question_records(tools):
+    return [{k:v for k,v in row.items() if k!='observations'} for row in getattr(tools,'context_questions',{}).values()]
+
+
+def initialize_questions(tools, questions):
+    if not hasattr(tools,'context_questions'):tools.context_questions={}
+    for q in questions:
+        tools.context_questions.setdefault(q.id,{'question':q.record(),'lookup_status':'not_attempted',
+            'role_status':'deferred','reason':'question_not_started','attempted':False,'observations':[],
+            'observation_refs':[],'delivered_to':[],'analytical_context':'unestablished','semantic_correctness':'not_verified'})
+
+
+def mark_request_delivery(tools, prompt, stage):
+    try:
+        package=json.loads(prompt.split('\nPACKAGE\n',1)[1])
+    except (ValueError,IndexError):
+        return
+    packets=package.get('impact_context',[]) if stage in {'semantic_discovery','assessment_repair'} else package.get('contract_context',[])
+    present={o['id']:o for packet in packets for o in packet.get('observations',())}
+    for packet in packets:
+        row=getattr(tools,'context_questions',{}).get(packet.get('question',{}).get('id'))
+        if row is None or not row['observation_refs']:
+            continue
+        if all(ref in present and present[ref]==tools.source_observations[ref].model_dump(mode='json') for ref in row['observation_refs']):
+            if stage not in row['delivered_to']:row['delivered_to'].append(stage)
+            if row['role_status']=='retrieved':row['role_status']='fulfilled'
+
+
+def validate_question_records(tools, record):
+    selected={row['unit_id'] for row in record.get('admission',()) if row.get('selected')}
+    units=[u for u in tools.bundle.units if get(u,'id') in selected]
+    expected={q.id:q.record() for q in plan_context_questions(units,tools.bundle.change_context,snapshot=tools.snapshot,index=tools.index)}
+    rows=record.get('context_questions')
+    if not isinstance(rows,list) or len(rows)!=len(expected):return False
+    return all(isinstance(r,dict) and r.get('question')==expected.get(r.get('question',{}).get('id')) for r in rows) and len({r['question']['id'] for r in rows})==len(expected)

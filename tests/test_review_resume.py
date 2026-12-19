@@ -44,7 +44,7 @@ def test_incremental_review_carries_unresolved_prior_findings(verification_case,
     assert any(x["reason"]=="previous_finding_requires_revalidation" for x in json.loads(third.read_text())["unresolved"])
 
 
-def test_native_checkpoint_reuse_still_runs_independent_final_verification(verification_case, ollama_server):
+def test_native_question_checkpoint_recapture_still_runs_independent_final_verification(verification_case, ollama_server):
     from tests.test_semantic_review import assessment
     provider,snapshot = verification_case()
     requests,state = ollama_server
@@ -69,8 +69,9 @@ def test_native_checkpoint_reuse_still_runs_independent_final_verification(verif
         full_diff=provider.diff(snapshot),checkpoint_dir=provider.root/"checkpoints")
     first=ReviewRuntime(rule_engine=lambda *a,**k: []).run(context)
     second=ReviewRuntime(rule_engine=lambda *a,**k: []).run(context)
-    assert len(requests)==2
-    assert second.agent_runs[0]["checkpoint_reused"] is True
+    assert len(requests)==4
+    assert not second.agent_runs[0].get("checkpoint_reused",False)
+    assert second.agent_runs[0]["context_questions"]
     assert first.decision==second.decision=="REQUEST_CHANGES"
     assert second.finding_verifications[0].verification_method=="source_rule"
-    assert second.provenance["budget"]["calls"]==0
+    assert second.provenance["budget"]["calls"]==2

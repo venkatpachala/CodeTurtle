@@ -588,6 +588,11 @@ class ReviewRuntime:
                                                         graph=graph, changed_paths=files)
             except ImportError:
                 pass
+        planned_native = (isinstance(self.agent,BundleAgent) and self.agent.discovery_protocol=='semantic'
+                          and any('head_end_line' in c for b in bundles for c in b.change_context.get('changes',())))
+        if investigation_snapshot is not None and planned_native and not hasattr(impact_index,'budget'):
+            from core.repository_knowledge.snapshot_graph import SnapshotLeadRetrieval
+            impact_index=SnapshotLeadRetrieval(investigation_inputs,investigation_snapshot,changed_paths=files)
         from core.review.evidence_transport import EvidenceView, resolve_evidence_context, merge_contexts
         evidence_view = (EvidenceView(investigation_inputs, investigation_snapshot, intent=intent)
                          if investigation_snapshot is not None else None)
@@ -612,6 +617,8 @@ class ReviewRuntime:
                     cached = checkpoints.load(bundle) if checkpoints else None
                     if cached is not None and evidence_view is not None:
                         try:
+                            if cached[1].get('context_questions') or (cached[1].get('stage_status',{}).get('discovery')=='SEMANTIC_CONTRACT' and any('head_end_line' in change for change in bundle.change_context.get('changes',()))):
+                                raise ValueError('03A required context questions require recapture')
                             allowed = tuple(dict.fromkeys((*bundle.paths, *[p for r in bundle.requirements for p in r.get('context_paths', ())])))
                             if not isinstance(cached[1].get('hypotheses', []), list) or any(not isinstance(h, dict) for h in cached[1].get('hypotheses', ())):
                                 raise ValueError('malformed checkpoint hypotheses')
@@ -707,7 +714,9 @@ class ReviewRuntime:
                     if candidate.file in item.paths:
                         context_paths.extend(item.paths)
                         context_paths.extend(item.context_paths)
-            if impact_index is not None:
+            # Newly captured role windows remain contextual leads. Do not turn
+            # them into uncharged complete-file captures in final verification.
+            if impact_index is not None and not getattr(impact_index,'role_paths',{}):
                 matches = impact_index.search(candidate.symbol).get("matches", [])
                 related = [hit["path"] for hit in matches if not hit["changed"] and hit["path"] != candidate.file]
                 context_paths.extend(related[:2])

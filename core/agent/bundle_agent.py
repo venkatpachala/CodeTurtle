@@ -45,6 +45,7 @@ class AgentRunResult:
     contract_assessments: List[dict[str, Any]] = field(default_factory=list)
     semantic_rejections: List[dict[str, Any]] = field(default_factory=list)
     request_attempts: int = 0
+    context_questions: List[dict] = field(default_factory=list)
     admission: List[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -72,6 +73,7 @@ class AgentRunResult:
             "semantic_rejections": list(self.semantic_rejections),
             "request_attempts": self.request_attempts,
             "admission": list(self.admission),
+            **({'context_questions':list(self.context_questions)} if self.context_questions else {}),
             "estimated_completion_tokens": sum(max(1, len(x) // 4) for x in self.raw_outputs),
         }
 

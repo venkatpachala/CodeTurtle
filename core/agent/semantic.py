@@ -284,6 +284,9 @@ def run_semantic(agent, bundle, tools):
                 active_proof["attempts"].append(VerificationAttempt.capture(prompt,None,len(active_proof["attempts"])+1,stage,
                     disposition_for("provider_error",category="provider")).model_dump(mode="json"))
             raise
+        if getattr(tools,'context_questions',None):
+            from core.review.context_selection import mark_request_delivery
+            mark_request_delivery(tools,prompt,stage)
         reported_conclusion = response_conclusion(result)
         if active_proof is not None and stage.startswith("semantic_proof"):
             active_proof["attempts"].append(VerificationAttempt.capture(prompt,result,len(active_proof["attempts"])+1,stage,
@@ -301,8 +304,19 @@ def run_semantic(agent, bundle, tools):
     retry_ids = None
     next_stage = "semantic_discovery"
     impact = {}
+    question_plan = ()
+    selected_questions = []
+    planned_context = bool(getattr(tools,'supports_scoped_source',False) and bundle.change_context.get('changes')
+                           and any('head_end_line' in c for c in bundle.change_context['changes']))
+    if planned_context:
+        from core.review.context_selection import (plan_context_questions, retrieve_context_questions,
+            initialize_questions, packet_for_request, question_records)
+        question_plan = plan_context_questions(admitted,bundle.change_context,snapshot=tools.snapshot,index=tools.index)
+        initialize_questions(tools,question_plan)
 
     def contract_context(symbols):
+        if planned_context:
+            return retrieve_context_questions(tools,selected_questions)
         if not getattr(tools, "supports_scoped_source", False):
             return []
         useful = [symbol for symbol in dict.fromkeys(symbols)
@@ -335,6 +349,7 @@ def run_semantic(agent, bundle, tools):
                                       "clipped":len(str(_unit(u,"excerpt")))>1800}
                                      for u in (bundle.units or []) if _unit(u,"kind")=="test"][:2],
                    "explicit_requirements":bundle.requirements,"validation_feedback":errors[-1:]}
+        selected_questions = [q for q in question_plan if q.unit_id in selected]
         package["impact_context"] = contract_context(
             str(symbol) for uid in selected for symbol in _unit(by_id[uid], "symbols", []))
         package["review_focus"] = review_focus([by_id[uid] for uid in selected])
@@ -342,6 +357,11 @@ def run_semantic(agent, bundle, tools):
                                          "changes": bundle.change_context.get("changes", [])[:8],
                                          "limitations": bundle.change_context.get("limitations", [])}
         package["behavioral_examples"] = bundle.change_context.get("behavioral_examples", [])
+        if planned_context:
+            selected_rows = package['impact_context']
+            package['impact_context'] = []
+            remaining = max(0,22000-len(DISCOVER)-len(json.dumps(package))-100)
+            package['impact_context'] = packet_for_request(selected_rows,stage='semantic_discovery',remaining=remaining)
         try:
             doc = complete(DISCOVER+"\nPACKAGE\n"+json.dumps(package),schema,next_stage,1100)
             rows = doc.get("assessments") if isinstance(doc,dict) and set(doc)=={"assessments"} else None
@@ -426,6 +446,7 @@ def run_semantic(agent, bundle, tools):
         proof_runs.append(record)
         relevant, spans = [], []
         unit = units_by_lead[hyp.id]
+        selected_questions = [q for q in question_plan if q.unit_id == str(_unit(unit,'id'))]
         if getattr(tools, "supports_scoped_source", False):
             for side, key in (("base", "old_start_line"), ("head", "start_line")):
                 anchor = _unit(unit, key, 0) or _unit(unit, "start_line", 1)
@@ -443,8 +464,13 @@ def run_semantic(agent, bundle, tools):
         resolved = None
         if view is not None:
             from core.review.evidence_transport import resolve_evidence_context
+            selected_questions = [q for q in question_plan if q.unit_id == str(_unit(unit,'id'))]
             selected_context = contract_context([lead.symbol])
             lexical_paths = [m['path'] for group in selected_context for m in group.get('matches', ()) if m.get('path') and m['path'] != hyp.file][:2]
+            if planned_context:
+                # Role windows are contextual leads, not new complete-file
+                # verification requirements. They travel in contract_context.
+                lexical_paths = []
             allowed = tuple(dict.fromkeys((hyp.file, *[p for r in bundle.requirements if hyp.file in r.get('paths', ()) for p in (*r.get('paths', ()), *r.get('context_paths', ()))], *lexical_paths)))
             from core.intent.observations import collect_observations
             additional, additional_gaps = collect_observations(view.provider, view.snapshot,
@@ -452,7 +478,7 @@ def run_semantic(agent, bundle, tools):
             view.register(additional)
             tools.source_observations.update({o.id:o for o in additional})
             hyp.evidence_context = view.context(allowed, bundle_id=bundle.id, origin_id=hyp.id, requirement_paths=(hyp.file,),
-                observations=tuple(o for o in tools.source_observations.values() if o.path in allowed),
+                observations=tuple(o for o in tools.source_observations.values() if o.path in allowed and (not planned_context or o.scope!='window')),
                 facts=[g for g in bundle.change_context.get('behavioral_examples', ()) if g['path'] == hyp.file])
             resolved = resolve_evidence_context(hyp.evidence_context, view, paths=allowed, candidate_path=hyp.file)
             record["evidence_gaps"] = [g.model_dump(mode="json") for g in resolved.gaps]
@@ -471,6 +497,9 @@ def run_semantic(agent, bundle, tools):
             if resolved is not None:
                 package['evidence_context'] = resolved.packet()
                 package['context_observations'] = [o.model_dump(mode='json') for o in resolved.observations]
+            if planned_context:
+                selected_rows = package['contract_context'];package['contract_context']=[]
+                package['contract_context']=packet_for_request(selected_rows,stage='semantic_proof',remaining=max(0,22000-len(PROVE)-len(json.dumps(package))-100))
             try:
                 answer = schema.model_validate(complete(PROVE + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof"))
             except ValueError as exc:
@@ -529,4 +558,4 @@ def run_semantic(agent, bundle, tools):
         proof_runs=proof_runs,stage_status={"discovery":"SEMANTIC_CONTRACT","proof":status},
         latency_ms=(time.monotonic()-started)*1000,
         discovery_protocol="semantic-v1",contract_assessments=contracts,semantic_rejections=rejections,request_attempts=attempts,
-        admission=admission)
+        admission=admission,context_questions=question_records(tools) if planned_context else [])

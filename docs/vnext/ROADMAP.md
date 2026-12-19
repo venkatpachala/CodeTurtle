@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-Current boundary, 2026-12-18: Phase01 CLOSED at1227cd7;02A and scoped02B/02C integration owner ACCEPTED. Graphify remains optional contextual leads, disabled by default; frozen strict34/38 and edge34/44 failed gates remain. Remaining original02D required-context health accounting is implemented and deterministically qualified (1058passes/zero failures/5existingDocker skips, independent reviews). Phase02 closure awaits owner acceptance. No new phases, automatic checkpoint commit or Phase03. See [02D record](tasks/02D-20261218-context-health.md).
+Current boundary, 2026-12-18: Phase02 is owner accepted and checkpointed at271b7cc895889c2eeededb72844de07d9cbf3fcf. Original03A change-directed context questions and bounded graph/lexical retrieval are authorized and implemented, with final qualification in progress; owner implementation acceptance remains pending. Graphify stays optional/default-off. Original03B general packing and03C rank/dedup/token admission are not started. See [03A record](tasks/03A-20261218-implementation.md). Historical owner-pending paragraphs below are retained history and superseded by STATE and owner acceptance.
 
 Phase gates are sequential for dependent changes; benchmark and documentation work continuous. Dates are not deadlines guaranteed by Codex. Start from actual existing code. Narrow preview before broad scope.
 

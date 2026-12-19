@@ -236,12 +236,13 @@ class SnapshotLeadRetrieval:
         self.observations = {}
         self.trace = []
         self.context_queries = {}
+        self.role_paths = {}
 
     def search(self, symbol, *, tests_only=False):
         return self.query(symbol, kind='tests' if tests_only else 'callers')
 
-    def query(self, symbol, *, kind='callers', side='head', path=''):
-        key = (symbol, kind, side, path)
+    def query(self, symbol, *, kind='callers', side='head', path='', lexical_symbol=''):
+        key = (symbol, kind, side, path, lexical_symbol)
         if key in self._cache:
             return copy.deepcopy(self._cache[key])
         result = {'symbol': symbol, 'source': 'snapshot_graphify_lexical', 'side': side,
@@ -286,7 +287,7 @@ class SnapshotLeadRetrieval:
                         except GraphUnavailable as exc:
                             raise InputError('retrieval_deadline') from exc
                 self._lexical[side] = SnapshotImpactIndex(SelectedSide(), self.snapshot, self.changed)
-            found = self._lexical[side].search(symbol, tests_only=kind == 'tests')
+            found = self._lexical[side].search(lexical_symbol or symbol, tests_only=kind == 'tests')
             leads.extend((h['path'], h['line'], None) for h in found.get('matches', ()))
             result['truncated'] |= bool(found.get('truncated') or found.get('error'))
             result['lexical_status'] = found.get('status')

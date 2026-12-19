@@ -140,6 +140,19 @@ def normalize_historical(value):
 
 @pytest.mark.parametrize("case", [f"C{i:02}" for i in range(1, 7)])
 def test_frozen_native_requests_and_results_are_identical_with_diagnostics(case, monkeypatch):
+    # Historical protocol control only: retain the accepted pre03A selection
+    # projection so frozen provider replies are never replayed against new inputs.
+    # Actual03A request retention is evaluated separately on frozen synthetic pairs.
+    changes_module = importlib.import_module('core.intelligence.changes')
+    original_build = changes_module.build_change_context
+    def historical_projection(*args, **kwargs):
+        context = original_build(*args, **kwargs)
+        rows = []
+        for change in context.changes:
+            data = change.model_dump(exclude={'base_end_line','head_end_line','changed_calls'})
+            rows.append(SimpleNamespace(path=change.path,model_dump=lambda data=data:dict(data)))
+        return SimpleNamespace(changes=rows,limitations=context.limitations,unresolved_context=context.unresolved_context)
+    monkeypatch.setattr(changes_module,'build_change_context',historical_projection)
     gateway = importlib.import_module("core.gateway.gateway")
     class Clock:
         @staticmethod

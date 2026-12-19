@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+from collections import Counter
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -19,6 +20,9 @@ class SymbolChange(BaseModel):
     base_line: int | None = None
     head_line: int | None = None
     signature_changed: bool = False
+    base_end_line: int | None = None
+    head_end_line: int | None = None
+    changed_calls: tuple[tuple[str, int, int, str], ...] = ()
 
 
 class ChangeContext(BaseModel):
@@ -59,8 +63,29 @@ def _symbols(content: bytes | None) -> dict[str, tuple[ast.AST, str, str]]:
     if statements:
         module = ast.Module(body=statements, type_ignores=[])
         module.lineno = statements[0].lineno
+        module.end_lineno = max(getattr(n, "end_lineno", n.lineno) for n in statements)
         symbols["<module>"] = (module, hashlib.sha256(ast.dump(module, include_attributes=False).encode()).hexdigest(), "")
     return symbols
+
+
+def _calls(node):
+    found = []
+    def visit(item):
+        if item is not node and isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            return
+        if isinstance(item, ast.Call):
+            def name(value):
+                if isinstance(value, ast.Name):
+                    return value.id
+                if isinstance(value, ast.Attribute):
+                    parent = name(value.value)
+                    return parent + '.' + value.attr if parent else ''
+                return ''
+            found.append((item.lineno, item.end_lineno, name(item.func) or '<dynamic>', ast.dump(item, include_attributes=False)))
+        for child in ast.iter_child_nodes(item):
+            visit(child)
+    visit(node)
+    return found
 
 
 def compare_python(path: str, before: bytes | None, after: bytes | None) -> tuple[SymbolChange, ...]:
@@ -72,11 +97,23 @@ def compare_python(path: str, before: bytes | None, after: bytes | None) -> tupl
             continue
         node = right[0] if right else left[0]
         kind = "module" if isinstance(node, ast.Module) else "class" if isinstance(node, ast.ClassDef) else "async_function" if isinstance(node, ast.AsyncFunctionDef) else "function"
+        changed_calls = []
+        for side, here, other in (('head',right,left),('base',left,right)):
+            if here is None:
+                continue
+            remaining = Counter(c[3] for c in _calls(other[0])) if other else Counter()
+            for first,last,callee,fingerprint in _calls(here[0]):
+                if remaining[fingerprint]:
+                    remaining[fingerprint] -= 1
+                else:
+                    changed_calls.append((side,first,last,callee))
         changes.append(SymbolChange(
             path=path, symbol=name, kind=kind,
             status="added" if left is None else "removed" if right is None else "modified",
             base_line=left[0].lineno if left else None, head_line=right[0].lineno if right else None,
             signature_changed=bool(left and right and left[2] != right[2]),
+            base_end_line=left[0].end_lineno if left else None, head_end_line=right[0].end_lineno if right else None,
+            changed_calls=tuple(changed_calls),
         ))
     return tuple(changes)
 

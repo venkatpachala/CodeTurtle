@@ -88,33 +88,47 @@ class SnapshotBundleTools(BundleTools):
                 "limitations": ["Completeness refers only to the declared source scope; runtime contracts may require more context."],
                 "status": "truncated" if truncated else "success"}
 
-    def _graph_leads(self, symbol: str, kind: str) -> dict:
+    def _graph_leads(self, symbol: str, kind: str, *, side='head', path='', lexical_symbol='') -> dict:
+        if (side != 'head' or path) and not hasattr(self.impact, 'query'):
+            from core.review.context_selection import ensure_retrieval
+            ensure_retrieval(self)
         if hasattr(self.impact, 'query'):
-            result = self.impact.query(symbol, kind=kind)
+            from core.repository_knowledge.snapshot_graph import SnapshotLeadRetrieval
+            kwargs = dict(kind=kind, side=side, path=path)
+            if lexical_symbol and isinstance(self.impact, SnapshotLeadRetrieval):
+                kwargs['lexical_symbol'] = lexical_symbol
+            result = self.impact.query(symbol, **kwargs)
             for obs in self.impact.observations.values():
                 self.source_observations[obs.id] = obs
             if self.evidence_view is not None:
                 self.evidence_view.register(self.impact.observations.values())
-            self.record_context(kind, result, symbol=symbol)
+            self.record_context(kind, result, symbol=symbol, side=side, path=path)
             return result
         result = self._search_repository(symbol, tests_only=kind == 'tests')
-        self.record_context(kind, result, symbol=symbol)
+        self.record_context(kind, result, symbol=symbol, side=side, path=path)
         return result
 
-    def graph_node(self, symbol: str) -> dict:
-        return self._graph_leads(symbol, 'node')
+    def graph_node(self, symbol: str, *, side='head', path='') -> dict:
+        return self._graph_leads(symbol, 'node', side=side, path=path)
 
-    def graph_callers(self, symbol: str) -> dict:
+    def graph_callers(self, symbol: str, *, side='head', path='') -> dict:
         from core.graphctx.symbols import is_valid_symbol
-        return self._graph_leads(symbol, 'callers') if is_valid_symbol(symbol) else {'error':'invalid_symbol'}
+        return self._graph_leads(symbol, 'callers', side=side, path=path) if is_valid_symbol(symbol) else {'error':'invalid_symbol'}
 
-    def graph_callees(self, symbol: str) -> dict:
+    def graph_callees(self, symbol: str, *, side='head', path='') -> dict:
         from core.graphctx.symbols import is_valid_symbol
-        return self._graph_leads(symbol, 'callees') if is_valid_symbol(symbol) else {'error':'invalid_symbol'}
+        return self._graph_leads(symbol, 'callees', side=side, path=path) if is_valid_symbol(symbol) else {'error':'invalid_symbol'}
 
-    def graph_tests(self, symbol: str) -> dict:
+    def graph_tests(self, symbol: str, *, side='head', path='') -> dict:
         from core.graphctx.symbols import is_valid_symbol
-        return self._graph_leads(symbol, 'tests') if is_valid_symbol(symbol) else {'error':'invalid_symbol'}
+        return self._graph_leads(symbol, 'tests', side=side, path=path) if is_valid_symbol(symbol) else {'error':'invalid_symbol'}
+
+    def dispatch(self, payload):
+        name = str((payload or {}).get('tool') or '')
+        if name in {'graph_node','graph_callers','graph_callees','graph_tests'}:
+            return getattr(self,name)(str(payload.get('symbol') or payload.get('label') or ''),
+                                      side=str(payload.get('side') or 'head'),path=str(payload.get('path') or ''))
+        return super().dispatch(payload)
 
     def callee_contract(self, symbol: str) -> dict:
         result = self._callee_contract(symbol)

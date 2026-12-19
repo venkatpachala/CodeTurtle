@@ -88,7 +88,16 @@ def context_obligations(snapshot, inspection, runs, *, queries=(), semantic_gaps
             rows.append(obligation(snapshot, 'recorded_context', status='unavailable', reason='invalid_context_record', bundle_id=run.get('bundle_id')))
         else:
             rows.extend(recorded)
+        for question in run.get('context_questions', ()):
+            q=question.get('question',{})
+            state=question.get('role_status','unresolved')
+            status='satisfied' if state=='fulfilled' and question.get('delivered_to') else state if state in STATUSES and state!='satisfied' else 'unresolved'
+            rows.append(obligation(snapshot,'context_question',side=q.get('side','head'),status=status,
+                reason=question.get('reason','required_question_unresolved'),bundle_id=run.get('bundle_id'),
+                question_id=q.get('id',''),unit_id=q.get('unit_id',''),path=q.get('path',''),
+                symbol=q.get('symbol',''),role=q.get('role',''),question=q))
         for assessment in run.get('contract_assessments', ()):
+
             for gap in assessment.get('missing_evidence', ()):
                 rows.append(obligation(snapshot, 'contract_evidence', status='unresolved', reason=gap,
                     bundle_id=run.get('bundle_id'), unit_id=assessment.get('unit_id'), gap=gap, side='comparison'))
@@ -136,6 +145,11 @@ def replay_context_work(tools, record):
     Checkpoint checksums bind bytes, not the truth of recorded work. Non-replayable
     omissions cause normal bundle recapture. No model/provider calls occur here.
     """
+    if record.get('context_questions') is not None:
+        from core.review.context_selection import validate_question_records
+        if not validate_question_records(tools,record):
+            raise ValueError('invalid full context question identity')
+        raise ValueError('03A role evidence requires explicit recapture under current shared admission')
     requests = []
     for row in record['context_obligations']:
         if row['status'] != 'satisfied':
@@ -146,7 +160,7 @@ def replay_context_work(tools, record):
             if operation == 'read_source':
                 request.update(path=row.get('path', ''), side=row['side'], anchor=row.get('anchor'))
         elif operation in {'node', 'callers', 'callees', 'tests'}:
-            request = {'tool': 'graph_' + operation, 'symbol': row.get('symbol', '')}
+            request = {'tool': 'graph_' + operation, 'symbol': row.get('symbol', ''), 'side':row['side'],'path':row.get('path','')}
         else:
             raise ValueError('checkpoint context work requires recapture')
         requests.append(request)
