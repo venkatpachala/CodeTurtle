@@ -131,6 +131,16 @@ def normalize_historical(value):
         row.pop("timestamp")
         row.pop("latency")
         row.pop("prompt_characters", None)
+        # Additive03C request identity is checked before projecting historical
+        # result shape; the normal SDK still sends exact archived prompt/schema.
+        prepared=row.pop("prepared_request_sha256",None)
+        if "token_count" in row:
+            counted=row.pop("token_count")
+            assert isinstance(prepared,str) and len(prepared)==64
+            assert set(prepared)<=set("0123456789abcdef")
+            assert counted == {"status":"unavailable","tokens":None,
+                "method":"model_tokenizer_and_server_template_unqualified",
+                "request_id":prepared,"identity":None}
     for row in value["agent_runs"]:
         row.pop("latency_ms")
     for row in value["intent_sources"]:

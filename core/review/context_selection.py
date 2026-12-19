@@ -211,10 +211,52 @@ def _read(tools,path,side,retrieval):
     return source
 
 
-def _capture(tools,path,side,first,last,retrieval):
+def schedule_questions(questions):
+    """Stable round-robin over supported active owners; no future-unit prefetch."""
+    buckets={};unsupported=[]
+    for q in questions:
+        if q.relation=='none' or q.callee=='<dynamic>':unsupported.append(q);continue
+        buckets.setdefault((q.unit_id,q.path,q.symbol),[]).append(q)
+    for rows in buckets.values():rows.sort(key=lambda q:q.side!='head')
+    result=[]
+    for depth in range(max((len(rows) for rows in buckets.values()),default=0)):
+        result.extend(rows[depth] for rows in buckets.values() if depth<len(rows))
+    return result+unsupported
+
+
+def _reusable_source(tools,retrieval,path,side,first,last,source):
+    """Exact canonical range reuse only after caller validates the evidence role."""
+    if source is None:return None
+    from core.repository_knowledge.graph_artifacts import relative_path
+    relative_path(path)
+    body=source.content.decode('utf-8');lines=body.splitlines()
+    if (source.snapshot_id!=tools.snapshot.id or source.side!=side or source.revision_sha!=tools.snapshot.revision(side)
+            or hashlib.sha256(source.content).hexdigest()!=source.content_sha256 or not 1<=first<=last<=len(lines)):
+        return None
+    text='\n'.join(lines[first-1:last])
+    if last-first>=100 or len(text)>4000:return None
+    for obs in retrieval.observations.values():
+        if (obs.snapshot_id==tools.snapshot.id and obs.revision_side==side and obs.revision_sha==source.revision_sha
+                and obs.path==path and obs.start_line==first and obs.end_line==last
+                and obs.file_sha256==source.content_sha256 and obs.text==text
+                and obs.excerpt_sha256==hashlib.sha256(text.encode()).hexdigest()
+                and obs.scope=='window' and obs.status=='truncated'
+                and obs.id==observation_id(tools.snapshot.id,side,path,text,'truncated',start_line=first,scope='window')):
+            return obs
+    return None
+
+
+def _capture(tools,path,side,first,last,retrieval,source=None):
     from core.repository_knowledge.graph_artifacts import relative_path
     relative_path(path)
     budget=getattr(retrieval,'budget',None)
+    reused=_reusable_source(tools,retrieval,path,side,first,last,source)
+    if reused is not None:
+        # Role references still consume serialized admission; source bytes were already charged.
+        if budget is None or not budget.admit((tools.snapshot.id,side,path,first,last,source.content_sha256),0,len(json.dumps({'observation_ref':reused.id}))):return None,'clipped'
+        tools.source_observations[reused.id]=reused
+        if tools.evidence_view is not None:tools.evidence_view.register((reused,))
+        return reused,'reused'
     if budget is None or not budget.reserve():return None,'deferred'
     source=_read(tools,path,side,retrieval)
     body=source.content.decode('utf-8');lines=body.splitlines()
@@ -236,6 +278,72 @@ def _capture(tools,path,side,first,last,retrieval):
     return obs,'fulfilled'
 
 
+def _role_candidates(tools,q,result,owner_tree,retrieval,deadline):
+    sources={}
+    candidates=[]
+    visited=set()
+    for hit in result.get('matches',()):
+        check_deadline(deadline)
+        try:
+            path,line=hit['path'],hit['line']
+            if q.relation=='callers' and path in visited:continue
+            visited.add(path)
+            source=_read(tools,path,q.side,retrieval)
+            sources[path]=source
+            tree=ast.parse(source.content.decode('utf-8'))
+            if q.relation=='callers':
+                bindings=_imports(tree,path)
+                scopes=[f for f in ast.walk(tree) if isinstance(f,(ast.FunctionDef,ast.AsyncFunctionDef))]
+                for node in ast.walk(tree):
+                    check_deadline(deadline)
+                    if isinstance(node,ast.Call) and _refers(_call_name(node.func),path,tree,q.path,q.symbol,bindings):
+                        owners=[]
+                        for f in scopes:
+                            check_deadline(deadline)
+                            if f.lineno<=node.lineno<=node.end_lineno<=f.end_lineno:owners.append(f)
+                        scope=min(owners,key=lambda f:f.end_lineno-f.lineno) if owners else node
+                        if any(_shadowed(f,_call_name(node.func).split('.')[0]) for f in owners):continue
+                        candidates.append((path,scope.lineno,scope.end_lineno))
+            else:
+                # Raw graph rows still describe the source call site, not target source.
+                for edge in hit.get('relationships',()):
+                    check_deadline(deadline)
+                    if edge.get('source_path')==q.path and edge.get('source_symbol')==q.symbol and q.call_span[0]<=edge.get('line',0)<=q.call_span[1]:
+                        target=edge.get('target_path');name=edge.get('target_symbol')
+                        if not target or not name:continue
+                        target_source=_read(tools,target,q.side,retrieval)
+                        sources[target]=target_source
+                        target_tree=ast.parse(target_source.content.decode('utf-8'))
+                        ds=_function(target_tree,name)
+                        if len(ds)==1 and _refers(q.callee,q.path,owner_tree,target,name):candidates.append((target,ds[0].lineno,ds[0].end_lineno))
+                # Lexical definition is only relevant when direct import/local syntax
+                # names that candidate. Unknown aliases/receivers stay unresolved.
+                for name,first,last in definitions(source.content.decode('utf-8')):
+                    check_deadline(deadline)
+                    if name==q.callee.split('.')[-1] and _refers(q.callee,q.path,owner_tree,path,name):
+                        candidates.append((path,first,last))
+        except (InputError,ValueError,KeyError,TypeError,UnicodeError,SyntaxError,RecursionError):
+            result['candidate_errors']=result.get('candidate_errors',0)+1
+            continue
+    candidates=list(dict.fromkeys(candidates))
+    return candidates,sources
+
+
+def _candidate_fits(candidate,sources):
+    path,first,last=candidate
+    return (last-first<100 and len('\n'.join(sources[path].content.decode('utf-8').splitlines()[first-1:last]))<=4000)
+
+
+def rank_candidates(candidates,sources,tools,retrieval,side):
+    # Fitting source first, then exact reuse; source order remains a stable tie-break.
+    return sorted(candidates,key=lambda c:(not _candidate_fits(c,sources),
+        _reusable_source(tools,retrieval,c[0],side,c[1],c[2],sources.get(c[0])) is None))
+
+
+def conditional_fallback(retrieval):
+    return True
+
+
 def retrieve_context_questions(tools, questions):
     retrieval=ensure_retrieval(tools)
     records=getattr(tools,'context_questions',None)
@@ -243,7 +351,7 @@ def retrieve_context_questions(tools, questions):
     packets=[]
     budget=getattr(retrieval,'budget',None)
     deadline=budget.started+budget.max_seconds if budget else None
-    for q in questions:
+    for q in schedule_questions(questions):
         if q.id in records and records[q.id].get('attempted'):
             packets.append(records[q.id]);continue
         record={'question':q.record(),'lookup_status':'not_attempted','role_status':'unresolved','reason':q.reason,
@@ -269,59 +377,34 @@ def retrieve_context_questions(tools, questions):
             if q.relation=='callees' and any(_shadowed(n,q.callee.split('.')[0]) for n in enclosing):
                 record.update(role_status='ambiguous',reason='locally_shadowed_call_binding');packets.append(record);continue
             lexical=q.callee.split('.')[-1] if q.relation=='callees' else ''
-            result=tools._graph_leads(q.symbol,q.relation,side=q.side,path=q.path,lexical_symbol=lexical)
+            native=isinstance(retrieval,SnapshotLeadRetrieval)
+            mode=('graph' if retrieval.graph is not None else 'lexical') if native and conditional_fallback(retrieval) else 'both'
+            options={'providers':mode} if native else {}
+            result=tools._graph_leads(q.symbol,q.relation,side=q.side,path=q.path,lexical_symbol=lexical,**options)
             record['lookup_status']=result.get('status','unavailable')
             record['truncated']=bool(result.get('truncated'))
             if result.get('snapshot_id')!=q.snapshot_id or result.get('revision_sha')!=q.revision_sha:
                 raise ValueError('lookup_side_identity')
             if result.get('lexical_status')=='budget_exhausted' and not result.get('matches'):
                 record.update(role_status='deferred',reason='shared_query_budget');packets.append(record);continue
-            candidates=[]
-            visited=set()
-            for hit in result.get('matches',()):
-                check_deadline(deadline)
-                path,line=hit['path'],hit['line']
-                if q.relation=='callers' and path in visited:continue
-                visited.add(path)
-                source=_read(tools,path,q.side,retrieval)
-                tree=ast.parse(source.content.decode('utf-8'))
-                if q.relation=='callers':
-                    bindings=_imports(tree,path)
-                    scopes=[f for f in ast.walk(tree) if isinstance(f,(ast.FunctionDef,ast.AsyncFunctionDef))]
-                    for node in ast.walk(tree):
-                        check_deadline(deadline)
-                        if isinstance(node,ast.Call) and _refers(_call_name(node.func),path,tree,q.path,q.symbol,bindings):
-                            owners=[]
-                            for f in scopes:
-                                check_deadline(deadline)
-                                if f.lineno<=node.lineno<=node.end_lineno<=f.end_lineno:owners.append(f)
-                            scope=min(owners,key=lambda f:f.end_lineno-f.lineno) if owners else node
-                            if any(_shadowed(f,_call_name(node.func).split('.')[0]) for f in owners):continue
-                            candidates.append((path,scope.lineno,scope.end_lineno))
-                else:
-                    # Raw graph rows still describe the source call site, not target source.
-                    for edge in hit.get('relationships',()):
-                        check_deadline(deadline)
-                        if edge.get('source_path')==q.path and edge.get('source_symbol')==q.symbol and q.call_span[0]<=edge.get('line',0)<=q.call_span[1]:
-                            target=edge.get('target_path');name=edge.get('target_symbol')
-                            if not target or not name:continue
-                            target_source=_read(tools,target,q.side,retrieval)
-                            target_tree=ast.parse(target_source.content.decode('utf-8'))
-                            ds=_function(target_tree,name)
-                            if len(ds)==1 and _refers(q.callee,q.path,owner_tree,target,name):candidates.append((target,ds[0].lineno,ds[0].end_lineno))
-                    # Lexical definition is only relevant when direct import/local syntax
-                    # names that candidate. Unknown aliases/receivers stay unresolved.
-                    for name,first,last in definitions(source.content.decode('utf-8')):
-                        check_deadline(deadline)
-                        if name==q.callee.split('.')[-1] and _refers(q.callee,q.path,owner_tree,path,name):
-                            candidates.append((path,first,last))
-            candidates=list(dict.fromkeys(candidates))
+            candidates,sources=_role_candidates(tools,q,result,owner_tree,retrieval,deadline)
+            if native and conditional_fallback(retrieval) and retrieval.graph is not None and (not any(_candidate_fits(c,sources) for c in candidates) or result.get('candidate_errors') or result.get('graph_status')=='ambiguous' or (q.relation=='callees' and len(candidates)>1)):
+                fallback=tools._graph_leads(q.symbol,q.relation,side=q.side,path=q.path,lexical_symbol=lexical,providers='lexical')
+                # Retain raw directional relationship rows, even if source is shared.
+                result={**result,'matches':result.get('matches',[])+fallback.get('matches',[]),
+                        'lexical_status':fallback.get('lexical_status'),'truncated':bool(result.get('truncated') or fallback.get('truncated'))}
+                candidates,sources=_role_candidates(tools,q,result,owner_tree,retrieval,deadline)
+            record['lookup']={k:result.get(k) for k in ('graph_status','lexical_status','truncated','artifact_id','candidate_errors')}
+            record['lookup']['relationships']=[edge for hit in result.get('matches',[]) for edge in hit.get('relationships',[])]
             if q.relation=='callees' and len(candidates)>1:
                 record.update(role_status='ambiguous',reason='target_identity_ambiguous')
             elif candidates:
                 # One bounded source witness per role; further witnesses remain a limitation.
+                # Prefer already captured exact source, then fitting ranges; stable original order breaks ties.
+                candidates=rank_candidates(candidates,sources,tools,retrieval,q.side)
                 path,first,last=candidates[0]
-                obs,status=_capture(tools,path,q.side,first,last,retrieval)
+                obs,status=_capture(tools,path,q.side,first,last,retrieval,source=sources.get(path))
+                record['capture_status']=status
                 record.update(role_status='retrieved' if obs else status,witness_status='relevant' if obs else 'unavailable',reason='required_syntactic_source_captured' if obs else 'required_source_'+status)
                 if obs:
                     record['observation_refs']=[obs.id];record['observations']=[obs.model_dump(mode='json')]

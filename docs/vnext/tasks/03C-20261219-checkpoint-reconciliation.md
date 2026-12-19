@@ -1,0 +1,13 @@
+# Original03C — accepted implementation checkpoint reconciliation
+
+Status: scoped03Cimplementation/deterministicvalidation ownerACCEPTED, realtokenqualificationPARTIAL/BLOCKED. ExactGitcheckpoint proposal only; no staging/commit/push authorized. Actualparent798b933a5ac492a09c9072e70e8574d20af01ceb, branchvnext/01d-input-identity,2026-12-19.
+
+Membership derives from the711entry sealed-final validatedsourceprojection, actualworkingtree/source/testdelta againstparent andacceptedengineeringdependencies. Independently all711bytes match. The actualPython delta has6production/6testfiles, includingnewgateway/request.py and3dedicated03Ctests. The18implementationmembers additionally contain6engineering/designrecords. This acceptance/reconciliationrecord is included beyond thatinventory; exactmembership/count/tree/hashes/modes are in `.validation/03c-acceptance-native-20261219/checkpoint-members.json`. Do not assumeinventorycount equalscompletecheckpoint.
+
+SavedacceptanceSTATEbytes andallmembercontents are separate from newernativediagnosticlifecycleSTATE. Thepairednativeexperiment/report/artifacts are excluded from theimplementationcheckpoint. Original03Cdesign andpost03Cnativeproposal are acceptedimplementationdependencies and included. Ordinarylocalimports resolve againstparentpluscandidate. Modesareverifiedcurrentfiles; accepted711manifest sealsbytes, notindependentmodeprovenance.
+
+Proposedcommitmessage: `Complete original 03C context admission and prepared request qualification`. Reconciliation uses read-onlyGitinspection and purestdlibtreehashing, withoutwritingGitobjects/index. Verifyall711prospectivetreeentries, explicitfullsource/testmembership, savedblobs andexternaldependencyhashes beforeanylaterauthorization.
+
+Accepted1129passes/5Docker+3dedicatedmodule skips,108controlledexecutions andindependentreviews remainhistoricalevidence, notrerunsthisreconciliation. Real tokensremainunqualified,manualleadsnotrealGraphifyperformance,retentionnotdefectrecall. Allgraph/dynamic,starvation,read/message/providercost,lock/platform/localhistoricaldependencies andnegativequalitylimitscarryforward.
+
+Dedicatedreplay/evaluation needs preservedlocal03A/03B/03Csourceprojections,inputs/gold/manualcontrols,harnesses/commands, original00Ccases andinstalledsandbox/dependencyenvironment. Externaldependencymanifest binds exactartifactfiles; it is not a standaloneenvironment/replayarchive. No historicalartifactorunrelatedfile changed; experimentauthorization doesnotauthorizeimplementationcommit orPhase04.

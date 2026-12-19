@@ -241,18 +241,20 @@ class SnapshotLeadRetrieval:
     def search(self, symbol, *, tests_only=False):
         return self.query(symbol, kind='tests' if tests_only else 'callers')
 
-    def query(self, symbol, *, kind='callers', side='head', path='', lexical_symbol=''):
-        key = (symbol, kind, side, path, lexical_symbol)
+    def query(self, symbol, *, kind='callers', side='head', path='', lexical_symbol='', providers='both'):
+        if providers not in {'both','graph','lexical'}:
+            raise ValueError('invalid retrieval provider selection')
+        key = (symbol, kind, side, path, lexical_symbol, providers)
         if key in self._cache:
             return copy.deepcopy(self._cache[key])
         result = {'symbol': symbol, 'source': 'snapshot_graphify_lexical', 'side': side,
                   'snapshot_id': self.snapshot.id, 'revision_sha': self.snapshot.revision(side) if side in {'base','head'} else '',
                   'matches': [], 'graph_status': 'unavailable', 'limitations': list(LIMITATIONS),
-                  'truncated': False, 'status': 'partial', 'n': 0}
+                  'truncated': False, 'status': 'partial', 'n': 0, 'lexical_status': 'not_requested'}
         if side not in {'base', 'head'} or not isinstance(symbol, str) or len(symbol) > 512 or not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', symbol):
             return result | {'error': 'invalid_query', 'status': 'denied'}
         leads = []
-        if self.graph is not None:
+        if self.graph is not None and providers != 'lexical':
             if self.budget.reserve():
                 try:
                     observed = self.graph.query(symbol, kind=kind, side=side, path=path, preferred_paths=self.changed, deadline=self.budget.started + self.budget.max_seconds)
@@ -266,7 +268,7 @@ class SnapshotLeadRetrieval:
             else:
                 result['truncated'] = True
         # Fallback is a separate actual query charged to the same review budget.
-        if self.budget.reserve():
+        if providers != 'graph' and self.budget.reserve():
             if side not in self._lexical:
                 outer = self
                 class SelectedSide:
@@ -291,7 +293,7 @@ class SnapshotLeadRetrieval:
             leads.extend((h['path'], h['line'], None) for h in found.get('matches', ()))
             result['truncated'] |= bool(found.get('truncated') or found.get('error'))
             result['lexical_status'] = found.get('status')
-        else:
+        elif providers != 'graph':
             result['truncated'] = True
             result['lexical_status'] = 'budget_exhausted'
         grouped = {}

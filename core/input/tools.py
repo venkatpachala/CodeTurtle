@@ -112,15 +112,16 @@ class SnapshotBundleTools(BundleTools):
                 "limitations": ["Completeness refers only to the declared source scope; runtime contracts may require more context."],
                 "status": "truncated" if truncated else "success"}
 
-    def _graph_leads(self, symbol: str, kind: str, *, side='head', path='', lexical_symbol='') -> dict:
+    def _graph_leads(self, symbol: str, kind: str, *, side='head', path='', lexical_symbol='', providers='both') -> dict:
         if (side != 'head' or path) and not hasattr(self.impact, 'query'):
             from core.review.context_selection import ensure_retrieval
             ensure_retrieval(self)
         if hasattr(self.impact, 'query'):
             from core.repository_knowledge.snapshot_graph import SnapshotLeadRetrieval
             kwargs = dict(kind=kind, side=side, path=path)
-            if lexical_symbol and isinstance(self.impact, SnapshotLeadRetrieval):
+            if isinstance(self.impact, SnapshotLeadRetrieval):
                 kwargs['lexical_symbol'] = lexical_symbol
+                kwargs['providers'] = providers
             result = self.impact.query(symbol, **kwargs)
             for obs in self.impact.observations.values():
                 self.source_observations[obs.id] = obs

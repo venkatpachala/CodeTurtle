@@ -81,8 +81,9 @@ def test_cached_questions_preserve_roles_without_resetting_budget(tmp_path):
     assert again==first and t.impact.budget.queries==used==4
     extra=replace(qs[0],unit_id='another-unit')
     rows=retrieve_context_questions(t,[extra])
-    assert rows[0]['role_status']=='deferred'
-    assert len(question_records(t))==3 and t.impact.budget.queries==4
+    assert rows[0]['role_status']=='retrieved' and rows[0]['capture_status']=='reused'
+    assert rows[0]['observation_refs']==first[0]['observation_refs']
+    assert len(question_records(t))==3 and t.impact.budget.queries==used
 
 
 def test_packet_clipping_and_forgery_never_mark_delivery(tmp_path):

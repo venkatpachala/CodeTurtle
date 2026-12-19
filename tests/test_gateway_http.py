@@ -34,6 +34,9 @@ def ollama_server(monkeypatch):
                 "message": {"role": "assistant", "content": state["contents"][len(requests)-1] if "contents" in state else state.get("content", "gateway-ok")},
                 "done": True, "done_reason": state.get("done_reason", "stop"), "prompt_eval_count": 5, "eval_count": 2,
             }
+            if state.get("omit_usage"):
+                payload.pop("prompt_eval_count",None)
+                payload.pop("eval_count",None)
             content = (json.dumps(payload) + "\n").encode()
             self.send_response(503 if failed else 200)
             self.send_header("Content-Type", "application/x-ndjson")

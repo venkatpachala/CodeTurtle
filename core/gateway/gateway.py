@@ -36,9 +36,9 @@ class GatewayTelemetry(BaseModel):
     capability: str
     provider: str
     model: str
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
-    total_tokens: int = 0
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+    total_tokens: Optional[int] = None
     latency: float
     retries: int
     estimated_cost: float = 0.0
@@ -51,6 +51,8 @@ class GatewayTelemetry(BaseModel):
     response_format: str = "text"
     schema_sha256: Optional[str] = None
     prompt_characters: int = 0
+    prepared_request_sha256: Optional[str] = None
+    token_count: Dict[str, Any] = {}
 
 
 class GatewayResponse(BaseModel):
@@ -118,6 +120,8 @@ class AIGateway:
         response_schema: type[BaseModel] | None = None,
         budget=None,
         budget_lane="general",
+        token_counter=None,
+        token_identity=None,
     ) -> GatewayResponse:
         """
         Main entry point for all agents with full observability.
@@ -131,10 +135,21 @@ class AIGateway:
         if structured_output is not None and response_schema is not None:
             raise ValueError("choose parsed structured_output or raw response_schema")
         provider, model = self._get_provider(capability)
+        prepared=None
+        if callable(getattr(provider,'prepare',None)) and callable(getattr(provider,'invoke_prepared',None)):
+            prepared=provider.prepare(prompt,temperature,max_tokens,model,
+                response_schema=response_schema or structured_output,token_identity=token_identity)
+        elif token_counter is not None or token_identity is not None:
+            from core.review.budget import BudgetExceeded
+            raise BudgetExceeded('provider has no prepared token admission contract')
         start_time = time.time()
         last_error = None
 
         for attempt in range(attempt_limit):
+            admitted_count=None
+            if prepared is not None:
+                from core.gateway.request import admit_tokens
+                admitted_count=admit_tokens(prepared.request,token_counter)
             if budget is not None:
                 if attempt:
                     budget.reserve(prompt, lane=budget_lane)
@@ -144,7 +159,10 @@ class AIGateway:
                  http_attempts="unknown")
             provider_returned = False
             try:
-                if structured_output:
+                if prepared is not None:
+                    response=provider.invoke_prepared(prepared,admitted_count=admitted_count)
+                    if structured_output:response.content=structured_output.model_validate_json(response.content)
+                elif structured_output:
                     response = provider.structured_generate(
                         prompt=prompt,
                         schema=structured_output,
@@ -178,9 +196,10 @@ class AIGateway:
                     capability=capability,
                     provider=provider.__name__.split('.')[-1],
                     model=model,
-                    prompt_tokens=response.usage.get("prompt_tokens", 0),
-                    completion_tokens=response.usage.get("completion_tokens", 0),
-                    total_tokens=response.usage.get("prompt_tokens", 0) + response.usage.get("completion_tokens", 0),
+                    prompt_tokens=response.usage.get("prompt_tokens"),
+                    completion_tokens=response.usage.get("completion_tokens"),
+                    total_tokens=(response.usage["prompt_tokens"]+response.usage["completion_tokens"]
+                                  if all(type(response.usage.get(k)) is int for k in ("prompt_tokens","completion_tokens")) else None),
                     latency=latency,
                     retries=attempt,
                     estimated_cost=0.0,
@@ -193,6 +212,8 @@ class AIGateway:
                     schema_sha256=(hashlib.sha256(json.dumps(response_schema.model_json_schema(), sort_keys=True).encode()).hexdigest()
                                    if response_schema is not None else None),
                     prompt_characters=len(prompt),
+                    prepared_request_sha256=metadata.get("prepared_request_sha256"),
+                    token_count=metadata.get("token_count",{"status":"unavailable","method":"provider_has_no_qualified_counter"}),
                 )
 
                 try:
@@ -210,6 +231,8 @@ class AIGateway:
                 )
 
             except Exception as e:
+                from core.review.budget import BudgetExceeded
+                if isinstance(e,BudgetExceeded):raise
                 if budget is not None:
                     if provider_returned:
                         budget.gateway_failures += 1
@@ -230,9 +253,9 @@ class AIGateway:
             capability=capability,
             provider=provider.__name__.split('.')[-1],
             model=model,
-            prompt_tokens=0,
-            completion_tokens=0,
-            total_tokens=0,
+            prompt_tokens=None,
+            completion_tokens=None,
+            total_tokens=None,
             latency=latency,
             retries=attempt_limit - 1,
             estimated_cost=0.0,
