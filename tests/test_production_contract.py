@@ -58,12 +58,12 @@ def result(**changes) -> ReviewResult:
         bundle_id='fixture', origin_id='scripted', kind='hypothesis'),))})
     selected=changes.pop("findings",[finding()])
     selected=[replace(f,bundle_id="fixture",candidate_id="C1",verification_id=record.id,evidence_level=record.evidence_level) if f.verification_status=="verified" else f for f in selected]
-    return replace(ReviewResult(decision="REQUEST_CHANGES", findings=selected,source_observations=[observation],finding_verifications=[record] if any(f.verification_status=="verified" for f in selected) else [],
+    return replace(ReviewResult(decision="COMMENT", findings=selected,source_observations=[observation],finding_verifications=[record] if any(f.verification_status=="verified" for f in selected) else [],
         target=ReviewTarget(repo="owner/repo", number=1, head_sha="a" * 40, base_sha="b" * 40,
                            diff_sha256=hashlib.sha256(DIFF.encode()).hexdigest()),
         agent_runs=[{"bundle_id":"fixture","hypotheses":[{"id":"scripted"}]}],
         health=ReviewHealth(status="completed"), inspection=ReviewCoverage(eligible=1, packed=1, inspected=1),
-        policy_reasons=["verified_blocker"]), **changes)
+        policy_reasons=["verified_nonblocking"]), **changes)
 
 
 @pytest.mark.parametrize("status,expected", [("completed", "MERGE"), ("partial", "COMMENT"), ("failed", None), ("skipped", None)])
@@ -88,9 +88,11 @@ def test_unattributed_execution_never_blocks(execution):
     assert outcome.decision == "COMMENT"
 
 
-def test_blocker_survives_partial_analysis():
-    assert evaluate_policy(health=ReviewHealth(status="partial"), coverage=ReviewCoverage(),
-        findings=[finding()], unresolved=[{"reason": "missing_context"}], execution={}).decision == "REQUEST_CHANGES"
+def test_unqualified_blocking_label_cannot_override_partial_analysis():
+    # This fixture has only model HEAD support; it is not an independent blocker.
+    outcome=evaluate_policy(health=ReviewHealth(status="partial"),coverage=ReviewCoverage(),
+        findings=[finding()],unresolved=[{"reason":"missing_context"}],execution={})
+    assert outcome.decision=='COMMENT' and outcome.review_disposition=='NEEDS_REVIEW'
 
 
 def test_uncertain_is_not_product_output():

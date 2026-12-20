@@ -356,6 +356,7 @@ class ReviewResult:
         if self.schema_version == REVIEW_RESULT_SCHEMA_VERSION:
             _unique_ids((finding.candidate_id for finding in verified), "product candidate verification")
             _unique_ids((finding.verification_id for finding in verified), "product finding verification")
+            _unique_ids((finding.fingerprint for finding in verified), "product finding fingerprint")
             for finding in verified:
                 records = [r for r in self.finding_verifications if r.candidate_id == finding.candidate_id]
                 if len(records) != 1 or records[0].verdict != "supported" or records[0].status != "completed":
@@ -414,7 +415,9 @@ class ReviewResult:
         self._validate_contract_links()
         if self.schema_version != REVIEW_RESULT_SCHEMA_VERSION:
             return []
-        return [finding for finding in self.findings if self._is_product_finding(finding)]
+        from dataclasses import replace
+        assessments={a['finding_id']:a for a in self.finding_assessments}
+        return [replace(finding,blocking=assessments[finding.id]['blocking']) for finding in self.findings if self._is_product_finding(finding)]
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> ReviewResult:
@@ -456,10 +459,30 @@ class ReviewResult:
                 raise ValueError("requirement_coverage does not match the recorded assessments")
         return result
 
+    @property
+    def finding_assessments(self):
+        from core.review.contract import finding_assessment
+        records={r.id:r for r in self.finding_verifications}
+        return [finding_assessment(f,records.get(f.verification_id),self.source_observations) for f in self.findings]
+
+    @property
+    def policy_outcome(self):
+        from core.review.contract import evaluate_policy
+        from core.review.admission import touches_persistence,touches_synchronization
+        units=[u for b in self.bundles for u in b.units]
+        flags=self.provenance.get('policy_inputs',{})
+        return evaluate_policy(health=self.health,coverage=self.inspection,findings=self.findings,
+            unresolved=self.unresolved,execution=self.execution,verification_records=self.finding_verifications,
+            source_observations=self.source_observations,classification=flags.get('classification',''),
+            persistence_changed=bool(flags.get('persistence_changed')) or any(touches_persistence(u) for u in units),
+            synchronization_changed=bool(flags.get('synchronization_changed')) or any(touches_synchronization(u) for u in units))
+
     def to_dict(self) -> Dict[str, Any]:
         trace = self.pipeline_trace
         timing = self.timing
         return {
+            "policy":self.policy_outcome.model_dump(),
+            "finding_assessments":self.finding_assessments,
             "schema_version": self.schema_version,
             "run_id": self.run_id,
             "target": self.target.model_dump(),
@@ -477,7 +500,7 @@ class ReviewResult:
             "bundles": [b.to_dict() for b in self.bundles],
             "coverage": dict(self.coverage or {}),
             "execution": dict(self.execution or {}),
-            "findings": [f.to_dict() for f in self.findings] if self.findings else [],
+            "findings": [{**f.to_dict(),"blocking":next(a["blocking"] for a in self.finding_assessments if a["finding_id"]==f.id)} for f in self.findings] if self.findings else [],
             "pipeline_trace": trace.to_list() if trace is not None and hasattr(trace, "to_list") else [],
             "timing": timing.to_dict() if timing is not None and hasattr(timing, "to_dict") else {},
             "agent_runs": list(self.agent_runs),

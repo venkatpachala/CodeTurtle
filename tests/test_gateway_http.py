@@ -253,7 +253,8 @@ def test_native_semantic_discovery_reaches_independent_rule_and_product(ollama_s
         pr_base_sha=base, pr_head_sha=snapshot.head_sha,
         files_changed=["app.py"], full_diff=provider.diff(snapshot)))
     assert len(requests) == 2
-    assert result.decision == "REQUEST_CHANGES" and len(result.product_findings) == 1
+    assert result.decision == "COMMENT" and len(result.product_findings) == 1
+    assert result.product_findings[0].severity=="medium" and not result.finding_assessments[0]["blocking"]
     assert result.finding_verifications[0].verification_method == "source_rule"
     assert result.finding_verifications[0].verdict == "supported"
     ledgers=[p['investigation'] for r in result.agent_runs for p in r.get('proof_runs',()) if p.get('investigation')]

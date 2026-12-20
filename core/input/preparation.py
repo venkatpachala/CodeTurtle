@@ -128,6 +128,10 @@ def validate_publication_input(result, full_diff: str):
         provider = GitSnapshotProvider(snapshot.repository_identity)
         validate_prepared_input(provider, snapshot, report, full_diff,
             scope['admitted_paths'], scope['ignore_paths'])
+        from core.review.evidence_transport import authenticate_recorded_sources
+        authenticate_recorded_sources(result,snapshot=snapshot,provider=provider,
+            verification_ids={f.verification_id for f in result.product_findings})
+
     except (InputError, OSError) as exc:
         raise ValueError('remote input requires pinned Git revalidation') from exc
 

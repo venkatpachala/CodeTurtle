@@ -947,6 +947,7 @@ class ReviewRuntime:
         comments = []
         review_findings: List[ReviewFinding] = []
         finding_counter = 0
+        publication_fingerprints=set()
         for cand in verified_cands:
             from core.verification.source_verifier import candidate_fingerprint
             records = [r for r in source_verifier.records if r.candidate_id == cand.candidate_id
@@ -971,7 +972,15 @@ class ReviewRuntime:
             fid = f"F-{finding_counter:03d}"
             cid = getattr(cand, "_candidate_id", "?")
             rf = ReviewFinding.from_candidate_and_comment(cand, int(ln or 0), finding_id=fid, candidate_id=cid,verification_record=record)
-            trace.keep(cid, STAGE_FINAL, cand, ln)
+            from core.review.contract import finding_assessment
+            rf.blocking=finding_assessment(rf,record,source_verifier.observations.values())['blocking']
+            if rf.fingerprint in publication_fingerprints:
+                comments.pop()
+                trace.drop(cid,STAGE_FINAL,'duplicate_finding_fingerprint',cand)
+                dropped.append({**cand.to_dict(),'drop_reason':'duplicate_finding_fingerprint','stage':'publication_admission'})
+                continue
+            trace.keep(cid,STAGE_FINAL,cand,ln)
+            publication_fingerprints.add(rf.fingerprint)
             review_findings.append(rf)
 
         coverage = _coverage_from_units(units, bundles)
@@ -1173,7 +1182,8 @@ class ReviewRuntime:
             outcome = evaluate_policy(health=health, coverage=inspection, findings=review_findings,
                 unresolved=unresolved, execution=execution, classification=classif,
                 persistence_changed=any(touches_persistence(unit) for unit in units),
-                synchronization_changed=any(touches_synchronization(unit) for unit in units))
+                synchronization_changed=any(touches_synchronization(unit) for unit in units),
+                verification_records=source_verifier.records,source_observations=source_verifier.observations.values())
         decision, policy_reason = outcome.decision, outcome.reasons[0]
         pipeline_health.update(healthy=health.status == "completed", status=health.status, inspection_ratio=inspection.inspection_ratio)
         timing.total_s = sum(
@@ -1226,7 +1236,9 @@ class ReviewRuntime:
                 diff_sha256=hashlib.sha256(diff.encode()).hexdigest()),
             health=health, inspection=inspection, unresolved=unresolved,
             approval_eligible=outcome.approval_eligible, policy_reasons=outcome.reasons,
-            provenance={**_provenance(self.agent, reviewer_binding), "budget": self.budget.to_dict(),
+            provenance={**_provenance(self.agent, reviewer_binding),
+                        'policy_inputs':{'classification':classif,'persistence_changed':any(touches_persistence(u) for u in units),
+                            'synchronization_changed':any(touches_synchronization(u) for u in units)}, "budget": self.budget.to_dict(),
                         "investigation_source": "git_snapshot" if investigation_snapshot is not None else "unavailable" if prepared_pr else "legacy_checkout",
                         "model_calls": [*getattr(self.agent, "usage_records", []), *self.verification_usage],
                         **({'optional_graph_context': {'treatment': 'contextual_leads_only', 'queries': impact_index.trace}}

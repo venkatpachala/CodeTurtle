@@ -58,7 +58,7 @@ def test_runtime_default_source_rule_validates_a_discovered_candidate_and_roundt
     provider, snapshot = verification_case()
     class Discovery:
         def run_result(self,bundle,tools):
-            c = candidate()
+            c = candidate();c.severity="high"
             c.bundle_id = bundle.id
             return AgentRunResult(status="VALID_CANDIDATES",candidates=[c])
     result = ReviewRuntime(agent=Discovery(), rule_engine=lambda *a,**k: [],
@@ -104,7 +104,7 @@ def test_partial_bundle_retains_verified_blocker_without_claiming_complete_analy
     provider,snapshot = verification_case()
     class PartialDiscovery:
         def run_result(self,bundle,tools):
-            c = candidate()
+            c = candidate();c.severity="high"
             c.bundle_id = bundle.id
             return AgentRunResult(status="PARTIAL",candidates=[c],
                 protocol_errors=[{"stage":"proof","error":"invalid sibling"}])

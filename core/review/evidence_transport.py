@@ -261,3 +261,27 @@ def resolve_evidence_context(context, view, *, paths, max_chars=16000, candidate
         encoded = json.dumps(packet, ensure_ascii=False)
         observations = []
     return EvidenceResolution(tuple({o.id:o for o in observations}.values()), encoded, tuple(gaps))
+
+
+def authenticate_recorded_sources(result, *, snapshot=None, provider=None, verification_ids=None):
+    """Reauthenticate stored source against pinned Git, without executing targets.
+
+    Structural record replay proves neither source origin nor remote PR identity.
+    Publication separately validates acquisition and live publication SHA.
+    """
+    from core.input.snapshot import ReviewSnapshot, GitSnapshotProvider
+    raw=result.provenance.get('input_snapshot') or result.provenance.get('verification_snapshot')
+    snapshot=snapshot or (ReviewSnapshot.model_validate(raw) if isinstance(raw,dict) else None)
+    if snapshot is None:raise ValueError('stored source snapshot unavailable; revalidation required')
+    if (snapshot.head_sha!=result.target.head_sha or snapshot.revision('base')!=(result.target.comparison_base_sha or result.target.base_sha)):
+        raise ValueError('stored source revision differs from reviewed target')
+    provider=provider or GitSnapshotProvider(snapshot.repository_identity)
+    view=EvidenceView(provider,snapshot)
+    catalog={o.id:o for o in result.source_observations}
+    for record in result.finding_verifications:
+        if verification_ids is not None and record.id not in verification_ids:continue
+        if verification_ids is None and (record.status!='completed' or record.verdict=='unresolved'):continue
+        for ref in record.observation_refs:
+            obs=catalog.get(ref)
+            if obs is None or not view.authenticate(obs,(obs.path,)):
+                raise ValueError('published or reported observation differs from pinned Git source')

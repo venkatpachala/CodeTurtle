@@ -159,7 +159,7 @@ class SourceFindingVerifier:
             record = FindingVerificationRecord.model_validate(records[0])
             if (record.candidate_fingerprint != fingerprint or record.snapshot_id != self.snapshot.id
                     or record.status != "completed" or record.verdict != "refuted"
-                    or record.verification_method not in {"model", "source_rule"}
+                    or record.verification_method not in {"model", "source_rule", "isolated_execution"}
                     or record.assessment is None or record.assessment.disposition != "refuted"
                     or any(g.required for g in record.evidence_gaps)
                     or record.evidence_context is None

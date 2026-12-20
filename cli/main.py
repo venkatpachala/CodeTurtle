@@ -6,6 +6,7 @@ from rich.console import Console
 from rich.panel import Panel
 
 from cli.commands import add_repo, init, review, session
+from cli.commands.report import report,explain,reproduce
 from cli.commands.graphify_cmd import graphify_test
 from cli.commands.inspect_kb import inspect_kb
 from cli.commands.local_review import review_local
@@ -24,6 +25,9 @@ app.command(name="list-sessions")(session.list_sessions)
 app.command()(init.init)
 app.command()(review.review)
 app.command("review-local")(review_local)
+app.command("report")(report)
+app.command("explain")(explain)
+app.command("reproduce")(reproduce)
 app.add_typer(jobs_app, name="jobs")
 app.command("sandbox-check")(sandbox_check)
 app.command()(add_repo.add_repo)

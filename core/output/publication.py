@@ -53,7 +53,10 @@ def build_publication_plan(result: ReviewResult, *, full_diff: str,
     if result.schema_version != REVIEW_RESULT_SCHEMA_VERSION:
         raise ValueError("historical review requires revalidation before publication")
     result._validate_contract_links()
-    if result.decision is None or result.health.status in {"failed", "skipped"}:
+    policy=result.policy_outcome
+    if result.decision!=policy.decision or result.approval_eligible!=policy.approval_eligible:
+        raise ValueError('stored decision differs from canonical policy replay')
+    if result.decision is None:
         raise ValueError("analysis has no publishable verdict")
     if result.decision not in {"MERGE", "COMMENT", "REQUEST_CHANGES"}:
         raise ValueError("invalid decision")
@@ -79,9 +82,9 @@ def build_publication_plan(result: ReviewResult, *, full_diff: str,
     lines = [marker, f"<!-- codeturtle-sha:{target.head_sha} -->", "", "## CodeTurtle review", "",
         f"**Recommendation:** {result.decision}", f"**Analysis:** {result.health.status}",
         f"**Inspection:** {result.inspection.inspected}/{result.inspection.eligible} ({ratio_text})",
-        f"**Reasons:** {', '.join(result.policy_reasons or [result.policy_reason])}",
+        f"**Reasons:** {', '.join(policy.reasons)}",
         "", "This is a review recommendation. No merge operation was performed.",
-        "Tests are supporting evidence; this run does not establish BASE/HEAD regression attribution."]
+        "Evidence strength and BASE/HEAD attribution are scoped per finding below."]
     if result.unresolved:
         lines.extend(["", f"{len(result.unresolved)} unresolved investigation(s); human review required."])
     for stage in result.health.stages:
@@ -90,12 +93,12 @@ def build_publication_plan(result: ReviewResult, *, full_diff: str,
     index = build_diff_index(full_diff)
     comments, summary_only = [], []
     for finding in result.product_findings:
-        lines.extend(["", f"### {finding.id}: {finding.title} ({finding.severity})",
-                      f"`{finding.file}:{finding.line or '?'}`", finding.render_comment()])
+        lines.extend(["", render_finding_report(result,finding)])
         path = finding.file.replace("\\", "/")
         if (path in index.file_set() and finding.line and index.line_in_new_file(path, finding.line)
                 and len(comments) < max(0, inline_max)):
             comment = finding.to_github_comment()
+            comment['body']=render_finding_report(result,finding)
             comment["body"] += f"\n<!-- codeturtle-finding:{finding.fingerprint} -->"
             comments.append(comment)
         else:
@@ -107,6 +110,71 @@ def build_publication_plan(result: ReviewResult, *, full_diff: str,
         raise ValueError("review body exceeds publication budget; reduce review scope")
     return PublicationPlan(target.repo, target.number, target.head_sha, target.base_sha,
                            event, body, comments, summary_only, marker)
+
+
+def render_finding_report(result,finding):
+    """Join canonical evidence into existing presentation; nothing here verifies."""
+    assessment=next(a for a in result.finding_assessments if a['finding_id']==finding.id)
+    record=next((r for r in result.finding_verifications if r.id==finding.verification_id),None)
+    lines=[f"### {finding.id}: {finding.title} ({finding.severity})",f"`{finding.file}:{finding.line or '?'}`",finding.render_comment(),
+        f"**Disposition:** {assessment['disposition']}; **Attribution:** {assessment['attribution']}",
+        f"**Verification method:** {assessment['verification_method']} ({assessment['evidence_level']})",
+        f"**Requirement authority:** {assessment['expectation_authority']}; refs: {', '.join(assessment['requirement_refs']) or 'none'}",
+        f"**Blocking:** {assessment['blocking']} — {assessment['reason']}",
+        f"**Identity:** candidate {finding.candidate_id}; hypothesis {finding.hypothesis_id}; verification {finding.verification_id}"]
+    if record:
+        lines.append(f"**Snapshot:** {record.snapshot_id}")
+        if record.decision:
+            catalog={o.id:o for o in result.source_observations}
+            for label,citations in [('Supporting',record.decision.supporting_citations),('Opposing',record.decision.counter_citations)]:
+                for citation in citations:
+                    obs=catalog.get(citation.observation_id)
+                    if obs:lines.append(f"- {label}: {obs.revision_side.upper()} `{obs.path}:{citation.start_line}-{citation.end_line}` @ `{obs.revision_sha}`")
+        if record.execution_check:
+            check=record.execution_check;spec=check['spec']
+            lines.extend([f"**Reproduction input:** `{spec['inputs_json']}`",f"**Observed classification:** {check['classification']}",
+                f"**Execution scope:** one supplied pure invocation, repeated in isolation; environment `{spec['environment_id']}`"])
+            for side,observations in check['sides'].items():
+                for obs in observations:lines.append(f"- {side.upper()}: {obs.get('outcome')} ({obs.get('status')}); target reached: {obs.get('target_reached')}")
+            lines.append('Single-input execution is not a universal property. Stored cold receipts require authorized reexecution to regain proof.')
+        for gap in record.evidence_gaps:lines.append(f"- Unresolved evidence: {gap.cause}")
+    lines.append('Model confidence is uncalibrated; source authenticity is distinct from semantic correctness.')
+    return '\n'.join(lines)
+
+
+def render_review_report(result,*,finding_id=None):
+    result._validate_contract_links()
+    policy=result.policy_outcome
+    lines=['# CodeTurtle review',f"**Decision:** {policy.review_disposition}; compatibility recommendation: {policy.decision or 'NO VERDICT'}",
+        f"**Analysis:** {result.health.status}; **Inspection:** {result.inspection.inspected}/{result.inspection.eligible}",
+        f"**Reasons:** {', '.join(policy.reasons)}",f"**Revisions:** BASE `{result.target.comparison_base_sha or result.target.base_sha}`; HEAD `{result.target.head_sha}`",
+        'No-blockers-found describes the inspected scope; it is not proof that the PR is correct.']
+    if result.decision!=policy.decision or result.approval_eligible!=policy.approval_eligible:
+        lines.append('Recorded recommendation differs from current policy replay; revalidation required before publication.')
+    if result.schema_version!='2.6':lines.append('Historical artifact: unqualified provenance; revalidation required.')
+    for stage in result.health.stages:
+        if stage.status!='succeeded':lines.append(f"- {stage.stage}: {stage.status} ({stage.code})")
+    for item in result.unresolved:lines.append(f"- Unresolved obligation [{item.get('stage','analysis')}]: {item.get('reason','unknown')}")
+    for run in result.agent_runs:
+        for proof in run.get('proof_runs',()):
+            investigation=proof.get('investigation',{})
+            if investigation:lines.append(f"- Investigation {investigation.get('hypothesis_id')}: {investigation.get('final_disposition',investigation.get('disposition'))} — {investigation.get('reason','unknown')}")
+    published={f.verification_id for f in result.findings}
+    catalog={o.id:o for o in result.source_observations}
+    for record in result.finding_verifications:
+        if record.id in published and record.verdict=='supported':continue
+        lines.append(f"- Final verification {record.id}: {record.verdict}/{record.status} — {record.reason}; method {record.verification_method}")
+        if record.execution_check:lines.append(f"  Scoped execution comparison: {record.execution_check['classification']}; no publication from a difference alone.")
+        if record.decision:
+            for citation in record.decision.counter_citations:
+                obs=catalog.get(citation.observation_id)
+                if obs:lines.append(f"  Opposing evidence: {obs.revision_side.upper()} `{obs.path}:{citation.start_line}-{citation.end_line}` @ `{obs.revision_sha}`")
+    selected=[f for f in result.findings if finding_id is None or f.id==finding_id]
+    if finding_id and not selected:raise ValueError('unknown finding id')
+    lines.extend(render_finding_report(result,f) for f in selected)
+    if not result.findings:lines.append('No substantiated findings in the reported scope; unresolved work and completeness still apply.')
+    if not any(r.execution_check for r in result.finding_verifications):lines.append('Sandbox: no isolated behavioral execution established in this review. Availability is unknown unless separately qualified.')
+    return '\n\n'.join(lines)
 
 
 def _existing(pr: Any, plan: PublicationPlan, publisher_login: str) -> Any:

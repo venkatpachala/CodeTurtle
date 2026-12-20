@@ -32,7 +32,9 @@ def test_requirement_investigation_detects_beyond_empty_discovery(requirement_ca
     assert result.requirement_assessments[0].status == "violated"
     assert result.source_observations
     assert result.evidence[0].observation_refs
-    assert result.decision == "REQUEST_CHANGES"
+    assert result.decision == "COMMENT"
+    assert result.finding_assessments[0]["disposition"] == "SOURCE_SUPPORTED"
+    assert not result.finding_assessments[0]["blocking"]
     assert result.provenance["budget"]["calls"] == 4  # discovery, investigator, verifier, finding gate
     assert ReviewResult.from_dict(result.to_dict()).to_dict() == result.to_dict()
 

@@ -107,16 +107,6 @@ def _fallback_print(findings: "List[ReviewFinding]", *, show_uncertain: bool = F
 def render_result_terminal(result, *, console=None, show_uncertain: bool = False) -> None:
     from rich.console import Console
     con = console or Console()
-    ratio = result.inspection.inspection_ratio
-    con.print(f"Analysis: {result.health.status}; recommendation: {result.decision or 'NO VERDICT'}")
-    con.print(f"Inspection: {result.inspection.inspected}/{result.inspection.eligible} "
-              f"({f'{ratio:.0%}' if ratio is not None else 'N/A'})")
-    con.print(f"Reasons: {', '.join(result.policy_reasons or [result.policy_reason])}")
-    if result.unresolved:
-        con.print(f"Unresolved investigations: {len(result.unresolved)}; human review required")
-    from core.review.contract import REVIEW_RESULT_SCHEMA_VERSION
-    historical = result.schema_version != REVIEW_RESULT_SCHEMA_VERSION
-    if historical:
-        con.print("Historical review: unqualified provenance; findings require revalidation.")
-    render_findings_terminal(result.findings if show_uncertain or historical else result.product_findings,
-                             console=con, show_uncertain=show_uncertain)
+    from rich.markdown import Markdown
+    from core.output.publication import render_review_report
+    con.print(Markdown(render_review_report(result)))

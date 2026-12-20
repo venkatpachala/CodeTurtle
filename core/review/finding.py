@@ -248,7 +248,7 @@ class ReviewFinding:
         }
         verification_status = status_map.get(verify_status, VERIFICATION_UNCERTAIN)
 
-        return cls(
+        finding=cls(
             id=fid,
             title=str(getattr(cand, "title", "") or ""),
             claim=str(getattr(cand, "claim", "") or ""),
@@ -270,11 +270,15 @@ class ReviewFinding:
             candidate_id=candidate_id or None,
             source=str(getattr(cand, "source", "llm") or "llm"),
             kind=str(getattr(cand, "kind", "defect")),
-            blocking=str(getattr(cand, "severity", "medium")).lower() in {"medium", "high", "critical", "blocking"},
+            blocking=False,
             hypothesis_id=getattr(cand, "hypothesis_id", None),
             evidence_level=verification_record.evidence_level if verification_record is not None else "legacy_unknown" if verification_status == "verified" else "structured",
             verification_id=verification_record.id if verification_record is not None else None,
         )
+
+        # Final runtime policy also replays this against authenticated observations.
+        # This adapter cannot certify a record without its source catalog.
+        return finding
 
 
 def _infer_category(cand: Any) -> str:

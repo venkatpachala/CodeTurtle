@@ -72,6 +72,8 @@ def test_native_question_checkpoint_recapture_still_runs_independent_final_verif
     assert len(requests)==4
     assert not second.agent_runs[0].get("checkpoint_reused",False)
     assert second.agent_runs[0]["context_questions"]
-    assert first.decision==second.decision=="REQUEST_CHANGES"
+    assert first.decision==second.decision=="COMMENT"
+    assert len(first.product_findings)==len(second.product_findings)==1
+    assert not second.finding_assessments[0]["blocking"]
     assert second.finding_verifications[0].verification_method=="source_rule"
     assert second.provenance["budget"]["calls"]==2
