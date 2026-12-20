@@ -8,7 +8,10 @@ from core.gateway.pricing import estimate_input_tokens, nano_to_usd, quote_nano
 from core.gateway.providers.openai_provider import ProviderFailure, prepare, invoke_prepared
 from core.gateway.spend import SpendLedger, install_ledger
 from core.intelligence.contract_question import ContractAnswer
+from core.repository_knowledge.retrieval_profile import retrieval_mode
+from core.repository_knowledge.snapshot_graph import RetrievalBudget
 from core.review.budget import BudgetExceeded
+from core.review.context_budget import context_character_limit
 
 
 SECRET = "sk-test-secret-do-not-log"
@@ -171,3 +174,14 @@ def test_gateway_forwards_one_openai_attempt(monkeypatch):
     assert "temperature" not in calls[0]
 
 
+def test_retrieval_profile_and_query_slot_effect():
+    assert retrieval_mode(type("S", (), {"retrieval_profile": "auto", "graphify_enabled": False, "graphify_snapshot_artifact_dir": ""})()) == "lexical"
+    assert retrieval_mode(type("S", (), {"retrieval_profile": "lexical", "graphify_enabled": True, "graphify_snapshot_artifact_dir": "/tmp/graph"})()) == "lexical"
+    assert retrieval_mode(type("S", (), {"retrieval_profile": "graph_assisted", "graphify_enabled": False, "graphify_snapshot_artifact_dir": ""})()) == "graph_assisted"
+    budget = RetrievalBudget()
+    assert budget.max_queries == 4 and budget.max_spans == 20 and budget.max_chars == 16000
+    # A combined graph+lexical lookup reserves two of the four query slots.
+    assert budget.reserve() and budget.reserve()
+    assert budget.reserve() and budget.reserve()
+    assert budget.reserve() is False
+    assert context_character_limit() == 22000

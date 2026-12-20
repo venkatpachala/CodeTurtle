@@ -252,6 +252,60 @@ def _reusable_source(tools,retrieval,path,side,first,last,source):
     return None
 
 
+def _source_window(tools,path,side,first,last,source):
+    try:
+        body=source.content.decode('utf-8')
+    except UnicodeError:
+        return None
+    lines=body.splitlines()
+    if (source.snapshot_id!=tools.snapshot.id or source.side!=side or source.revision_sha!=tools.snapshot.revision(side)
+            or hashlib.sha256(source.content).hexdigest()!=source.content_sha256 or not 1<=first<=last<=len(lines)):
+        return None
+    text='\n'.join(lines[first-1:last])
+    if last-first>=100 or len(text)>4000:return None
+    return lines,text
+
+
+def _upward_extension(tools,path,side,first,last,retrieval,source):
+    """Admit only the lines above an already stored window. Downward growth still reserves.
+
+    A graph hit on the call line stores line±1. That window ends on the caller
+    and omits a binding import above it. Paying a second query for that prefix
+    crowded out the last admitted witness. A lexical window that still has to
+    grow downward is not this case.
+    """
+    budget=getattr(retrieval,'budget',None)
+    if budget is None or source is None:return None
+    window=_source_window(tools,path,side,first,last,source)
+    if window is None:return None
+    lines,text=window
+    prior=None
+    for obs in retrieval.observations.values():
+        if not (obs.snapshot_id==tools.snapshot.id and obs.revision_side==side and obs.revision_sha==source.revision_sha
+                and obs.path==path and obs.file_sha256==source.content_sha256 and obs.end_line==last
+                and first<obs.start_line<=last and obs.scope=='window' and obs.status=='truncated'):
+            continue
+        prior_text='\n'.join(lines[obs.start_line-1:obs.end_line])
+        if (obs.text!=prior_text or obs.excerpt_sha256!=hashlib.sha256(prior_text.encode()).hexdigest()
+                or obs.id!=observation_id(tools.snapshot.id,side,path,prior_text,'truncated',start_line=obs.start_line,scope='window')):
+            continue
+        if prior is None or obs.start_line<prior.start_line:prior=obs
+    if prior is None:return None
+    extra=len(text)-len(prior.text)
+    if extra<0:return None
+    obs=SourceObservation(id=observation_id(tools.snapshot.id,side,path,text,'truncated',start_line=first,scope='window'),
+        snapshot_id=tools.snapshot.id,revision_sha=source.revision_sha,revision_side=side,path=path,status='truncated',
+        start_line=first,end_line=last,text=text,file_sha256=source.content_sha256,
+        excerpt_sha256=hashlib.sha256(text.encode()).hexdigest(),scope='window',
+        detail='Bounded source window selected by optional contextual retrieval; relationship not semantic proof.')
+    if not budget.admit((tools.snapshot.id,side,path,first,last,source.content_sha256),extra,len(json.dumps(obs.model_dump(mode='json')))):
+        return None,'clipped'
+    tools.source_observations[obs.id]=obs
+    retrieval.observations[obs.id]=obs
+    if tools.evidence_view is not None:tools.evidence_view.register((obs,))
+    return obs,'fulfilled'
+
+
 def _capture(tools,path,side,first,last,retrieval,source=None):
     from core.repository_knowledge.graph_artifacts import relative_path
     relative_path(path)
@@ -263,6 +317,8 @@ def _capture(tools,path,side,first,last,retrieval,source=None):
         tools.source_observations[reused.id]=reused
         if tools.evidence_view is not None:tools.evidence_view.register((reused,))
         return reused,'reused'
+    extended=_upward_extension(tools,path,side,first,last,retrieval,source)
+    if extended is not None:return extended
     if budget is None or not budget.reserve():return None,'deferred'
     source=_read(tools,path,side,retrieval)
     body=source.content.decode('utf-8');lines=body.splitlines()
@@ -282,6 +338,33 @@ def _capture(tools,path,side,first,last,retrieval,source=None):
     retrieval.observations[obs.id]=obs
     if tools.evidence_view is not None:tools.evidence_view.register((obs,))
     return obs,'fulfilled'
+
+
+def _caller_span(tree, path, source_text, scope, call):
+    """Keep a module import that binds the callee when the contiguous span fits.
+
+    The function window alone hides `from api import greet`. The limit is the
+    existing 100-line and 4,000-character capture, not a new budget.
+    """
+    start, end = scope.lineno, scope.end_lineno
+    callname = _call_name(call.func)
+    root = callname.split('.')[0] if callname else ''
+    imports = _imports(tree, path)
+    if not root or root not in imports or imports[root][0] is None:
+        return start, end
+    for node in tree.body:
+        bound = False
+        if isinstance(node, ast.ImportFrom):
+            bound = any((alias.asname or alias.name) == root for alias in node.names)
+        elif isinstance(node, ast.Import):
+            bound = any((alias.asname or alias.name.split('.')[0]) == root for alias in node.names)
+        if bound and node.lineno < start:
+            lines = source_text.splitlines()
+            text = '\n'.join(lines[node.lineno-1:end])
+            if end - node.lineno < 100 and len(text) <= 4000:
+                start = node.lineno
+            break
+    return start, end
 
 
 def _role_candidates(tools,q,result,owner_tree,retrieval,deadline):
@@ -309,7 +392,7 @@ def _role_candidates(tools,q,result,owner_tree,retrieval,deadline):
                             if f.lineno<=node.lineno<=node.end_lineno<=f.end_lineno:owners.append(f)
                         scope=min(owners,key=lambda f:f.end_lineno-f.lineno) if owners else node
                         if any(_shadowed(f,_call_name(node.func).split('.')[0]) for f in owners):continue
-                        candidates.append((path,scope.lineno,scope.end_lineno))
+                        candidates.append((path,*_caller_span(tree,path,source.content.decode('utf-8'),scope,node)))
             else:
                 # Raw graph rows still describe the source call site, not target source.
                 for edge in hit.get('relationships',()):
@@ -486,7 +569,10 @@ def validate_question_records(tools, record):
     return all(isinstance(r,dict) and r.get('question')==expected.get(r.get('question',{}).get('id')) for r in rows) and len({r['question']['id'] for r in rows})==len(expected)
 
 
-def pack_request_context(package, *, instruction, tools=None, stage='semantic_discovery', limit=22000):
+def pack_request_context(package, *, instruction, tools=None, stage='semantic_discovery', limit=None):
+    if limit is None:
+        from core.review.context_budget import context_character_limit
+        limit = context_character_limit()
     """Pack this semantic stage only. Measure the exact JSON prompt, not tokens.
 
     Required source/authority stays atomic. Optional rows never evict admitted

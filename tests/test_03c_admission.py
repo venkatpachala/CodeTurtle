@@ -44,7 +44,7 @@ def test_reuse_rejects_forged_canonical_source(tmp_path,mutation):
     row=retrieve_context_questions(t,qs[:1])[0]
     obs=t.impact.observations[row['observation_refs'][0]]
     changes={'text':{'text':'forged'},'side':{'revision_side':'base'},'revision':{'revision_sha':'0'*40},
-             'hash':{'file_sha256':'0'*64},'range':{'start_line':1}}
+             'hash':{'file_sha256':'0'*64},'range':{'start_line':2}}
     bad=obs.model_copy(update=changes[mutation])
     t.impact.observations[obs.id]=bad
     t.source_observations[obs.id]=bad

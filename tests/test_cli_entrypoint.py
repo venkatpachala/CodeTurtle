@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -53,9 +54,11 @@ class TestCliHelp(unittest.TestCase):
     def test_review_help_defaults_dry_run(self):
         proc = _run("review", "--help")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        blob = (proc.stdout or "") + (proc.stderr or "")
+        blob = re.sub(r"\x1b\[[0-9;]*m", "", (proc.stdout or "") + (proc.stderr or ""))
         self.assertIn("--dry-run", blob)
+        self.assertIn("--no-dry-run", blob)
         self.assertIn("--comment", blob)
+        self.assertIn("default: dry-run", blob.lower())
 
 
 def test_review_cli_rejects_retired_runtime_before_fetching_pr(tmp_path):

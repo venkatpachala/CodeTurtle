@@ -158,7 +158,8 @@ def test_planned_role_reaches_proof_without_widening_verification_requirements(t
             row=assessment(b.units[0].id,regression=True)
             return json.dumps({'assessments':[row]})
         from pathlib import Path
-        Path('/artifacts/proof-package.json').write_text(json.dumps(package,indent=2))
+        from tests.artifact_root import artifact_root
+        (artifact_root()/'proof-package.json').write_text(json.dumps(package,indent=2))
         assert any(o['path']=='client.py' for r in package['contract_context'] for o in r['observations'])
         assert b.units[0].path=='app.py'
         assert all(ref['path']=='app.py' for ref in package['evidence_context']['source_observation_refs'])
@@ -168,7 +169,8 @@ def test_planned_role_reaches_proof_without_widening_verification_requirements(t
     result=BundleAgent(discovery_protocol='semantic',max_steps=2).run_result(b,t)
     assert len(requests)==2
     from pathlib import Path
-    Path('/artifacts/proof-sdk-requests.json').write_text(json.dumps(requests,indent=2))
+    from tests.artifact_root import artifact_root
+    (artifact_root()/'proof-sdk-requests.json').write_text(json.dumps(requests,indent=2))
     assert len(calls)==2 and result.candidates, result.to_dict()
     assert any('semantic_proof' in r['delivered_to'] for r in result.context_questions)
 

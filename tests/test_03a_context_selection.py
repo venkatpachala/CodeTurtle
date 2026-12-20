@@ -18,11 +18,12 @@ from core.intelligence.changes import build_change_context
 from core.repository_knowledge.snapshot_graph import SnapshotLeadRetrieval, LeadResult
 from core.runtime.models import Bundle
 from core.verification.diff_index import build_diff_index
+from tests.artifact_root import artifact_root
 from tests.test_input_snapshot import git
 
 
 def observed(name, **data):
-    path=Path('/artifacts/observations.json')
+    path=artifact_root()/'observations.json'
     values=json.loads(path.read_text()) if path.exists() else {}
     values[name]=data
     path.write_text(json.dumps(values,indent=2))
@@ -46,7 +47,7 @@ def case(tmp_path,before,after,extras=None):
     git(tmp_path,'commit','--allow-empty','-am','synthetic HEAD')
     provider=GitSnapshotProvider(tmp_path);snapshot=provider.resolve(base)
     # Retain exact synthetic Git objects/source for post-run source binding.
-    export=Path('/artifacts/fixture-sources')/tmp_path.name
+    export=artifact_root()/'fixture-sources'/tmp_path.name
     export.mkdir(parents=True,exist_ok=False)
     manifest=[]
     for side in ('base','head'):
@@ -182,7 +183,7 @@ def test_should_deliver_behavior_suffix_or_omission_in_actual_SDK_request(tmp_pa
         outcome='fix_consistent',evidence_refs=[unit.id],missing_evidence=[],hypothesis=None) for unit in b.units]})
     result=BundleAgent(discovery_protocol='semantic',max_steps=1).run_result(b,t)
     assert result.status=='VALID_EMPTY' and len(requests)==1
-    body=requests[0]['body'];Path('/artifacts/final-sdk-request.json').write_text(json.dumps(body,indent=2))
+    body=requests[0]['body'];(artifact_root()/'final-sdk-request.json').write_text(json.dumps(body,indent=2))
     message='\n'.join(m['content'] for m in body['messages'])
     package=json.loads(message.split('\nPACKAGE\n',1)[1])
     assert body['format']['properties']['assessments']

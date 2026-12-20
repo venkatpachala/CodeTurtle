@@ -328,12 +328,12 @@ def test_frozen_native_requests_and_results_are_identical_with_diagnostics(case,
             result.provenance["analysis_mode"] = config["analysis_mode"]  # Existing CLI postprocessing.
             assert state["index"] == len(exchanges) and not state["errors"], state["errors"]
             outputs.append(result.to_dict())
-            if Path("/artifacts").is_dir():
-                Path(f"/artifacts/{case}-{mode}-result.json").write_text(json.dumps(outputs[-1], indent=2))
+            from tests.artifact_root import artifact_root
+            artifact_root().joinpath(f"{case}-{mode}-result.json").write_text(json.dumps(outputs[-1], indent=2))
             if mode == "record":
                 diagnostics = trace.to_dict()
-                if Path("/artifacts").is_dir():
-                    Path(f"/artifacts/{case}-diagnostics.json").write_text(json.dumps(diagnostics, indent=2))
+                from tests.artifact_root import artifact_root
+                artifact_root().joinpath(f"{case}-diagnostics.json").write_text(json.dumps(diagnostics, indent=2))
         def differences(a, b, path=""):
             if isinstance(a, dict) and isinstance(b, dict):
                 return [s for key in a.keys() | b.keys() for s in differences(a.get(key), b.get(key), f"{path}.{key}")]
@@ -409,10 +409,10 @@ def test_frozen_native_requests_and_results_are_identical_with_diagnostics(case,
         if case == "C05":
             assert any(e["event"] == "contract.interpreted" and e["expected_side"] == "head" for e in events)
             assert any(e.get("model_states", {}).get("verdict") == "supported" for e in responses)
-        artifact_dir = Path("/artifacts")
-        if artifact_dir.is_dir():
-            (artifact_dir / f"{case}-diagnostics.json").write_text(json.dumps(diagnostics, indent=2))
-            (artifact_dir / f"{case}-replay.json").write_text(json.dumps(outputs[1], indent=2))
+        from tests.artifact_root import artifact_root
+        artifact_dir = artifact_root()
+        (artifact_dir / f"{case}-diagnostics.json").write_text(json.dumps(diagnostics, indent=2))
+        (artifact_dir / f"{case}-replay.json").write_text(json.dumps(outputs[1], indent=2))
     finally:
         server.shutdown()
         server.server_close()

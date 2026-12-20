@@ -267,7 +267,8 @@ def test_evaluation_case(case,tmp_path,monkeypatch,ollama_server):
         'schema_characters':sum(len(json.dumps(b.get('format',{}))) for b in bodies),
         'sdk_request_json_characters':sum(len(json.dumps(b)) for b in bodies),
         'sdk_request_json_utf8_bytes':sum(len(json.dumps(b,ensure_ascii=False).encode()) for b in bodies)}
-    out=Path('/artifacts/evaluation');out.mkdir(exist_ok=True)
+    from tests.artifact_root import artifact_root
+    out=artifact_root()/'evaluation';out.mkdir(exist_ok=True)
     (out/(case['id']+'.json')).write_text(json.dumps(payload,indent=2))
     assert bodies and all(b['options']['num_ctx']==8192 and b['options']['num_predict']==1100 for b in bodies)
     assert not result.candidates and not result.hypotheses

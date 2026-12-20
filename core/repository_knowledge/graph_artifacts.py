@@ -177,7 +177,9 @@ class SnapshotGraphStore:
             files.append({'path': path, 'sha256': actual, 'bytes': len(source.content)})
             bodies[path] = source.content
             used += len(source.content)
-        identity = {'schema': SCHEMA, 'repository': snapshot.repository_identity, 'snapshot_id': snapshot.id,
+        # source_id excludes review-config hashes. Two resolves of the same commits
+        # must load the same artifact. The bytes above were read through this snapshot.
+        identity = {'schema': SCHEMA, 'repository': snapshot.repository_identity, 'snapshot_id': snapshot.source_id,
                     'side': side, 'revision': snapshot.revision(side), 'source_manifest_hash': digest(files),
                     'files': files, 'omissions': omissions, 'provider': self.identity,
                     'config': {'limits': asdict(self.limits), 'source_policy': 'python-regular-utf8-v1',

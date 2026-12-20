@@ -5,12 +5,13 @@ from pathlib import Path
 from core.agent.semantic import evidence_spans
 from core.agent.bundle_agent import BundleAgent
 from core.repository_knowledge.snapshot_graph import SnapshotLeadRetrieval
+from tests.artifact_root import artifact_root
 from tests.test_03a_context_selection import case
 from tests.test_gateway_http import ollama_server
 
 
 def observe(name,**data):
-    path=Path('/artifacts/03b-observations.json');rows=json.loads(path.read_text()) if path.exists() else {}
+    path=artifact_root()/'03b-observations.json';rows=json.loads(path.read_text()) if path.exists() else {}
     rows[name]=data;path.write_text(json.dumps(rows,indent=2))
 
 
@@ -51,7 +52,7 @@ def test_should_pack_available_required_source_before_optional_context(tmp_path,
         outcome='fix_consistent',evidence_refs=[u.id],missing_evidence=[],hypothesis=None) for u in b.units]})
     result=BundleAgent(discovery_protocol='semantic',max_steps=1).run_result(b,t)
     assert len(requests)==1
-    body=requests[0]['body'];Path('/artifacts/03b-priority-sdk-request.json').write_text(json.dumps(body,indent=2))
+    body=requests[0]['body'];(artifact_root()/'03b-priority-sdk-request.json').write_text(json.dumps(body,indent=2))
     prompt='\n'.join(m['content'] for m in body['messages'])
     rows=list(t.context_questions.values())
     observe('mandatory_priority',prompt_characters=len(prompt),role_outcomes=[{k:v for k,v in row.items() if k!='observations'} for row in rows],

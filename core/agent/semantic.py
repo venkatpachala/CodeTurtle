@@ -305,8 +305,10 @@ def run_semantic(agent, bundle, tools):
     discovery_attempts = 0
     from core.review.admission import plan_admission
     admitted, admission = plan_admission(list(bundle.units or []), max_units=min(12, agent.max_steps*2))
+    from core.review.context_budget import context_character_limit
+    prompt_cap = context_character_limit()
     emit("discovery.admission", bundle_id=bundle.id, admission=admission,
-         prompt_character_cap=22000, units_per_request=2, hypotheses_per_bundle=2)
+         prompt_character_cap=prompt_cap, units_per_request=2, hypotheses_per_bundle=2)
     by_id = {str(_unit(u,"id")):u for u in admitted}
     valid = {}
     call_failure = None
@@ -322,7 +324,7 @@ def run_semantic(agent, bundle, tools):
             if discovery_attempts >= agent.max_steps:
                 raise BudgetExceeded("bundle discovery step budget exhausted")
             discovery_attempts += 1
-        if len(prompt) > 22000:
+        if len(prompt) > prompt_cap:
             raise BudgetExceeded("semantic prompt admission budget exhausted")
         attempts += 1
         try:

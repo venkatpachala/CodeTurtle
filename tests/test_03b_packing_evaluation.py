@@ -153,7 +153,8 @@ def test_fixed_capture_packing(case,profile,source_mode,ollama_server):
             request_packages.append({'input':before,'failed':True})
     bodies=[r['body'] for r in requests]
     scores=score(case,snapshot,bodies,copy.deepcopy(frozen['questions']))
-    out=Path('/artifacts/packing-evaluation');out.mkdir(exist_ok=True)
+    from tests.artifact_root import artifact_root
+    out=artifact_root()/'packing-evaluation';out.mkdir(exist_ok=True)
     payload={'arm':ARM,'source_mode':source_mode,'profile':profile,'case':case['id'],
         'snapshot_id':snapshot.id,'fixed_input_sha256':input_identity,'source_artifact_sha256':digest(json.dumps(frozen,sort_keys=True).encode()),
         'capture_retrieval_work':frozen['budget'],'original_lookup_count':len(frozen['lookups']),

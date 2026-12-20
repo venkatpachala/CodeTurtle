@@ -453,8 +453,9 @@ class ReviewRuntime:
         try:
             from config import settings as _settings
 
-            optional_snapshot_graph = bool(investigation_snapshot is not None and _settings.graphify_enabled
-                                           and _settings.graphify_snapshot_artifact_dir)
+            from core.repository_knowledge.retrieval_profile import retrieval_mode
+            retrieval = retrieval_mode(_settings)
+            optional_snapshot_graph = bool(investigation_snapshot is not None and retrieval == "graph_assisted")
             bundle_max = int(
                 getattr(cfg, "bundle_max", None)
                 or getattr(_settings, "bundle_max", 4)
@@ -575,15 +576,21 @@ class ReviewRuntime:
             # Disabled mode keeps the original lexical path, payloads and work unchanged.
             try:
                 from config import settings as graph_settings
-                if graph_settings.graphify_enabled and graph_settings.graphify_snapshot_artifact_dir:
-                    from core.repository_knowledge.graph_artifacts import SnapshotGraphStore, GraphUnavailable
+                from core.repository_knowledge.retrieval_profile import retrieval_mode
+                if retrieval_mode(graph_settings) == "graph_assisted":
+                    from core.repository_knowledge.graph_artifacts import SnapshotGraphStore
                     from core.repository_knowledge.snapshot_graph import SnapshotGraphProvider, SnapshotLeadRetrieval
-                    try:
-                        graph = SnapshotGraphProvider(SnapshotGraphStore(graph_settings.graphify_snapshot_artifact_dir),
-                                                      investigation_inputs, investigation_snapshot)
-                    except Exception:
-                        # Optional setup failures never bypass the pinned lexical path.
-                        graph = None
+                    graph = None
+                    artifact_dir = str(graph_settings.graphify_snapshot_artifact_dir or "").strip()
+                    if not artifact_dir:
+                        self.stage_errors.append(StageOutcome(stage="retrieval", status="degraded", code="graph_artifact_unavailable"))
+                    else:
+                        try:
+                            graph = SnapshotGraphProvider(SnapshotGraphStore(artifact_dir),
+                                                          investigation_inputs, investigation_snapshot)
+                        except Exception:
+                            self.stage_errors.append(StageOutcome(stage="retrieval", status="degraded", code="graph_artifact_unavailable"))
+                            graph = None
                     impact_index = SnapshotLeadRetrieval(investigation_inputs, investigation_snapshot,
                                                         graph=graph, changed_paths=files)
             except ImportError:
