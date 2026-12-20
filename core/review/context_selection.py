@@ -98,6 +98,12 @@ def plan_context_questions(units, change_context, *, snapshot, index):
                     continue
                 questions.append(ContextQuestion(snapshot.id,snapshot.revision(side),uid,path,symbol,side,'callees','callee_contract',
                     'changed_invocation', (first,last),callee))
+            # A body-only edit has no signature lead. Callers are still required
+            # context. They are planned after callee questions so a shared
+            # four-query budget spends on the changed call first.
+            if change['status']=='modified' and not change.get('signature_changed'):
+                for side in ('head','base'):
+                    questions.append(ContextQuestion(snapshot.id,snapshot.revision(side),uid,path,symbol,side,'callers','caller_contract','body_change_caller_contract'))
         if not any(q.unit_id==uid for q in questions):
             seed=next(iter(unique),'')
             questions.append(ContextQuestion(snapshot.id,snapshot.revision('head'),uid,path,seed,'head','none','unsupported_change_context','no_supported_change_rule'))
@@ -491,7 +497,8 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
     package=copy.deepcopy(package)
     optional=[]
     omissions=[]
-    for field in ('behavioral_examples','related_tests','review_focus'):
+    for field in ('behavioral_examples','related_tests','review_focus','call_binding_facts'):
+        if field=='call_binding_facts' and field not in package:continue
         for index,value in enumerate(package.pop(field,[])):
             optional.append((field,index,value))
         package[field]=[]

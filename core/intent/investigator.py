@@ -112,7 +112,7 @@ For a violation, cite HEAD source in a changed scoped path and BASE evidence whe
 """
 
 
-def _prompt(run: RequirementRun, stage: str, repair: dict | None = None) -> str:
+def _prompt(run: RequirementRun, stage: str, repair: dict | None = None, binding_facts=()) -> str:
     instruction = _SYSTEM
     if stage == "verify":
         instruction += ("\nYou are a fresh verifier. Challenge the proposal, inspect counterevidence, and independently\n"
@@ -123,6 +123,7 @@ def _prompt(run: RequirementRun, stage: str, repair: dict | None = None) -> str:
                                                     for number, line in enumerate(item.text.splitlines(), item.start_line)]}
                                 for item in run.observations],
                "context_gaps": list(run.gaps)}
+    if binding_facts:package['call_binding_facts']=list(binding_facts)
     if stage == "verify":
         package["proposal"] = run.proposal.model_dump(mode="json")
     if repair is not None:
@@ -196,11 +197,11 @@ class RequirementInvestigator:
         self.budget = budget
         self.max_requirements = max_requirements
 
-    def _call(self, run: RequirementRun, stage: str) -> RequirementDecision:
+    def _call(self, run: RequirementRun, stage: str, binding_facts=()) -> RequirementDecision:
         repair = None
         for attempt in (1, 2):
             clear_request()
-            prompt = _prompt(run, stage, repair)
+            prompt = _prompt(run, stage, repair, binding_facts)
             self.budget.reserve(prompt, lane="investigation")
             run.attempted = True
             try:
@@ -268,12 +269,15 @@ class RequirementInvestigator:
                 run.assessment = disposition_for("context_unavailable",evidence="incomplete",category="context")
                 run.attempted = True
                 continue
+            from core.intelligence.call_binding import binding_facts
+            from core.review.evidence_transport import EvidenceView
+            facts=binding_facts(run.observations,snapshot.id,view=EvidenceView(provider,snapshot))
             try:
-                run.proposal = self._call(run, "investigate")
+                run.proposal = self._call(run, "investigate",facts)
                 if run.proposal.outcome == "unresolved":
                     run.status, run.reason = "unresolved", run.proposal.rationale
                     continue
-                run.verification = self._call(run, "verify")
+                run.verification = self._call(run, "verify",facts)
                 if run.verification.outcome != run.proposal.outcome:
                     run.assessment = run.assessment.model_copy(update={"disposition":"unresolved"})
                     run.status, run.reason = "unresolved", "investigator and verifier disagree"

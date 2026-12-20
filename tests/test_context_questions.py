@@ -12,9 +12,10 @@ from core.review.context_health import replay_context_work
 
 
 def setup_case(tmp_path, before=None, after=None, extras=None):
+    if extras is None:
+        extras = {'client.py':'from app import accept as checked\ndef submit(x):\n    return checked(x)\n'}
     p,s,b,t,_=case(tmp_path,before or 'def accept(x):\n    return x\n',
-        after or 'def accept(x, strict=False):\n    return x\n',
-        extras or {'client.py':'from app import accept as checked\ndef submit(x):\n    return checked(x)\n'})
+        after or 'def accept(x, strict=False):\n    return x\n', extras)
     t.impact=SnapshotLeadRetrieval(p,s,changed_paths=b.paths)
     qs=plan_context_questions(b.units,b.change_context,snapshot=s,index=t.index)
     initialize_questions(t,qs)
@@ -57,7 +58,8 @@ def test_changed_outgoing_question_rejects_unchanged_helper(tmp_path):
         'from helpers import audit, normalize\ndef process(x):\n    audit(x)\n    return normalize(x)\n',
         'from helpers import audit, normalize\ndef process(x):\n    audit(x)\n    return normalize(x, strict=True)\n',
         {'helpers.py':'def audit(x):\n    return "UNRELATED_HELPER"\ndef normalize(x, strict=False):\n    return "REQUIRED_HELPER"\n'})
-    assert all(q.callee=='normalize' and q.call_span==(4,4) for q in qs)
+    assert any(q.callee=='normalize' and q.call_span==(4,4) for q in qs)
+    assert all(q.callee in {'', 'normalize'} for q in qs)
     rows=retrieve_context_questions(t,qs)
     text=json.dumps([r['observations'] for r in rows])
     assert 'REQUIRED_HELPER' in text and 'UNRELATED_HELPER' not in text
@@ -172,11 +174,13 @@ def test_planned_role_reaches_proof_without_widening_verification_requirements(t
 
 
 def test_unsupported_rule_preserves_bounded_generic_context_without_role_discharge(tmp_path):
-    _,_,_,t,qs=setup_case(tmp_path,'def accept(x):\n    return x\n','def accept(x):\n    return x + 1\n')
+    # A body edit asks for callers. With no caller file, that question stays open.
+    _,_,_,t,qs=setup_case(tmp_path,'def accept(x):\n    return x\n','def accept(x):\n    return x + 1\n',extras={})
     rows=retrieve_context_questions(t,qs)
-    assert rows[0]['question']['relation']=='none'
-    assert rows[0]['generic_context']['matches']
-    assert rows[0]['role_status']=='unresolved' and not rows[0]['observation_refs']
+    assert rows and all(row['question']['relation']=='callers' for row in rows)
+    assert all(row['question']['reason']=='body_change_caller_contract' for row in rows)
+    assert all(row['role_status'] in {'unresolved','ambiguous'} and not row['observation_refs'] for row in rows)
+    assert all(row['semantic_correctness']=='not_verified' for row in rows)
     assert t.impact.budget.queries<=4
 
 

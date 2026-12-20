@@ -127,6 +127,27 @@ def _unit(unit, key, default=""):
     return unit.get(key, default) if isinstance(unit, dict) else getattr(unit, key, default)
 
 
+def _authenticate_changed_files(tools):
+    """Register complete changed-file captures already available from the snapshot.
+
+    Binding facts need the changed definition, not only the caller window.
+    A narrower window of the same file hash is not a conflicting identity.
+    """
+    provider = getattr(tools, "provider", None)
+    view = getattr(tools, "evidence_view", None)
+    snapshot = getattr(tools, "snapshot", None)
+    if provider is None or view is None or snapshot is None:
+        return
+    paths = tuple(dict.fromkeys(path for path in getattr(getattr(tools, "bundle", None), "paths", ()) if str(path).endswith(".py")))
+    if not paths:
+        return
+    from core.intent.observations import collect_observations
+    found, _gaps = collect_observations(provider, snapshot, paths)
+    for obs in found:
+        tools.source_observations.setdefault(obs.id, obs)
+        view.register((obs,))
+
+
 def review_focus(units: list) -> list[str]:
     focus = []
     if any(touches_persistence(unit) for unit in units):
@@ -138,19 +159,42 @@ def review_focus(units: list) -> list[str]:
     return focus
 
 
+def requirement_ids(requirements):
+    return tuple(dict.fromkeys(str(item.get("id")) for item in requirements if isinstance(item, dict) and item.get("id")))
+
+
+def canonical_requirement_reference(reference, requirements):
+    """Bind a unique supplied id. A decorated id such as 'R1 (app.py)' maps once.
+
+    Two matching ids, or none, stay unbound. This does not invent a requirement.
+    """
+    ids = requirement_ids(requirements)
+    if not isinstance(reference, str):
+        return None
+    if reference in ids:
+        return reference
+    hits = [ident for ident in ids if re.search(rf"(?<![A-Za-z0-9_]){re.escape(ident)}(?![A-Za-z0-9_])", reference)]
+    return hits[0] if len(hits) == 1 else None
+
+
 def _assessment_schema(ids, requirements=()):
     common = {"unit_id": (Literal[tuple(ids)], ...),
               "evidence_refs": (tuple[Literal[tuple(ids)], ...], Field(min_length=1, max_length=len(ids)))}
-    if not requirements:
-        common["contract_basis"] = (Literal["source_inference", "test_expectation", "unknown"], ...)
-    # Express outcome/lead coherence in the provider schema as well as Python.
-    positive = create_model("ConsistentChange", __base__=ChangeAssessment, **common,
-                            outcome=(Literal["fix_consistent", "no_regression_identified"], ...), hypothesis=(type(None), ...))
-    regression = create_model("SuspectedViolation", __base__=ChangeAssessment, **common,
-                              outcome=(Literal["potential_regression"], ...), hypothesis=(RegressionLead, ...))
-    unknown = create_model("UnassessedChange", __base__=ChangeAssessment, **common,
-                           outcome=(Literal["unassessed"], ...), hypothesis=(type(None), ...))
-    row = positive | regression | unknown
+    req_ids = requirement_ids(requirements)
+    def variants(name, extra):
+        positive = create_model(name+"Consistent", __base__=ChangeAssessment, **common, **extra,
+                                outcome=(Literal["fix_consistent", "no_regression_identified"], ...), hypothesis=(type(None), ...))
+        regression = create_model(name+"Violation", __base__=ChangeAssessment, **common, **extra,
+                                  outcome=(Literal["potential_regression"], ...), hypothesis=(RegressionLead, ...))
+        unknown = create_model(name+"Unassessed", __base__=ChangeAssessment, **common, **extra,
+                               outcome=(Literal["unassessed"], ...), hypothesis=(type(None), ...))
+        return positive | regression | unknown
+    inferred = {"contract_basis": (Literal["source_inference", "test_expectation", "unknown"], ...)}
+    row = variants("Inferred", inferred)
+    if req_ids:
+        explicit = {"contract_basis": (Literal["explicit_requirement"], ...),
+                    "contract_reference": (Literal[req_ids], ...)}
+        row = variants("Explicit", explicit) | row
     return create_model("ChangeAssessments", __base__=DomainRecord,
                         assessments=(list[row], Field(min_length=len(ids), max_length=len(ids))))
 
@@ -256,6 +300,7 @@ def run_semantic(agent, bundle, tools):
     hypotheses, candidates, outcomes = [], [], []
     leads_by_id = {}
     units_by_lead = {}
+    incompatible_bindings = {}
     attempts = 0
     discovery_attempts = 0
     from core.review.admission import plan_admission
@@ -357,6 +402,14 @@ def run_semantic(agent, bundle, tools):
         selected_questions = [q for q in question_plan if q.unit_id in selected]
         package["impact_context"] = contract_context(
             str(symbol) for uid in selected for symbol in _unit(by_id[uid], "symbols", []))
+        from core.intelligence.call_binding import binding_facts
+        _authenticate_changed_files(tools)
+        package['call_binding_facts'] = binding_facts(
+            tuple(getattr(tools,'source_observations',{}).values()),getattr(getattr(tools,'snapshot',None),'id',''),
+            view=getattr(tools,'evidence_view',None))
+        for fact in package['call_binding_facts']:
+            if fact.get('binding') == 'incompatible' and fact.get('side') == 'head' and fact.get('id'):
+                incompatible_bindings[fact['id']] = fact
         package["review_focus"] = review_focus([by_id[uid] for uid in selected])
         package["structural_context"] = {"snapshot_id": bundle.change_context.get("snapshot_id"),
                                          "changes": bundle.change_context.get("changes", []),
@@ -387,6 +440,11 @@ def run_semantic(agent, bundle, tools):
                 raise ValueError("foreign or duplicate unit identity")
             for row in rows:
                 try:
+                    if isinstance(row, dict) and row.get("contract_basis") == "explicit_requirement":
+                        bound = canonical_requirement_reference(row.get("contract_reference"), bundle.requirements)
+                        if bound is None:
+                            raise ValueError("explicit contract has no supplied requirement authority")
+                        row = {**row, "contract_reference": bound}
                     parsed = ChangeAssessment.model_validate(row)
                     if parsed.unit_id not in parsed.evidence_refs or set(parsed.evidence_refs)-set(selected):
                         raise ValueError("assessment requires its admitted unit reference")
@@ -433,19 +491,35 @@ def run_semantic(agent, bundle, tools):
             assessments.append({"unit_id":uid,"status":"unknown","reason":"model_input_budget" if uid not in by_id else "assessment_unavailable",
                                 "behavioral_delta":"","hypothesis_outcome":"","evidence_refs":[]})
             continue
-        contracts.append({**row.model_dump(mode="json"),"verification_level":"source_assessment_not_execution",
+        unit_path = str(_unit(unit, "path"))
+        open_lead = any(unit_path in {fact.get("path"), fact.get("callee_path")} for fact in incompatible_bindings.values())
+        lead_note = "incompatible call binding remains unresolved"
+        gaps = list(row.missing_evidence)
+        if open_lead and row.outcome in {"fix_consistent", "no_regression_identified"} and lead_note not in gaps:
+            gaps.append(lead_note)
+        withheld = row.outcome in {"fix_consistent", "no_regression_identified"} and bool(gaps)
+        recorded = row.model_dump(mode="json")
+        recorded["missing_evidence"] = gaps
+        contracts.append({**recorded,"verification_level":"source_assessment_not_execution",
             "assessment":DispositionAssessment(work_status="completed",reported_conclusion=row.outcome,
-                protocol_status="valid",evidence_status="valid",disposition="suspected" if row.hypothesis else "unresolved").model_dump(mode="json")})
-        assessments.append({"unit_id":uid,"status":"unknown" if row.outcome=="unassessed" or row.missing_evidence else "inspected",
+                protocol_status="valid",evidence_status="incomplete" if gaps else "valid",
+                disposition="suspected" if row.hypothesis else "unresolved",
+                reason_category="context" if withheld else "unknown",
+                reason_code="structural_lead_unresolved" if open_lead and withheld else "completed_conclusion_withheld" if withheld else "").model_dump(mode="json")})
+        assessments.append({"unit_id":uid,"status":"unknown" if row.outcome=="unassessed" or gaps else "inspected",
                             "behavioral_delta":row.behavioral_delta,"hypothesis_outcome":row.outcome,
-                            "evidence_refs":list(row.evidence_refs),"reason":"; ".join(row.missing_evidence)})
+                            "evidence_refs":list(row.evidence_refs),"reason":"; ".join(gaps)})
         if row.hypothesis is not None and len(hypotheses)<2:
             h = row.hypothesis
-            hypotheses.append(ReviewHypothesis(id=f"H-{len(hypotheses)+1:03d}",bundle_id=bundle.id,file=str(_unit(unit,"path")),symbol=h.symbol,
-                observation=row.behavioral_delta,hypothesis=f"For {h.trigger}, HEAD may {h.suspected.describe()}, violating {row.contract}",
-                why_investigate="Typed suspected violation, not confirmation that an edit occurred",required_evidence=["source"]))
-            leads_by_id[hypotheses[-1].id] = h
-            units_by_lead[hypotheses[-1].id] = unit
+            cause = hashlib.sha256(json.dumps([str(_unit(unit,"path")), h.symbol, h.trigger, h.expected.identity, h.suspected.identity], sort_keys=True).encode()).hexdigest()[:24]
+            if any(existing.root_cause_id == cause for existing in hypotheses):
+                rejections.append({"unit_id": uid, "reason": "duplicate_root_cause", "file": str(_unit(unit, "path"))})
+            else:
+                hypotheses.append(ReviewHypothesis(id=f"H-{len(hypotheses)+1:03d}",bundle_id=bundle.id,file=str(_unit(unit,"path")),symbol=h.symbol,
+                    observation=row.behavioral_delta,hypothesis=f"For {h.trigger}, HEAD may {h.suspected.describe()}, violating {row.contract}",
+                    why_investigate="Typed suspected violation, not confirmation that an edit occurred",root_cause_id=cause,required_evidence=["source"]))
+                leads_by_id[hypotheses[-1].id] = h
+                units_by_lead[hypotheses[-1].id] = unit
         elif row.hypothesis is not None:
             rejections.append({"unit_id": uid, "reason": "regression_investigation_budget",
                                "file": str(_unit(unit, "path"))})

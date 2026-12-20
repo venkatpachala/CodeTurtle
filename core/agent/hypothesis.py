@@ -22,6 +22,7 @@ class ReviewHypothesis:
     symbol: str = ""
     category: str = "correctness"
     why_investigate: str = ""
+    root_cause_id: str = ""
     required_evidence: list[str] = field(default_factory=list)
     confidence: float = 0.5
     evidence_context: EvidenceContext | None = None

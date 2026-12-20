@@ -349,6 +349,8 @@ Return only schema JSON.\nPACKAGE\n"""+json.dumps(transition["package"])
                 "base_observations": [self._view(obs) for obs in observations if obs.revision_side == "base"],
                 "behavioral_examples": build_behavior_context(self.provider, self.snapshot, [candidate.file]),
                 "hints_not_proof": hints}
+            from core.intelligence.call_binding import binding_facts
+            package['call_binding_facts'] = binding_facts(observations,self.snapshot.id,view=self.evidence_view)
             if resolved is not None:
                 package['evidence_context'] = resolved.packet()
             for attempt in (1, 2):
