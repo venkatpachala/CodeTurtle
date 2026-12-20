@@ -256,3 +256,8 @@ def test_native_semantic_discovery_reaches_independent_rule_and_product(ollama_s
     assert result.decision == "REQUEST_CHANGES" and len(result.product_findings) == 1
     assert result.finding_verifications[0].verification_method == "source_rule"
     assert result.finding_verifications[0].verdict == "supported"
+    ledgers=[p['investigation'] for r in result.agent_runs for p in r.get('proof_runs',()) if p.get('investigation')]
+    assert len(ledgers)==1
+    assert ledgers[0]['publication']=='promoted'
+    assert ledgers[0]['verification_ids']==[result.finding_verifications[0].id]
+    assert ledgers[0]['false_rejection']=='not_adjudicated'

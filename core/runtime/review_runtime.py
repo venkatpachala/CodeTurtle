@@ -1200,6 +1200,8 @@ class ReviewRuntime:
                        for c in candidates if c.candidate_id == r.candidate_id and c.bundle_id == run.get('bundle_id')
                        for o in r.evidence_context.origins if o.kind in {'hypothesis','contrast'}]
             run['candidate_origins'] = list({json.dumps(o,sort_keys=True):o for o in (*run.get('candidate_origins', ()), *derived)}.values())
+        from core.review.investigation import finalize
+        finalize(agent_runs,candidates,dropped,source_verifier.records,review_findings)
         result = ReviewResult(
             decision=decision,
             policy_reason=policy_reason,

@@ -170,6 +170,10 @@ def test_role_delivery_cannot_be_forged_by_observation_presence():
     assert not investigation.blocked(row)
 
 
+def test_historical_investigation_must_recapture():
+    from core.review.context_health import replay_context_work
+    with pytest.raises(ValueError,match='authenticated recapture'):
+        replay_context_work(None,{'proof_runs':[{'investigation':{'disposition':'supported'}}]})
 
 @pytest.mark.parametrize('default,binding', [('', 'incompatible'), ('=0', 'compatible')])
 def test_cross_file_binding_propositions_preserve_side_and_default(tmp_path,default,binding):
@@ -229,6 +233,14 @@ def test_two_root_causes_keep_independent_investigations(tmp_path):
     assert len({p['investigation']['id'] for p in result.proof_runs})==2
 
 
+def test_unresolved_obligations_reach_existing_context_health(tmp_path):
+    from core.review.context_health import context_obligations
+    bundle,tools=pinned_tools(tmp_path)
+    run={'bundle_id':bundle.id,'proof_runs':[{'investigation':{'snapshot_id':tools.snapshot.id,'id':'INV-test',
+        'hypothesis_id':'H-001','root_cause_id':'root','obligations':[dict(role='caller',required=True,status='available_uninspected',side='head')]}}]}
+    rows=context_obligations(tools.snapshot,SimpleNamespace(assessments=[]),[run])
+    row=next(r for r in rows if r['operation']=='hypothesis_investigation')
+    assert row['status']=='unresolved' and row['hypothesis_id']=='H-001'
 
 
 def test_pressure_does_not_expand_request_budget(tmp_path,monkeypatch):

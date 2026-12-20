@@ -96,6 +96,17 @@ def context_obligations(snapshot, inspection, runs, *, queries=(), semantic_gaps
                 reason=question.get('reason','required_question_unresolved'),bundle_id=run.get('bundle_id'),
                 question_id=q.get('id',''),unit_id=q.get('unit_id',''),path=q.get('path',''),
                 symbol=q.get('symbol',''),role=q.get('role',''),question=q))
+        for proof in run.get('proof_runs', ()):
+            investigation=proof.get('investigation',{})
+            for item in investigation.get('obligations', ()):
+                if not item.get('required'):continue
+                status=item.get('status','unresolved')
+                if not snapshot or investigation.get('snapshot_id')!=snapshot.id:status='unavailable'
+                if status not in STATUSES:status='unresolved'
+                rows.append(obligation(snapshot,'hypothesis_investigation',side=item.get('side','comparison'),
+                    status=status,reason=item.get('reason') or investigation.get('reason','investigation_unresolved'),
+                    bundle_id=run.get('bundle_id'),hypothesis_id=investigation.get('hypothesis_id'),
+                    root_cause_id=investigation.get('root_cause_id'),role=item.get('role'),investigation_id=investigation.get('id')))
         for assessment in run.get('contract_assessments', ()):
 
             for gap in assessment.get('missing_evidence', ()):
@@ -145,6 +156,8 @@ def replay_context_work(tools, record):
     Checkpoint checksums bind bytes, not the truth of recorded work. Non-replayable
     omissions cause normal bundle recapture. No model/provider calls occur here.
     """
+    if any(p.get('investigation') for p in record.get('proof_runs',())):
+        raise ValueError('hypothesis investigation requires authenticated recapture')
     if record.get('context_questions') is not None:
         from core.review.context_selection import validate_question_records
         if not validate_question_records(tools,record):
