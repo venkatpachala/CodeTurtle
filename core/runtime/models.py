@@ -271,6 +271,15 @@ class ReviewResult:
                         next(r for r in self.requirements if r.id == ref).acceptance_criterion == checked.claim.invariant
                         for ref in checked.behavior.requirement_refs):
                         raise ValueError("behavior authority does not bind the exact requirement")
+            if checked.execution_check is not None:
+                from core.review.behavioral_execution import CheckSpec
+                spec=CheckSpec.model_validate(checked.execution_check['spec'])
+                if spec.review_id!=self.run_id:raise ValueError('execution belongs to another review')
+                if spec.expectation_ref is not None:
+                    ref=spec.expectation_ref
+                    req=next((r for r in self.requirements if r.id==ref.requirement_id and checked.claim.file in r.paths and r.acceptance_criterion==checked.claim.invariant),None)
+                    source=next((s for s in self.intent_sources if s.id==ref.source_id and s.content_hash==ref.source_hash and s.authority_level=='authoritative' and ref.requirement_id in s.trusted_for),None)
+                    if req is None or source is None or source.id not in req.source_refs:raise ValueError('execution expectation lacks original authority')
             if checked.contract_check is not None:
                 contract=checked.contract_check
                 if not any(r.id==contract.requirement_id and r.acceptance_criterion==contract.requirement_text for r in self.requirements):

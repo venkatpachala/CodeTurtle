@@ -130,7 +130,7 @@ class DispositionAssessment(DomainRecord):
     reported_conclusion: str | None = Field(default=None, max_length=100)
     protocol_status: Literal["not_checked", "valid", "parse_invalid", "schema_invalid", "relational_invalid", "unknown"] = "not_checked"
     evidence_status: Literal["not_checked", "valid", "invalid", "incomplete", "unknown"] = "not_checked"
-    semantic_check: Literal["not_established", "bounded_supported", "bounded_refuted", "unknown"] = "not_established"
+    semantic_check: Literal["not_established", "bounded_supported", "bounded_refuted", "executed_scoped", "unknown"] = "not_established"
     disposition: Literal["suspected", "source_supported", "refuted", "unresolved", "invalid", "deferred", "not_reached", "unknown"] = "unknown"
     reason_category: Literal["parse", "schema", "relational", "citation", "snapshot", "claim", "context", "budget", "provider", "internal", "unsupported", "legacy", "unknown"] = "unknown"
     reason_code: str = ""
@@ -202,7 +202,7 @@ class FindingDecision(DomainRecord):
     supporting_citations: tuple[SourceCitation, ...] = Field(max_length=8)
     counter_citations: tuple[SourceCitation, ...] = Field(max_length=8)
     missing_evidence: tuple[NonBlank, ...] = Field(max_length=12)
-    refutation_basis: Literal["none", "head_guard", "unreachable_trigger", "equivalent_behavior", "preexisting_failure"] = "none"
+    refutation_basis: Literal["none", "head_guard", "unreachable_trigger", "equivalent_behavior", "preexisting_failure", "scoped_execution"] = "none"
 
     @model_validator(mode="after")
     def conclusive_requires_evidence(self) -> FindingDecision:
@@ -316,9 +316,10 @@ class FindingVerificationRecord(DomainRecord):
     attempts: tuple[VerificationAttempt, ...] = ()
     hints: tuple[str, ...] = ()
     prompt_version: NonBlank
-    verification_method: Literal["model", "source_rule", "source_heuristic"] = "model"
+    verification_method: Literal["model", "source_rule", "source_heuristic", "isolated_execution"] = "model"
     source_rule_id: str = ""
     contract_check: PureContractCheck | None = None
+    execution_check: dict[str, JsonValue] | None = None
     behavior: BehavioralClaim | None = None
     assessment: DispositionAssessment | None = None
     raw_claim_sha256: ContentHash | None = None
@@ -330,7 +331,14 @@ class FindingVerificationRecord(DomainRecord):
 
     @model_validator(mode="after")
     def validate_outcome(self) -> FindingVerificationRecord:
+        if self.verification_method=='isolated_execution':
+            if self.execution_check is None or self.attempts or self.contract_check or self.heuristic_check or self.source_rule_id:
+                raise ValueError('isolated execution requires its own receipt, never model/rule provenance')
+            if self.execution_check.get('classification') in ('unavailable','deferred','inconclusive') and (self.verdict!='unresolved' or self.decision is not None):raise ValueError('incomplete execution cannot be conclusive')
+            if self.verdict!='unresolved' and self.execution_check.get('verdict')!=self.verdict:raise ValueError('execution disposition mismatch')
+        elif self.execution_check is not None:raise ValueError('execution receipt requires executable method')
         if self.assessment:
+            if self.assessment.semantic_check=='executed_scoped' and self.verification_method!='isolated_execution':raise ValueError('execution status requires an executable method')
             expected_work = "completed" if self.status == "completed" else "deferred" if self.status == "budget_exhausted" else "failed"
             expected_final = "source_supported" if self.verdict == "supported" else "refuted" if self.verdict == "refuted" else "unresolved" if self.status == "completed" or self.status in {"provider_error","internal_error","context_unavailable"} else "deferred" if self.status == "budget_exhausted" else "invalid"
             if self.assessment.work_status != expected_work or self.assessment.disposition != expected_final:
@@ -390,6 +398,7 @@ class FindingVerificationRecord(DomainRecord):
     def evidence_level(self):
         if self.assessment is None:
             return "legacy_unknown"
+        if self.verification_method=='isolated_execution':return 'scoped_execution_with_authorized_expectation' if self.verdict!='unresolved' else 'scoped_execution_unresolved'
         return "bounded_source_rule" if self.verification_method == "source_rule" else "source_heuristic" if self.verification_method == "source_heuristic" else "bounded_transition_model_contract" if self.contract_check else "source_supported"
 
     def validate_current(self, observations):
@@ -436,6 +445,20 @@ class FindingVerificationRecord(DomainRecord):
         self.validate_sources(observations)
 
     def validate_sources(self, observations: dict[str, SourceObservation]) -> None:
+        if self.execution_check is not None:
+            from core.review.behavioral_execution import CheckSpec,validate_execution_receipt
+            spec=CheckSpec.model_validate(self.execution_check['spec'])
+            if spec.target_path!=self.claim.file or spec.symbol!=self.claim.symbol:
+                raise ValueError('execution target differs from claim')
+            if spec.claim_fingerprint!=self.claim.fingerprint or spec.snapshot_id!=self.snapshot_id:
+                raise ValueError('execution does not bind recorded claim/snapshot')
+            for side,revision,file_hash in (('base',spec.base_revision,spec.base_file_sha256),('head',spec.head_revision,spec.head_file_sha256)):
+                if not any(o.path==spec.target_path and o.snapshot_id==spec.snapshot_id and o.revision_side==side and o.revision_sha==revision and o.file_sha256==file_hash for o in observations.values()):raise ValueError('execution source identity is unavailable')
+            expected_hypotheses=self.behavior.hypothesis_refs if self.behavior and self.behavior.hypothesis_refs else (self.candidate_id,self.claim.fingerprint)
+            if spec.hypothesis_id not in expected_hypotheses:raise ValueError('execution hypothesis identity mismatch')
+            if self.verdict!='unresolved' or self.execution_check.get('classification') not in ('unavailable','deferred'):
+                validate_execution_receipt(self.execution_check,self.claim,self.snapshot_id)
+            if self.verdict!='unresolved' and (spec.expected is None or spec.expectation_ref is None):raise ValueError('conclusive execution requires expectation authority')
         for ref in self.observation_refs:
             if ref not in observations or observations[ref].snapshot_id != self.snapshot_id:
                 raise ValueError("verification references missing or foreign snapshot observations")
@@ -502,4 +525,5 @@ class FindingVerificationRecord(DomainRecord):
         from core.verification.source_verifier import validate_finding_decision
         from core.runtime.models import Candidate
         validate_finding_decision(self.decision,Candidate(bundle_id="record-recheck",**self.claim.model_dump(mode="json")),permitted,(),
-                                  require_comparison=self.prompt_version=='finding-source-v8-owned-identity' and self.verification_method=='model')
+                                  require_comparison=self.prompt_version=='finding-source-v8-owned-identity' and self.verification_method=='model',
+                                  execution_authorized=self.verification_method=='isolated_execution')

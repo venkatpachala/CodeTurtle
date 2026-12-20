@@ -32,7 +32,9 @@ def _is_test(path: str) -> bool:
 
 
 def validate_finding_decision(decision: FindingDecision, candidate: Candidate,
-                              observations: dict[str, SourceObservation], gaps: tuple[str, ...], *, require_comparison=False) -> None:
+                              observations: dict[str, SourceObservation], gaps: tuple[str, ...], *, require_comparison=False, execution_authorized=False) -> None:
+    if decision.refutation_basis=='scoped_execution' and not execution_authorized:
+        raise ValueError('execution counterevidence requires authenticated runner receipt')
     if decision.checked_trigger != candidate.violating_condition.strip():
         raise ValueError("verification must address the exact claimed trigger")
     support = [(citation, citation.validate_against(observations)) for citation in decision.supporting_citations]
@@ -127,8 +129,9 @@ class SourceFindingVerifier:
                  generation_metadata: Callable[[], dict] = lambda: {},
                  source_rules: bool = False,
                  contract_complete: Callable[[str], str] | None = None,
-                 requirement_origins: dict | None = None, evidence_view=None):
+                 requirement_origins: dict | None = None, evidence_view=None, executable_verifier=None):
         self.provider, self.snapshot = provider, snapshot
+        self.executable_verifier=executable_verifier
         self.complete, self.budget = complete, budget
         self.context_paths = context_paths or (lambda candidate, bundle: (candidate.file,))
         self.generation_metadata = generation_metadata
@@ -275,6 +278,40 @@ class SourceFindingVerifier:
             if gaps:
                 reason = "; ".join(gaps)
                 return "UNCERTAIN"
+            if self.executable_verifier is not None:
+                from core.domain.observations import SourceCitation
+                service=self.executable_verifier
+                try:spec=service.admit(candidate,self.evidence_view)
+                except (ValueError,InputError,UnicodeError):
+                    common['hints']+=('execution_unsupported_existing_source_verification_retained',)
+                else:
+                    if service.executions>=service.max_checks:
+                        status,reason='budget_exhausted','approved execution check budget exhausted'
+                        return 'UNCERTAIN'
+                    check=service.execute(spec,self.provider,self.snapshot,deadline=self.budget.started+self.budget.max_wall_seconds)
+                    common['execution_check']=check;method='isolated_execution'
+                    verdict=check['verdict'];reason=check['reason']
+                    status='context_unavailable' if check['classification']=='unavailable' else 'budget_exhausted' if check['classification']=='deferred' else 'completed'
+                    if verdict=='unresolved':return 'UNCERTAIN'
+                    # Scope citations to the exact authenticated function; whole-file
+                    # counterevidence may include unrelated helper definitions.
+                    citations=[]
+                    for o in observations:
+                        if o.path!=candidate.file or o.status!='success':continue
+                        function=function_at(o.text,candidate.symbol)
+                        if function is None:continue
+                        first,last=function.lineno,function.end_lineno
+                        citations.append(SourceCitation(observation_id=o.id,
+                            start_line=o.start_line+first-1,end_line=o.start_line+last-1,
+                            quote='\n'.join(o.text.splitlines()[first-1:last])))
+                    citations=tuple(citations)
+                    decision=FindingDecision(verdict=verdict,checked_trigger=candidate.violating_condition.strip(),
+                        rationale=reason,path_analysis='Executed the identical admitted invocation on pinned BASE/HEAD; scoped to this input.',
+                        supporting_citations=citations if verdict=='supported' else (),counter_citations=citations if verdict=='refuted' else (),
+                        missing_evidence=(),refutation_basis='scoped_execution' if verdict=='refuted' else 'none')
+                    validate_finding_decision(decision,candidate,{o.id:o for o in observations},gaps,execution_authorized=True)
+                    assessment=disposition_for('completed',verdict,protocol='valid',evidence='valid').model_copy(update={'semantic_check':'executed_scoped'})
+                    return 'VERIFIED' if verdict=='supported' else 'DISPROVED'
             if self.source_rules:
                 from core.verification.none_len_contract import RULE_ID, verify_none_len
                 rule_decision = verify_none_len(candidate, observations)

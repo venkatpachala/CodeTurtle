@@ -225,6 +225,7 @@ class ReviewRuntime:
         graphify_client: Any = None,
         rule_engine: Optional[Callable[..., List[Candidate]]] = None,
         agent: Any = None,
+        executable_verifier: Any = None,
     ):
         self.llm = llm
         # Kept separate because verification uses a tiny classification call,
@@ -239,6 +240,7 @@ class ReviewRuntime:
         self.graphify_client = graphify_client
         self.rule_engine = rule_engine
         self.agent = agent
+        self.executable_verifier = executable_verifier
         self.stage_errors: List[StageOutcome] = []
         self.budget = ReviewBudget()
         self.verification_usage: List[Dict[str, Any]] = []
@@ -898,6 +900,7 @@ class ReviewRuntime:
         source_verifier = SourceFindingVerifier(verification_inputs, verification_snapshot,
             structured_completion, self.budget, finding_context_paths, lambda: finding_generation_metadata,
             source_rules=self.finding_source_rules and not static_only, contract_complete=native_contract_check,
+            executable_verifier=None if static_only else self.executable_verifier,
             requirement_origins={r.id:r.requirement for r in requirement_runs}, evidence_view=evidence_view)
 
         def verify_completion(prompt: str) -> str:
@@ -1150,7 +1153,7 @@ class ReviewRuntime:
                         content_hash=observation.excerpt_sha256, revision_sha=observation.revision_sha,
                         revision_side=observation.revision_side, observation_refs=(observation.id,),
                         supports_claim_refs=(finding.id,),
-                        limitations=(f"Verification basis: {record.evidence_level}; no execution or general proof.",)))
+                        limitations=((f"Verification basis: {record.evidence_level}; actual execution scoped to admitted inputs, not general proof." if record.verification_method=="isolated_execution" else f"Verification basis: {record.evidence_level}; no execution or general proof."),)))
                     finding.evidence_ids.append(eid)
         unresolved.extend({"requirement_id": item.requirement_id, "reason": item.reason}
                           for item in requirement_assessments if item.status in {"unverified", "not_assessed"})
@@ -1203,6 +1206,7 @@ class ReviewRuntime:
         from core.review.investigation import finalize
         finalize(agent_runs,candidates,dropped,source_verifier.records,review_findings)
         result = ReviewResult(
+            **({'run_id':self.executable_verifier.review_id} if self.executable_verifier is not None else {}),
             decision=decision,
             policy_reason=policy_reason,
             comments=comments,
