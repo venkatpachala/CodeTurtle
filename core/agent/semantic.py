@@ -494,11 +494,24 @@ def run_semantic(agent, bundle, tools):
                                 "behavioral_delta":"","hypothesis_outcome":"","evidence_refs":[]})
             continue
         unit_path = str(_unit(unit, "path"))
+        unit_symbols = {str(symbol) for symbol in _unit(unit, "symbols", [])}
         open_lead = any(unit_path in {fact.get("path"), fact.get("callee_path")} for fact in incompatible_bindings.values())
+        behavior_conflict = False
+        for group in bundle.change_context.get("behavioral_examples") or []:
+            if group.get("path") != unit_path:
+                continue
+            for fact in group.get("examples") or []:
+                if unit_symbols and str(fact.get("symbol") or "") not in unit_symbols:
+                    continue
+                if fact.get("base") != fact.get("head"):
+                    behavior_conflict = True
         lead_note = "incompatible call binding remains unresolved"
+        sample_note = "sampled behavior difference remains unresolved"
         gaps = list(row.missing_evidence)
         if open_lead and row.outcome in {"fix_consistent", "no_regression_identified"} and lead_note not in gaps:
             gaps.append(lead_note)
+        if behavior_conflict and row.outcome in {"fix_consistent", "no_regression_identified"} and sample_note not in gaps:
+            gaps.append(sample_note)
         withheld = row.outcome in {"fix_consistent", "no_regression_identified"} and bool(gaps)
         recorded = row.model_dump(mode="json")
         recorded["missing_evidence"] = gaps
@@ -507,7 +520,7 @@ def run_semantic(agent, bundle, tools):
                 protocol_status="valid",evidence_status="incomplete" if gaps else "valid",
                 disposition="suspected" if row.hypothesis else "unresolved",
                 reason_category="context" if withheld else "unknown",
-                reason_code="structural_lead_unresolved" if open_lead and withheld else "completed_conclusion_withheld" if withheld else "").model_dump(mode="json")})
+                reason_code="structural_lead_unresolved" if (open_lead or behavior_conflict) and withheld else "completed_conclusion_withheld" if withheld else "").model_dump(mode="json")})
         assessments.append({"unit_id":uid,"status":"unknown" if row.outcome=="unassessed" or gaps else "inspected",
                             "behavioral_delta":row.behavioral_delta,"hypothesis_outcome":row.outcome,
                             "evidence_refs":list(row.evidence_refs),"reason":"; ".join(gaps)})

@@ -64,6 +64,51 @@ def test_tuple_and_list_outputs_retain_distinct_python_types():
     assert fact["head"]["value"] == "[None]"
 
 
+def test_changed_comparison_constant_adds_its_boundary_without_a_label():
+    before = 'def can_register(age):\n    return age >= 18\n'
+    after = 'def can_register(age):\n    return age > 18\n'
+    fact = compare_pure(before, after)[0]
+    assert fact["inputs"] == {"age": 18}
+    assert fact["base"]["value"] == "True" and fact["head"]["value"] == "False"
+    inverse = compare_pure(after, before)[0]
+    assert inverse["inputs"] == {"age": 18}
+    assert inverse["base"]["value"] == "False" and inverse["head"]["value"] == "True"
+    assert "defect" not in fact and "expected" not in fact
+
+
+def test_changed_equality_and_null_predicates_supply_their_own_inputs():
+    renamed = compare_pure(
+        'def named(value):\n    return value == "Ada"\n',
+        'def named(value):\n    return value == "Eve"\n')[0]
+    assert renamed["inputs"] == {"value": "Ada"}
+    assert renamed["base"]["value"] != renamed["head"]["value"]
+    null = compare_pure(
+        'def allow(age):\n    return age >= 18\n',
+        'def allow(age):\n    return age is not None\n', max_facts=20)
+    assert any(fact["inputs"] == {"age": None} for fact in null)
+    assert any(fact["base"]["value"] != fact["head"]["value"] or fact["base"]["kind"] != fact["head"]["kind"] for fact in null)
+
+
+def test_identical_predicate_does_not_become_equivalence(tmp_path):
+    from core.intelligence.behavior import analyze_behavior_context
+    from core.input.snapshot import GitSnapshotProvider
+    from tests.test_input_snapshot import git
+    source = 'def can_register(age):\n    return age >= 18\n'
+    assert compare_pure(source, source) == []
+    git(tmp_path, 'init')
+    git(tmp_path, 'config', 'user.name', 'behavior probe')
+    git(tmp_path, 'config', 'user.email', 'probe@invalid')
+    (tmp_path / 'app.py').write_text(source)
+    git(tmp_path, 'add', '.')
+    git(tmp_path, 'commit', '-m', 'base')
+    base = git(tmp_path, 'rev-parse', 'HEAD')
+    git(tmp_path, 'commit', '--allow-empty', '-m', 'head')
+    provider = GitSnapshotProvider(tmp_path)
+    status = analyze_behavior_context(provider, provider.resolve(base), ['app.py'])[0]
+    assert status["status"] == "no_sampled_difference"
+    assert "not equivalence" in status["reason"]
+
+
 def test_ordered_comparison_samples_both_operands_as_integers():
     facts = compare_pure("def ready(a, b):\n    return a >= b", "def ready(a, b):\n    return a > b")
     assert facts and all(type(v) is int for f in facts for v in f["inputs"].values())

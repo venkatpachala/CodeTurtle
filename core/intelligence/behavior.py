@@ -103,7 +103,59 @@ def _functions(text):
     return functions
 
 
-def _domains(parameters, expressions):
+def _constant_neighborhood(node):
+    """Inputs around one authenticated predicate constant. Not an expected label."""
+    if not isinstance(node, ast.Constant):
+        return []
+    value = node.value
+    if type(value) is bool:
+        return [value]
+    if type(value) is int and abs(value) <= 1_000_000:
+        return [item for item in (value - 1, value, value + 1) if abs(item) <= 1_000_000]
+    if value is None:
+        return [None]
+    if type(value) is str and len(value) <= 256:
+        return [value]
+    return []
+
+
+def _predicates(expression, name):
+    rows = []
+    for node in ast.walk(expression):
+        if not isinstance(node, ast.Compare) or len(node.ops) != 1 or len(node.comparators) != 1:
+            continue
+        parts = (node.left, node.comparators[0])
+        if not any(isinstance(part, ast.Name) and part.id == name for part in parts):
+            continue
+        def describe(part):
+            if isinstance(part, ast.Name):
+                return ("name", part.id)
+            if isinstance(part, ast.Constant) and type(part.value) in {int, str, bool, type(None)}:
+                return ("const", part.value)
+            return ("other",)
+        rows.append((type(node.ops[0]).__name__, describe(parts[0]), describe(parts[1])))
+    return tuple(rows)
+
+
+def _changed_predicate_values(name, expressions):
+    if len(expressions) != 2 or _predicates(expressions[0], name) == _predicates(expressions[1], name):
+        return []
+    values = []
+    for expression in expressions:
+        for node in ast.walk(expression):
+            if not isinstance(node, ast.Compare) or len(node.ops) != 1 or len(node.comparators) != 1:
+                continue
+            parts = (node.left, node.comparators[0])
+            if not any(isinstance(part, ast.Name) and part.id == name for part in parts):
+                continue
+            for part in parts:
+                for value in _constant_neighborhood(part):
+                    if value not in values:
+                        values.append(value)
+    return values[:6]
+
+
+def _domains(parameters, expressions, coverage=None):
     strings,numbers,sequences=set(),set(),set()
     for expression in expressions:
         for node in ast.walk(expression):
@@ -115,8 +167,28 @@ def _domains(parameters, expressions):
                 numbers.update(n.id for n in (node.left, *node.comparators) if isinstance(n, ast.Name))
             if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub):
                 numbers.update(n.id for n in (node.left, node.right) if isinstance(n, ast.Name))
-    return [["","a","é","🙂"] if p in strings else [[],["a"],["a","b","c","d"]] if p in sequences
-            else [0,1,2,3] if p in numbers else [None,False,0,1,"","a","é",[],["a","b"]] for p in parameters]
+    seeds = {name: _changed_predicate_values(name, expressions) for name in parameters}
+    if coverage is not None:
+        coverage["boundary_coverage"] = "predicate_constants" if any(seeds.values()) else "fixed_domain"
+    domains = []
+    for parameter in parameters:
+        base = (["","a","é","🙂"] if parameter in strings else [[],["a"],["a","b","c","d"]] if parameter in sequences
+                else [0,1,2,3] if parameter in numbers else [None,False,0,1,"","a","é",[],["a","b"]])
+        extra = []
+        for value in seeds.get(parameter, ()):
+            if value in base or value in extra:
+                continue
+            if parameter in sequences:
+                continue
+            if parameter in strings and type(value) is not str:
+                continue
+            if parameter in numbers and parameter not in strings and type(value) not in {int, type(None)}:
+                continue
+            if parameter not in strings and parameter not in numbers and parameter not in sequences and type(value) not in {int, str, bool, type(None)}:
+                continue
+            extra.append(value)
+        domains.append(base + extra)
+    return domains
 
 
 def compare_pure(before: str, after: str, *, max_samples=100, max_facts=4, analysis_status=None) -> list[dict]:
@@ -129,9 +201,10 @@ def compare_pure(before: str, after: str, *, max_samples=100, max_facts=4, analy
     for name in sorted(old.keys() & new.keys())[:8]:
         left,right=old[name],new[name]
         if left[2]!=right[2] or ast.dump(left[1])==ast.dump(right[1]): continue
-        domains = _domains(left[2],(left[1],right[1]))
+        coverage = {}
+        domains = _domains(left[2],(left[1],right[1]), coverage)
         emit("behavior.sampling", symbol=name, domains=domains, max_samples=max_samples, max_facts=max_facts,
-             boundary_coverage="unknown", method="bounded_ast_not_execution")
+             boundary_coverage=coverage.get("boundary_coverage", "fixed_domain"), method="bounded_ast_not_execution")
         for sample,values in enumerate(product(*domains)):
             if sample>=max_samples or len(facts)>=max_facts: break
             bindings=dict(zip(left[2],values))
