@@ -17,8 +17,10 @@ from core.runtime.models import ReviewResult
 def review_config() -> dict:
     from config import settings
     config = {"provider": settings.llm_backend,
-            "model": os.environ.get("OPENAI_MODEL", "gpt-4o-mini") if settings.llm_backend == "openai" else settings.ollama_model,
-            "context_tokens": settings.ollama_context_tokens,
+            "model": (os.environ.get("OPENAI_MODEL") or settings.openai_model) if settings.llm_backend == "openai" else settings.ollama_model,
+            "context_tokens": settings.ollama_context_tokens if settings.llm_backend == "ollama" else None,
+            "context_character_limit": settings.context_character_limit,
+            "retrieval_profile": settings.retrieval_profile,
             "rules": settings.rules_enabled, "verification": settings.verification_enabled,
             "endpoint_fingerprint": digest(settings.ollama_base_url) if settings.llm_backend == "ollama" else None}
     if settings.graphify_enabled and settings.graphify_snapshot_artifact_dir:

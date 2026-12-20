@@ -1256,7 +1256,7 @@ def _provenance(agent: Any, identity=None) -> dict:
         dirty = None
     import os
     records = list(getattr(agent, "usage_records", []) or [])
-    model = records[-1]["model"] if records else (os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
+    model = records[-1]["model"] if records else ((os.environ.get("OPENAI_MODEL") or settings.openai_model)
         if settings.llm_backend == "openai" else settings.ollama_model)
     protocol = getattr(agent, "discovery_protocol", "custom")
     return {"reviewer_commit": commit, "dirty": dirty, "reviewer_identity": identity,

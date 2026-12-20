@@ -100,7 +100,8 @@ class AIGateway:
             raise ValueError(f"Unsupported LLM backend: {backend}")
         if backend == "openai":
             import os
-            model = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
+            from config import settings
+            model = os.environ.get("OPENAI_MODEL") or settings.openai_model
             for entry in self.model_registry.values():
                 entry.update(provider="openai", model=model)
 
@@ -135,6 +136,9 @@ class AIGateway:
         if structured_output is not None and response_schema is not None:
             raise ValueError("choose parsed structured_output or raw response_schema")
         provider, model = self._get_provider(capability)
+        if provider.__name__.endswith("openai_provider"):
+            # A second transmission would reserve and spend again. Fail the attempt instead.
+            attempt_limit = 1
         prepared=None
         if callable(getattr(provider,'prepare',None)) and callable(getattr(provider,'invoke_prepared',None)):
             prepared=provider.prepare(prompt,temperature,max_tokens,model,

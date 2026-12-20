@@ -19,6 +19,18 @@ class Settings(BaseSettings):
     ollama_model: str = "qwen2.5:7b"
     ollama_base_url: str = "http://localhost:11434"
     ollama_context_tokens: int = Field(default=8192, ge=1024, le=32768)
+    # OpenAI is explicit. Defaults preserve the existing 22_000-character pack.
+    openai_model: str = "gpt-6.2-sol"
+    openai_reasoning_effort: str = "low"
+    openai_timeout_seconds: int = Field(default=180, ge=1, le=600)
+    openai_spend_lane: str = "sol_baseline"
+    openai_spend_limit_nano: int = 370_000_000
+    openai_qualification_limit_nano: int = 20_000_000
+    openai_sol_baseline_limit_nano: int = 250_000_000
+    openai_sol_graph_limit_nano: int = 100_000_000
+    context_character_limit: int = Field(default=22000, ge=1000, le=200_000)
+    # auto follows graphify_enabled. lexical and graph_assisted are explicit profiles.
+    retrieval_profile: str = "auto"
 
     @field_validator("ollama_model", "ollama_base_url", "llm_backend", mode="before")
     @classmethod

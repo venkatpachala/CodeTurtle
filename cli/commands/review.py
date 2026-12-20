@@ -190,7 +190,7 @@ class ReviewPipeline:
 
             model_name, model_source = _ollama_model_and_source()
             if settings.llm_backend == "openai":
-                model_name = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
+                model_name = os.environ.get("OPENAI_MODEL") or settings.openai_model
                 model_source = "OPENAI_MODEL or default"
             if model_name:
                 settings.ollama_model = model_name
