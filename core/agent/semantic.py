@@ -300,6 +300,7 @@ def run_semantic(agent, bundle, tools):
     hypotheses, candidates, outcomes = [], [], []
     leads_by_id = {}
     units_by_lead = {}
+    assessments_by_lead = {}
     incompatible_bindings = {}
     attempts = 0
     discovery_attempts = 0
@@ -524,21 +525,22 @@ def run_semantic(agent, bundle, tools):
         assessments.append({"unit_id":uid,"status":"unknown" if row.outcome=="unassessed" or gaps else "inspected",
                             "behavioral_delta":row.behavioral_delta,"hypothesis_outcome":row.outcome,
                             "evidence_refs":list(row.evidence_refs),"reason":"; ".join(gaps)})
-        if row.hypothesis is not None and len(hypotheses)<2:
+        if row.hypothesis is not None:
             h = row.hypothesis
             cause = hashlib.sha256(json.dumps([str(_unit(unit,"path")), h.symbol, h.trigger, h.expected.identity, h.suspected.identity], sort_keys=True).encode()).hexdigest()[:24]
             if any(existing.root_cause_id == cause for existing in hypotheses):
-                rejections.append({"unit_id": uid, "reason": "duplicate_root_cause", "file": str(_unit(unit, "path"))})
+                rejections.append({"unit_id": uid, "reason": "duplicate_root_cause", "root_cause_id":cause, "file": str(_unit(unit, "path"))})
+            elif len(hypotheses)>=2:
+                rejections.append({"unit_id":uid,"reason":"regression_investigation_budget","root_cause_id":cause,"file":str(_unit(unit,"path"))})
             else:
                 hypotheses.append(ReviewHypothesis(id=f"H-{len(hypotheses)+1:03d}",bundle_id=bundle.id,file=str(_unit(unit,"path")),symbol=h.symbol,
                     observation=row.behavioral_delta,hypothesis=f"For {h.trigger}, HEAD may {h.suspected.describe()}, violating {row.contract}",
                     why_investigate="Typed suspected violation, not confirmation that an edit occurred",root_cause_id=cause,required_evidence=["source"]))
                 leads_by_id[hypotheses[-1].id] = h
                 units_by_lead[hypotheses[-1].id] = unit
-        elif row.hypothesis is not None:
-            rejections.append({"unit_id": uid, "reason": "regression_investigation_budget",
-                               "file": str(_unit(unit, "path"))})
+                assessments_by_lead[hypotheses[-1].id] = row
 
+    from core.review import investigation
     evidence = []
     proof_repair_available = True
     for hyp in hypotheses:
@@ -554,7 +556,7 @@ def run_semantic(agent, bundle, tools):
         if getattr(tools, "supports_scoped_source", False):
             for side, key in (("base", "old_start_line"), ("head", "start_line")):
                 anchor = _unit(unit, key, 0) or _unit(unit, "start_line", 1)
-                result = tools.read_source(hyp.file, symbol=hyp.symbol, side=side, anchor=anchor)
+                result = investigation.source_window(tools,hyp.file,hyp.symbol,side,anchor)
                 observe_context("context.retrieved", [result], bundle_id=bundle.id,
                                 hypothesis_id=hyp.id, path=hyp.file, side=side, query_kind="read_source")
                 item = {"id": f"EV-{bundle.id}-{len(calls)+1:03d}", "hypothesis_id": hyp.id,
@@ -578,7 +580,7 @@ def run_semantic(agent, bundle, tools):
             allowed = tuple(dict.fromkeys((hyp.file, *[p for r in bundle.requirements if hyp.file in r.get('paths', ()) for p in (*r.get('paths', ()), *r.get('context_paths', ()))], *lexical_paths)))
             from core.intent.observations import collect_observations
             additional, additional_gaps = collect_observations(view.provider, view.snapshot,
-                tuple(p for p in allowed if p != hyp.file), max_chars=6000)
+                tuple(p for p in allowed if p != hyp.file and not all(any(o.revision_side==side and view.complete_capture(o,(p,)) for o in investigation.authenticated_sources(tools,p)) for side in ('base','head'))), max_chars=6000)
             view.register(additional)
             tools.source_observations.update({o.id:o for o in additional})
             hyp.evidence_context = view.context(allowed, bundle_id=bundle.id, origin_id=hyp.id, requirement_paths=(hyp.file,),
@@ -589,13 +591,18 @@ def run_semantic(agent, bundle, tools):
         evidence.extend(relevant)
         record["spans"] = [{key: value for key, value in span.items() if key != "text"} for span in spans]
         has_both_sides = {span["side"] for span in spans} == {"base", "head"}
+        ledger=investigation.prepare(hyp,lead,assessments_by_lead[hyp.id],tools,bundle,selected_questions,resolved)
+        record['investigation']=ledger
         proof_protocol = "not_checked"
         try:
             if resolved is not None and not resolved.complete:
                 raise ValueError("required evidence transport incomplete")
+            if any(o['role']=='expectation_authority' and o['required'] and o['status']=='unavailable' for o in ledger['obligations']):
+                raise ValueError("original requirement authority unavailable")
             schema = span_proof_schema(spans)
             package={"hypothesis_id":hyp.id,"path":hyp.file,"trigger":lead.trigger,"expected":lead.expected.model_dump(),
                      "suspected":lead.suspected.model_dump(),"source_spans":spans}
+            package["investigation"] = investigation.packet(ledger)
             package["behavioral_examples"] = [item for item in bundle.change_context.get("behavioral_examples", []) if item["path"] == hyp.file]
             package["contract_context"] = contract_context([lead.symbol])
             if resolved is not None:
@@ -620,24 +627,29 @@ def run_semantic(agent, bundle, tools):
             proof = resolve_span_proof(answer, spans)
             proof_protocol = "valid"
             head_code = validate_transition(proof, lead, hyp.file, relevant)
+            investigation.inspect_guard(ledger,hyp,lead,tools,head_code)
+            typed=DispositionAssessment(work_status="completed",reported_conclusion=proof.conclusion,
+                protocol_status="valid",evidence_status="valid" if head_code else "not_checked",
+                disposition="source_supported" if head_code else "unresolved")
+            investigation.delivered_roles(ledger,tools)
+            disposition=investigation.conclude(ledger,proof,typed,spans=spans,validated_support=head_code is not None)
+            if disposition!='supported':head_code=None
             if head_code is not None:
                 candidates.append(Candidate(bundle_id=bundle.id,file=hyp.file,symbol=hyp.symbol,
                     start_line=proof.head.source.start_line,title=f"{hyp.symbol}: {lead.expected.property} contract violated",
                     claim=f"For {lead.trigger}, HEAD {proof.head.describe()}; BASE {proof.base.describe()}; required {lead.expected.describe()}.",
-                    existing_code=head_code,invariant=lead.expected.describe(),violating_condition=lead.trigger,
+                    existing_code=head_code,invariant=ledger['requirement']['requirement']['acceptance_criterion'] if ledger['requirement'] else lead.expected.describe(),violating_condition=lead.trigger,
                     expected=lead.expected.value,actual=proof.head.value,execution_path=[hyp.symbol],
                     evidence=[hyp.file],evidence_paths=[hyp.file],hypothesis_id=hyp.id,source="agent",kind="defect",confidence=0.5, evidence_context=hyp.evidence_context))
             record.update(status="completed",conclusion=proof.conclusion)
-            record["assessment"] = DispositionAssessment(work_status="completed",reported_conclusion=proof.conclusion,
-                protocol_status="valid",evidence_status="valid" if head_code else "not_checked",
-                disposition="source_supported" if head_code else "unresolved").model_dump(mode="json")
+            record['assessment']=ledger['assessment']
             if record["attempts"]:
                 record["attempts"][-1]["assessment"] = record["assessment"]
             emit("proof.completed", bundle_id=bundle.id, unit_id=str(_unit(unit,"id")), hypothesis_id=hyp.id,
                  model_conclusion=proof.conclusion, candidate_created=head_code is not None,
                  runtime_disposition="substantiated" if head_code else "unresolved", semantic_consistency="unknown")
-            outcomes.append({"hypothesis_id":hyp.id,"status":"substantiated" if head_code else "unresolved",
-                             "reason":proof.reason,"evidence_refs":[proof.head.source.evidence_id] if proof.head else []})
+            outcomes.append({"hypothesis_id":hyp.id,"status":"substantiated" if head_code else disposition,
+                             "reason":ledger["reason"],"evidence_refs":[proof.head.source.evidence_id] if proof.head else []})
         except (ValueError,RuntimeError) as error:
             rejection("semantic_proof", error, bundle_id=bundle.id, hypothesis_id=hyp.id)
             reason=str(error)[:900]
@@ -651,9 +663,10 @@ def run_semantic(agent, bundle, tools):
                 category="provider" if call_failure == "provider" else "budget" if failure == "budget_exhausted" else "context" if not has_both_sides else "claim" if proof_protocol == "valid" else "schema").model_dump(mode="json")
             if record["attempts"] and failure != "budget_exhausted":
                 record["attempts"][-1]["assessment"] = record["assessment"]
+            investigation.conclude(ledger,None,DispositionAssessment.model_validate(record['assessment']),reason=reason)
             rejections.append({"hypothesis_id":hyp.id,"reason":reason})
             outcomes.append({"hypothesis_id":hyp.id,"status":"unresolved","reason":reason,"evidence_refs":[]})
-    incomplete = bool(rejections) or any(a['status']=='unknown' for a in assessments) or any(r['status']!='completed' for r in proof_runs)
+    incomplete = bool(rejections) or any(a['status']=='unknown' for a in assessments) or any(r['status']!='completed' or r.get('investigation',{}).get('disposition') in {'unresolved','deferred'} for r in proof_runs)
     status = ("BUDGET_EXHAUSTED" if not valid and any("budget exhausted" in e.get("error", "") for e in errors)
               else "INVALID_SCHEMA" if admitted and not valid
               else "PARTIAL" if incomplete else "VALID_CANDIDATES" if candidates else "VALID_EMPTY")

@@ -163,6 +163,11 @@ def test_default_semantic_agent_uses_native_schema_and_pinned_sources(ollama_ser
     assert requests[1]["body"]["format"]["properties"]["conclusion"]
     assert agent.usage_records[0]["stage"] == "semantic_discovery"
     assert agent.usage_records[1]["stage"] == "semantic_proof"
+    package=json.loads(requests[1]['body']['messages'][-1]['content'].split('\nPACKAGE\n')[1])
+    ledger=result.proof_runs[0]['investigation']
+    assert package['investigation']['id']==ledger['id']
+    assert ledger['disposition']=='supported' and ledger['semantic_correctness']=='not_verified'
+
 
 
 def test_runtime_final_gate_requests_schema_and_validates_citations(ollama_server, tmp_path):
@@ -198,6 +203,8 @@ def test_runtime_final_gate_requests_schema_and_validates_citations(ollama_serve
     prompt=requests[0]['body']['messages'][0]['content']
     assert requests[0]["body"]["format"] == selection_schema(prompt).model_json_schema()
     assert result.finding_verifications[0].verdict == "supported"
+
+
     from core.runtime.models import ReviewResult
     assert ReviewResult.from_dict(result.to_dict()).to_dict() == result.to_dict()
     assert len(result.product_findings) == 1
