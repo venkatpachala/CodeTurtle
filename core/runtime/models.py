@@ -259,6 +259,8 @@ class ReviewResult:
             checked.validate_sources(observations)
             if self.schema_version == REVIEW_RESULT_SCHEMA_VERSION:
                 checked.validate_current(observations)
+                from core.verification.pure_contract import validate_current_expectation
+                validate_current_expectation(checked, observations, self.requirements)
                 if checked.heuristic_check is not None:
                     expected_diff = (self.provenance.get("input_snapshot") or {}).get("diff_sha256") or self.target.diff_sha256
                     if checked.heuristic_check.diff_sha256 != expected_diff:

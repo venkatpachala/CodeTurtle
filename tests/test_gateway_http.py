@@ -169,7 +169,7 @@ def test_runtime_final_gate_requests_schema_and_validates_citations(ollama_serve
     from types import SimpleNamespace
     from core.input.snapshot import GitSnapshotProvider
     from core.runtime.review_runtime import ReviewRuntime
-    from core.domain.finding_verification import FindingDecision
+    from core.verification.citation_catalog import selection_schema
     from tests.test_input_snapshot import git
     from tests.test_source_finding_verifier import candidate, response_for, PROTECTED, BROKEN
     requests, state = ollama_server
@@ -184,13 +184,19 @@ def test_runtime_final_gate_requests_schema_and_validates_citations(ollama_serve
     git(tmp_path, "commit", "-am", "head")
     provider = GitSnapshotProvider(tmp_path)
     snapshot = provider.resolve(base)
-    state["respond"] = lambda prompt: json.dumps(response_for(prompt))
+    def selected_response(prompt):
+        from tests.test_analytical_reliability import selection
+        catalog=json.loads(prompt.split('\nPACKAGE\n')[1])['citation_catalog']
+        entry=next(e for e in catalog['entries'] if e['side']=='head' and e['start_line']==2)
+        return json.dumps(selection(catalog,entry))
+    state["respond"] = selected_response
     fixed_agent = SimpleNamespace(run=lambda *a, **k: [candidate()])
     result = ReviewRuntime(agent=fixed_agent, rule_engine=lambda *a, **k: [], finding_source_rules=False).run(SimpleNamespace(
         repo_dir=str(tmp_path), pr_base_sha=base, pr_head_sha=snapshot.head_sha,
         files_changed=["app.py"], full_diff=provider.diff(snapshot)))
     assert len(requests) == 1
-    assert requests[0]["body"]["format"] == FindingDecision.model_json_schema()
+    prompt=requests[0]['body']['messages'][0]['content']
+    assert requests[0]["body"]["format"] == selection_schema(prompt).model_json_schema()
     assert result.finding_verifications[0].verdict == "supported"
     from core.runtime.models import ReviewResult
     assert ReviewResult.from_dict(result.to_dict()).to_dict() == result.to_dict()

@@ -1,0 +1,217 @@
+{
+  "scope": "Historical deterministic replay only; not fresh model quality",
+  "requirements": [
+    {
+      "id": "R1",
+      "description": "permits(text, limit) enforces UTF-8 byte length, not Unicode character count.",
+      "acceptance_criterion": "permits(text, limit) enforces UTF-8 byte length, not Unicode character count.",
+      "source_refs": [
+        "intent-9c7f74b00c88b4be"
+      ],
+      "kind": "functional",
+      "inferred": false,
+      "paths": [
+        "app.py"
+      ],
+      "context_paths": []
+    }
+  ],
+  "observations": [
+    {
+      "id": "OBS-47be0d9c87c3cb9b839c6fe0",
+      "snapshot_id": "d96ff0957ade15f9e2dd2b562fe56b5f7c61fb853f775645057d9c21199a6f97",
+      "revision_sha": "782ba37f0c02400ff91a110108df69137cf0eb48",
+      "revision_side": "base",
+      "path": "app.py",
+      "status": "success",
+      "start_line": 1,
+      "end_line": 3,
+      "text": "def permits(text, limit):\n    \"\"\"Accept only when UTF-8 byte length is at most limit.\"\"\"\n    return len(text) <= limit",
+      "file_sha256": "353e94f2bf407c53ac8d58425a8f8a4b9e6917ff5bc5205c7015f1346e074cc2",
+      "excerpt_sha256": "f66c2c746abc02e915e5c2927b44bf3eb5c8af8be8d9daa938f9ccdebcb6767b",
+      "detail": "",
+      "scope": "file",
+      "scope_symbol": "",
+      "unresolved_dependencies": []
+    },
+    {
+      "id": "OBS-59336febd810c9c41d2d34d4",
+      "snapshot_id": "d96ff0957ade15f9e2dd2b562fe56b5f7c61fb853f775645057d9c21199a6f97",
+      "revision_sha": "1319756765cf12cc885c66e829c0c0b95c6e45a9",
+      "revision_side": "head",
+      "path": "app.py",
+      "status": "success",
+      "start_line": 1,
+      "end_line": 3,
+      "text": "def permits(text, limit):\n    \"\"\"Accept only when UTF-8 byte length is at most limit.\"\"\"\n    return len(text.encode(\"utf-8\")) <= limit",
+      "file_sha256": "c52b0e22387b6d383a7da620cf99ef1bb6a7b765d488375b05e3af1893fc1b91",
+      "excerpt_sha256": "5e33235531bab7db3b9925a79da443883bce346aa259d7a5c775ee000477213c",
+      "detail": "",
+      "scope": "file",
+      "scope_symbol": "",
+      "unresolved_dependencies": []
+    }
+  ],
+  "verification": {
+    "id": "FV-C-001",
+    "candidate_id": "C-001",
+    "candidate_fingerprint": "2acaeb9b5e2c74534df81d7bda95064b5f97fad41d972e8681bb3d3b7c42054e",
+    "claim": {
+      "file": "app.py",
+      "symbol": "permits",
+      "claim": "The HEAD version of permits(text, limit) encodes the text to UTF-8 before checking the byte length, which changes the behavior from checking Unicode character count to checking UTF-8 byte length.",
+      "existing_code": "return len(text.encode(\"utf-8\")) <= limit",
+      "invariant": "permits(text, limit) enforces UTF-8 byte length, not Unicode character count.",
+      "violating_condition": "len(text.encode(\"utf-8\")) <= limit",
+      "expected": "len(text) <= limit",
+      "actual": "len(text.encode(\"utf-8\")) <= limit",
+      "execution_path": [
+        "permits"
+      ]
+    },
+    "snapshot_id": "d96ff0957ade15f9e2dd2b562fe56b5f7c61fb853f775645057d9c21199a6f97",
+    "verdict": "supported",
+    "status": "completed",
+    "reason": "The function `permits` in the HEAD version encodes the input `text` to UTF-8 before checking the byte length, which is different from the BASE version that checks the Unicode character count.",
+    "observation_refs": [
+      "OBS-47be0d9c87c3cb9b839c6fe0",
+      "OBS-59336febd810c9c41d2d34d4"
+    ],
+    "decision": {
+      "verdict": "supported",
+      "checked_trigger": "len(text.encode(\"utf-8\")) <= limit",
+      "rationale": "The function `permits` in the HEAD version encodes the input `text` to UTF-8 before checking the byte length, which is different from the BASE version that checks the Unicode character count.",
+      "path_analysis": "The HEAD version of the `permits` function directly encodes the input `text` to UTF-8 and then checks the byte length against the `limit`. This changes the behavior from checking the Unicode character count to checking the UTF-8 byte length.",
+      "supporting_citations": [
+        {
+          "observation_id": "OBS-59336febd810c9c41d2d34d4",
+          "start_line": 3,
+          "end_line": 3,
+          "quote": "    return len(text.encode(\"utf-8\")) <= limit"
+        }
+      ],
+      "counter_citations": [
+        {
+          "observation_id": "OBS-59336febd810c9c41d2d34d4",
+          "start_line": 3,
+          "end_line": 3,
+          "quote": "    return len(text.encode(\"utf-8\")) <= limit"
+        }
+      ],
+      "missing_evidence": [],
+      "refutation_basis": "none"
+    },
+    "attempts": [
+      {
+        "prompt_sha256": "4645517eae538ff836b694c83dcafd96c956aede0109abafb5107078d03e31be",
+        "response": "{\n  \"checked_trigger\": \"len(text.encode(\\\"utf-8\\\")) <= limit\",\n  \"counter_citations\": [\n    {\n      \"end_line\": 3,\n      \"observation_id\": \"OBS-59336febd810c9c41d2d34d4\",\n      \"quote\": \"    return len(text.encode(\\\"utf-8\\\")) <= limit\",\n      \"start_line\": 3\n    }\n  ],\n  \"missing_evidence\": [],\n  \"path_analysis\": \"The HEAD version of the `permits` function directly encodes the input `text` to UTF-8 and then checks the byte length against the `limit`. This changes the behavior from checking the Unicode character count to checking the UTF-8 byte length.\",\n  \"rationale\": \"The function `permits` in the HEAD version encodes the input `text` to UTF-8 before checking the byte length, which is different from the BASE version that checks the Unicode character count.\",\n  \"supporting_citations\": [\n    {\n      \"end_line\": 3,\n      \"observation_id\": \"OBS-59336febd810c9c41d2d34d4\",\n      \"quote\": \"    return len(text.encode(\\\"utf-8\\\")) <= limit\",\n      \"start_line\": 3\n    }\n  ],\n  \"verdict\": \"supported\"\n}",
+        "attempt": 1,
+        "stage": "verification:final",
+        "assessment": {
+          "work_status": "completed",
+          "reported_conclusion": "supported",
+          "protocol_status": "valid",
+          "evidence_status": "valid",
+          "semantic_check": "not_established",
+          "disposition": "source_supported",
+          "reason_category": "unknown",
+          "reason_code": "completed"
+        },
+        "response_sha256": "738429b6d52be68bb85a8269b029ac41092b67449c0b03a248f2c80a129c7827",
+        "response_characters": 1006,
+        "retained_sha256": "738429b6d52be68bb85a8269b029ac41092b67449c0b03a248f2c80a129c7827",
+        "response_clipped": false
+      }
+    ],
+    "hints": [],
+    "prompt_version": "finding-source-v6-integer-relations",
+    "verification_method": "model",
+    "source_rule_id": "",
+    "contract_check": null,
+    "behavior": {
+      "raw_trigger": "len(text.encode(\"utf-8\")) <= limit",
+      "raw_expected": "len(text) <= limit",
+      "raw_actual": "len(text.encode(\"utf-8\")) <= limit",
+      "trigger_kind": "unknown",
+      "symbol": "permits",
+      "inputs_json": null,
+      "expected": null,
+      "actual": null,
+      "actual_basis": "unknown",
+      "requirement_refs": [
+        "R1"
+      ],
+      "hypothesis_refs": [
+        "IR-a791366f6f620125"
+      ],
+      "expectation_authority": "explicit_requirement"
+    },
+    "assessment": {
+      "work_status": "completed",
+      "reported_conclusion": "supported",
+      "protocol_status": "valid",
+      "evidence_status": "valid",
+      "semantic_check": "not_established",
+      "disposition": "source_supported",
+      "reason_category": "unknown",
+      "reason_code": "completed"
+    },
+    "raw_claim_sha256": "2acaeb9b5e2c74534df81d7bda95064b5f97fad41d972e8681bb3d3b7c42054e",
+    "raw_claim_encoding": "json",
+    "heuristic_check": null,
+    "evidence_context": {
+      "snapshot_id": "d96ff0957ade15f9e2dd2b562fe56b5f7c61fb853f775645057d9c21199a6f97",
+      "required_paths": [
+        "app.py"
+      ],
+      "requirements": [
+        {
+          "snapshot_id": "d96ff0957ade15f9e2dd2b562fe56b5f7c61fb853f775645057d9c21199a6f97",
+          "requirement_id": "R1",
+          "source_id": "intent-9c7f74b00c88b4be",
+          "source_hash": "9c7f74b00c88b4be76e165544d4b85f0a8fc16a2f148827a25f5d7daeca2927d"
+        }
+      ],
+      "sources": [
+        {
+          "snapshot_id": "d96ff0957ade15f9e2dd2b562fe56b5f7c61fb853f775645057d9c21199a6f97",
+          "observation_id": "OBS-47be0d9c87c3cb9b839c6fe0",
+          "required": true
+        },
+        {
+          "snapshot_id": "d96ff0957ade15f9e2dd2b562fe56b5f7c61fb853f775645057d9c21199a6f97",
+          "observation_id": "OBS-59336febd810c9c41d2d34d4",
+          "required": true
+        }
+      ],
+      "facts": [
+        {
+          "snapshot_id": "d96ff0957ade15f9e2dd2b562fe56b5f7c61fb853f775645057d9c21199a6f97",
+          "path": "app.py",
+          "base_sha256": "353e94f2bf407c53ac8d58425a8f8a4b9e6917ff5bc5205c7015f1346e074cc2",
+          "head_sha256": "c52b0e22387b6d383a7da620cf99ef1bb6a7b765d488375b05e3af1893fc1b91",
+          "fact_id": "BX-ee12c7ec4dcf493a",
+          "fact_sha256": "38e600fe2511555f76a4fce79b931b4681c02ad35687dee40938b85a457c6637"
+        },
+        {
+          "snapshot_id": "d96ff0957ade15f9e2dd2b562fe56b5f7c61fb853f775645057d9c21199a6f97",
+          "path": "app.py",
+          "base_sha256": "353e94f2bf407c53ac8d58425a8f8a4b9e6917ff5bc5205c7015f1346e074cc2",
+          "head_sha256": "c52b0e22387b6d383a7da620cf99ef1bb6a7b765d488375b05e3af1893fc1b91",
+          "fact_id": "BX-424c10dc74e5b0ce",
+          "fact_sha256": "39814fc3bca3d835fda57c2018ece23f97be3138156c28663429acce28269df9"
+        }
+      ],
+      "origins": [
+        {
+          "snapshot_id": "d96ff0957ade15f9e2dd2b562fe56b5f7c61fb853f775645057d9c21199a6f97",
+          "bundle_id": "B-001",
+          "origin_id": "IR-a791366f6f620125",
+          "kind": "requirement"
+        }
+      ]
+    },
+    "evidence_gaps": [],
+    "heuristic_id": null
+  }
+}

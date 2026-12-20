@@ -49,7 +49,7 @@ def response_for(prompt, verdict="supported", side="head", basis="none"):
     return {"verdict": verdict, "checked_trigger": package["candidate"]["violating_condition"],
             "rationale": "The supplied HEAD operation and trigger determine this outcome",
             "path_analysis": "Direct size(None) invocation reaches len or the preceding return",
-            "supporting_citations": [citation] if verdict == "supported" else [],
+            "supporting_citations": ([citation]+[{"observation_id":o["id"],"start_line":o["start_line"],"end_line":o["end_line"],"quote":o["text"]} for o in package.get('base_observations',[]) if o['status']=='success']) if verdict == "supported" else [],
             "counter_citations": [citation] if verdict == "refuted" else [],
             "missing_evidence": [], "refutation_basis": basis}
 

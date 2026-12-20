@@ -19,7 +19,7 @@ from core.review.budget import BudgetExceeded, ReviewBudget
 from core.review.diagnostics import clear_request, diagnostic_call, emit, rejection
 from core.runtime.models import Candidate
 
-REQUIREMENT_PROMPT_VERSION = "requirement-first-v3-bounded-repair"
+REQUIREMENT_PROMPT_VERSION = "requirement-first-v4-evidence-obligations"
 
 
 class RequirementDecision(DomainRecord):
@@ -142,8 +142,36 @@ def validate_decision(decision: RequirementDecision, run: RequirementRun) -> Non
         return
     if run.gaps:
         raise ValueError("incomplete context cannot establish a conclusive assessment")
+    for path in run.requirement.paths:
+        for side in ('base','head'):
+            available=[o for o in run.observations if o.path==path and o.revision_side==side]
+            if not any(o.status in ('success','absent') for o in available):
+                raise ValueError(f"required {side.upper()} operation context unavailable: {path}")
+    scoped=[o for o in (*cited,*counter) if o.path in run.requirement.paths]
+    if not any(o.revision_side=='head' and o.status=='success' for o in scoped):
+        raise ValueError('conclusive assessment requires scoped HEAD evidence')
+    base_exists=any(o.path in run.requirement.paths and o.revision_side=='base' and o.status=='success' for o in run.observations)
+    if base_exists and not any(o.revision_side=='base' and o.status=='success' for o in scoped):
+        raise ValueError('conclusive behavior comparison requires applicable BASE evidence')
     if not any(item.revision_side == "head" and item.status == "success" for item in cited):
         raise ValueError("conclusive assessment requires complete HEAD source evidence")
+    if decision.symbol:
+        from core.verification.reachability import citation_covers_operation, function_at
+        scope=tuple(dict.fromkeys((*run.requirement.paths,*run.requirement.context_paths)))
+        for side in ('base','head'):
+            defining=[o for o in run.observations if o.revision_side==side and o.path in scope and o.status=='success' and function_at(o.text,decision.symbol)]
+            covering=[(c,observations[c.observation_id]) for c in (*decision.citations,*decision.counterevidence)
+                      if observations[c.observation_id].revision_side==side and observations[c.observation_id].path in scope]
+            if defining and not any(citation_covers_operation(c,o,decision.symbol) for c,o in covering):
+                raise ValueError(f'{side} evidence does not cover the applicable behavioral operation')
+    else:
+        # Symbol-less module contracts need whole captured scope, not arbitrary
+        # matching comments. This is authenticity/coverage, not entailment.
+        for o in run.observations:
+            if o.path in run.requirement.paths and o.status=='success' and not any(
+                c.observation_id==o.id and c.start_line==o.start_line and c.end_line==o.end_line
+                for c in (*decision.citations,*decision.counterevidence)):
+                raise ValueError('module-level conclusive evidence must cover captured scope')
     if decision.outcome == "violated":
         anchor = observations.get(decision.anchor_observation_id)
         if (anchor is None or anchor.revision_side != "head" or anchor.path not in run.requirement.paths

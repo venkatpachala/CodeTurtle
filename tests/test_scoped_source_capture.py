@@ -59,7 +59,7 @@ def decision(prompt, verdict="supported"):
     return json.dumps({"verdict": verdict, "checked_trigger": "items is None",
         "rationale": "The exact function body establishes this direct invocation behavior",
         "path_analysis": "size(None) reaches len or an earlier return",
-        "supporting_citations": [citation] if verdict == "supported" else [],
+        "supporting_citations": ([citation]+[{"observation_id":o['id'],"start_line":o['start_line'],"end_line":o['end_line'],"quote":o['text']} for o in package.get('base_observations',[]) if o['status']=='success']) if verdict == "supported" else [],
         "counter_citations": [citation] if verdict == "refuted" else [], "missing_evidence": [],
         "refutation_basis": "head_guard" if verdict == "refuted" else "none"})
 

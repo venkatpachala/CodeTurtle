@@ -860,10 +860,10 @@ class ReviewRuntime:
             if injected is not None:
                 return str(injected(prompt))
             from core.gateway.gateway import AIGateway
-            from core.domain.finding_verification import FindingDecision
+            from core.verification.citation_catalog import selection_schema
             response = AIGateway().generate(prompt=prompt, capability="correctness_review",
                 agent_name="FindingVerifier:structured", temperature=0.0, max_tokens=1400, retries=0,
-                response_schema=FindingDecision, budget=self.budget, budget_lane="verification")
+                response_schema=selection_schema(prompt), budget=self.budget, budget_lane="verification")
             finding_generation_metadata.update(response.telemetry.model_dump(mode="json"))
             self.verification_usage.append(response.telemetry.model_dump(mode="json"))
             return str(response.content or "")

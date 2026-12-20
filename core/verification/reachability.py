@@ -77,3 +77,20 @@ def none_trigger_reaches_anchor(source: str, symbol: str, trigger: str, snippet:
         return True, None
     result = _walk(function.body, names, anchors[0])
     return True, False if result is _FALLTHROUGH else result
+
+
+def citation_covers_operation(citation, observation, symbol):
+    """Physical owner/operation relevance only, never semantic entailment."""
+    if not observation.path.endswith('.py') or not symbol:
+        return citation.start_line==observation.start_line and citation.end_line==observation.end_line
+    owner=function_at(observation.text,symbol)
+    if owner is None:return False
+    offset=observation.start_line-1
+    # Header alone does not cover a behavioral operation. A definition envelope
+    # includes its body; a lone unchanged name/signature cannot stand for it.
+    def operations(node):
+        if node is not owner and isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef,ast.Lambda)):return
+        if isinstance(node,ast.stmt) and node is not owner:yield node
+        for child in ast.iter_child_nodes(node):yield from operations(child)
+    return any(citation.start_line<=node.lineno+offset and node.end_lineno+offset<=citation.end_line
+               for node in operations(owner) if not (isinstance(node,ast.Expr) and isinstance(node.value,ast.Constant) and isinstance(node.value.value,str)))

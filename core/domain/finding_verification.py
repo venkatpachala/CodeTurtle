@@ -405,7 +405,17 @@ class FindingVerificationRecord(DomainRecord):
                 raise ValueError("model decision requires its actual complete response")
             from core.agent.parse import parse_agent_document
             if self.contract_check is None:
-                if FindingDecision.model_validate(parse_agent_document(self.attempts[-1].response)) != self.decision:
+                document = parse_agent_document(self.attempts[-1].response)
+                if any(key in document for key in ("catalog_id", "supporting_refs", "counter_refs")):
+                    from core.verification.citation_catalog import PROTOCOL, LEGACY_PROTOCOL, materialize
+                    if self.prompt_version not in (PROTOCOL,LEGACY_PROTOCOL):
+                        raise ValueError("citation selection requires explicit current protocol")
+                    permitted = tuple(observations[ref] for ref in self.observation_refs if ref in observations)
+                    captured = materialize(document, self.claim, permitted, self.snapshot_id, self.attempts[-1].attempt,
+                                           request_context=self.evidence_context, hints=self.hints, protocol=self.prompt_version)
+                else:
+                    captured = FindingDecision.model_validate(document)
+                if captured != self.decision:
                     raise ValueError("model decision differs from its captured response")
             else:
                 from core.intelligence.contract_question import ContractAnswer
@@ -421,6 +431,8 @@ class FindingVerificationRecord(DomainRecord):
                     or b.symbol != self.claim.symbol or b.actual_basis != "bounded_calculation" or b.expected is None or b.actual is None
                     or b.expected.value != self.claim.expected or b.actual.value != self.claim.actual):
                     raise ValueError("structured behavior does not bind bounded transition")
+        from core.verification.pure_contract import validate_current_expectation
+        validate_current_expectation(self, observations)
         self.validate_sources(observations)
 
     def validate_sources(self, observations: dict[str, SourceObservation]) -> None:
@@ -438,11 +450,17 @@ class FindingVerificationRecord(DomainRecord):
             check=self.contract_check.model_dump(mode="json")
             from core.verification.pure_contract import direct_call_inputs
             try:
-                invocation = direct_call_inputs(self.claim.violating_condition,self.claim.symbol)
+                from core.verification.citation_catalog import PROTOCOL
+                parameters=None
+                if self.prompt_version==PROTOCOL:
+                    from core.intelligence.behavior import _functions
+                    head=next(o for o in permitted.values() if o.path==self.claim.file and o.revision_side=='head' and o.scope=='file' and o.status=='success')
+                    parameters=_functions(head.text)[self.claim.symbol][2]
+                invocation = direct_call_inputs(self.claim.violating_condition,self.claim.symbol,parameters)
                 if invocation is None or json.dumps(invocation,sort_keys=True) != json.dumps(check["inputs"],sort_keys=True):
                     raise ValueError("recorded trigger invocation cannot be replayed with authenticated inputs")
-            except (TypeError,RecursionError) as exc:
-                raise ValueError("recorded trigger invocation is unsupported") from exc
+            except (TypeError,RecursionError,StopIteration,KeyError,ValueError,SyntaxError) as exc:
+                raise ValueError("recorded trigger invocation cannot be replayed: unsupported inputs or source") from exc
             if (self.verification_method!="model" or check.get("required_value")!=self.claim.expected
                     or check.get("requirement_text")!=self.claim.invariant or self.verdict!="supported"):
                 raise ValueError("neutral contract verification does not bind the recorded claim")
@@ -451,13 +469,19 @@ class FindingVerificationRecord(DomainRecord):
             from core.intelligence.behavior import compare_pure
             base=next((o for o in permitted.values() if o.path==self.claim.file and o.revision_side=="base" and o.scope=="file" and o.status=="success"),None)
             head=next((o for o in permitted.values() if o.path==self.claim.file and o.revision_side=="head" and o.scope=="file" and o.status=="success"),None)
+            from core.verification.citation_catalog import PROTOCOL
+            facts=compare_pure(base.text,head.text,max_facts=4) if base is not None and head is not None else []
+            if self.prompt_version==PROTOCOL and base is not None and head is not None:
+                from core.intelligence.behavior import compare_invocation
+                exact=compare_invocation(base.text,head.text,self.claim.symbol,check['inputs'])
+                facts=[exact] if exact is not None else []
             if base is None or head is None or not any(f["symbol"]==self.claim.symbol and json.dumps(f["inputs"],sort_keys=True)==json.dumps(check.get("inputs"),sort_keys=True)
                 and f["base"]["value"]==self.claim.expected and f["head"]["value"]==self.claim.actual
-                and f["head_operation"]==self.claim.existing_code
+                and (f["head_operation"].strip()==self.claim.existing_code.strip() if self.prompt_version==PROTOCOL else f["head_operation"]==self.claim.existing_code)
                 and (self.behavior is None or self.behavior.actual is None or
                      (self.behavior.actual.kind==f["head"]["kind"] and self.behavior.expected.kind==f["base"]["kind"]
                       and self.behavior.actual.property==self.behavior.expected.property=="result"))
-                for f in compare_pure(base.text,head.text,max_facts=4)):
+                for f in facts):
                 raise ValueError("neutral contract transition cannot be replayed from recorded source")
         if self.verification_method == "source_rule":
             from core.verification.none_len_contract import RULE_ID, verify_none_len
@@ -477,4 +501,5 @@ class FindingVerificationRecord(DomainRecord):
             raise ValueError("refuted verification lacks active HEAD counterevidence")
         from core.verification.source_verifier import validate_finding_decision
         from core.runtime.models import Candidate
-        validate_finding_decision(self.decision,Candidate(bundle_id="record-recheck",**self.claim.model_dump(mode="json")),permitted,())
+        validate_finding_decision(self.decision,Candidate(bundle_id="record-recheck",**self.claim.model_dump(mode="json")),permitted,(),
+                                  require_comparison=self.prompt_version=='finding-source-v8-owned-identity' and self.verification_method=='model')

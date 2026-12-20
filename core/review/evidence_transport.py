@@ -36,6 +36,7 @@ class EvidenceView:
     def __init__(self, provider, snapshot, *, intent=None, observations=()):
         self.provider, self.snapshot, self.intent = provider, snapshot, intent
         self.observations = {}
+        self._authenticated_sources = {}
         self.origins = set()
         self.register(observations)
 
@@ -68,6 +69,28 @@ class EvidenceView:
                 raise ValueError('checkpoint hypothesis evidence unavailable')
 
     def authenticate(self, obs, paths):
+        # Immutable Git identity permits reuse only within this exact view/provider.
+        # Never cache failures or trust registration alone. All observation fields
+        # participate, so altered ranges/hashes/revisions cannot reuse admission.
+        try:
+            SourceObservation.model_validate(obs.model_dump(mode='json',warnings=False))
+        except (ValueError,TypeError,AttributeError):return False
+        if obs.path not in paths:return False
+        key=self._source_key(obs)
+        if key in self._authenticated_sources:return True
+        valid=self._authenticate_source(obs,paths)
+        if valid:self._authenticated_sources.setdefault(key,False)
+        else:self._authenticated_sources.pop(key,None)
+        return valid
+
+    def _source_key(self,obs):
+        return (id(self.provider),self.snapshot.model_dump_json(),digest(obs.model_dump(mode='json',warnings=False)))
+
+    def complete_capture(self,obs,paths):
+        """Reuse a verified full-file window without changing its evidence role."""
+        return self.authenticate(obs,paths) and self._authenticated_sources.get(self._source_key(obs),False)
+
+    def _authenticate_source(self, obs, paths):
         snap = self.snapshot
         if obs.snapshot_id != snap.id or obs.path not in paths or obs.revision_sha != snap.revision(obs.revision_side):
             return False
@@ -88,6 +111,8 @@ class EvidenceView:
             return False
         if '\n'.join(lines[obs.start_line-1:obs.end_line]) != obs.text:
             return False
+        if obs.start_line==1 and obs.end_line==len(lines):
+            self._authenticated_sources[self._source_key(obs)]=True
         if obs.scope == 'file' and obs.status == 'success':
             return obs.start_line == 1 and obs.end_line == len(lines)
         if obs.scope == 'python_function' and obs.status == 'success':

@@ -212,3 +212,38 @@ def analyze_behavior_context(provider, snapshot, paths) -> list[dict]:
         results.append({'path':path,'status':status,'reason':reason})
     results.extend({'path':p,'status':'incomplete','reason':'existing analysis path cap'} for p in selected[12:])
     return results
+
+
+def compare_invocation(before, after, symbol, inputs):
+    """Evaluate ONE explicit bounded invocation, not a wider sampler/interpreter.
+
+    Reuses the existing syntax/value whitelist. This calculates observed results,
+    never the authoritative expectation or validity of a caller-supplied input.
+    """
+    def bounded(value, depth=0):
+        if depth > 12: return False
+        if value is None or type(value) is bool: return True
+        if type(value) is int: return abs(value) <= 1_000_000
+        if type(value) is str: return len(value) <= 256
+        if type(value) is list: return len(value) <= 16 and all(bounded(x,depth+1) for x in value)
+        return False
+    try:
+        old,new=_functions(before),_functions(after)
+        if symbol not in old or symbol not in new: return None
+        left,right=old[symbol],new[symbol]
+        if left[2]!=right[2] or set(inputs)!=set(left[2]) or not all(bounded(v) for v in inputs.values()): return None
+        outputs=[]
+        for item in (left,right):
+            try:
+                value=repr(_value(item[1],inputs))
+                if len(value)>120:return None
+                outputs.append({'kind':'return_value','value':value})
+            except (TypeError,ValueError,IndexError,ZeroDivisionError) as exc:
+                if isinstance(exc,Unsupported): return None
+                outputs.append({'kind':'raises','value':type(exc).__name__})
+        return {'symbol':symbol,'inputs':inputs,'base':outputs[0],'head':outputs[1],
+                'base_line':left[3].lineno,'head_line':right[3].lineno,
+                'base_operation':'\n'.join(before.splitlines()[left[3].lineno-1:left[3].end_lineno]),
+                'head_operation':'\n'.join(after.splitlines()[right[3].lineno-1:right[3].end_lineno])}
+    except (SyntaxError,Unsupported,RecursionError,ValueError):
+        return None
