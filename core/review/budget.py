@@ -2,9 +2,19 @@
 from __future__ import annotations
 
 import time
+import math
+from threading import RLock, Event
+from functools import wraps
 from dataclasses import dataclass, field
 from typing import Literal
 from core.review.diagnostics import emit
+
+
+def synchronized(method):
+    @wraps(method)
+    def guarded(self,*args,**kwargs):
+        with self._lock:return method(self,*args,**kwargs)
+    return guarded
 
 
 class BudgetExceeded(RuntimeError):
@@ -31,7 +41,32 @@ class ReviewBudget:
     started: float = field(default_factory=time.monotonic)
     calls_by_lane: dict[str, int] = field(default_factory=dict)
 
+    _lock: object = field(default_factory=RLock,repr=False,compare=False)
+    _cancelled: object = field(default_factory=Event,repr=False,compare=False)
+    cancellation_reason: str = ''
+
+    def __post_init__(self):
+        if not math.isfinite(self.max_wall_seconds) or self.max_wall_seconds<0 or not math.isfinite(self.started):raise ValueError('invalid monotonic deadline')
+        if any(type(v) is not int or v<0 for v in (self.max_model_calls,self.max_prompt_chars,self.max_verification_attempts,self.max_verification_survivors)):raise ValueError('invalid review resource limit')
+
+    def cancel(self, reason='owner_cancelled'):
+        with self._lock:
+            self.cancellation_reason=reason if reason in {'owner_cancelled','worker_cancelled','deadline_exceeded'} else 'owner_cancelled'
+            self._cancelled.set()
+        emit('budget.cancelled',reason=self.cancellation_reason)
+
+    def is_cancelled(self):
+        return self._cancelled.is_set()
+
+    def remaining(self):
+        if self._cancelled.is_set():raise BudgetExceeded('review cancelled: '+self.cancellation_reason)
+        remaining=self.max_wall_seconds-(time.monotonic()-self.started)
+        if remaining<=0:raise BudgetExceeded('review deadline exceeded')
+        return remaining
+
+    @synchronized
     def reserve(self, prompt: str, *, lane: Lane = "general") -> None:
+        self.remaining()
         verification = min(2, max(0, self.max_model_calls - 1))
         investigation = min(4, max(0, self.max_model_calls - verification - 1))
         held = 0
@@ -50,13 +85,16 @@ class ReviewBudget:
         emit("budget.reserved", lane=lane, calls=self.calls, prompt_chars=self.prompt_chars,
              held_calls=held, input_tokens="unknown")
 
+    @synchronized
     def to_dict(self) -> dict:
-        return {"verification_work":dict(self.verification_work), "max_verification_attempts":self.max_verification_attempts, "max_verification_survivors":self.max_verification_survivors, "provider_attempts":self.provider_attempts, "provider_successes":self.provider_successes, "provider_failures":self.provider_failures, "gateway_failures":self.gateway_failures, "calls": self.calls, "prompt_chars": self.prompt_chars, "calls_by_lane": dict(self.calls_by_lane),
+        return {"cancelled":self._cancelled.is_set(), "cancellation_reason":self.cancellation_reason, "verification_work":dict(self.verification_work), "max_verification_attempts":self.max_verification_attempts, "max_verification_survivors":self.max_verification_survivors, "provider_attempts":self.provider_attempts, "provider_successes":self.provider_successes, "provider_failures":self.provider_failures, "gateway_failures":self.gateway_failures, "calls": self.calls, "prompt_chars": self.prompt_chars, "calls_by_lane": dict(self.calls_by_lane),
                 "elapsed_seconds": time.monotonic() - self.started,
                 "max_model_calls": self.max_model_calls, "max_prompt_chars": self.max_prompt_chars,
                 "max_wall_seconds": self.max_wall_seconds}
 
+    @synchronized
     def admit_verification(self, candidate_id: str) -> None:
+        self.remaining()
         self.verification_work['admitted'] += 1
         reason = ('attempt_limit' if self.verification_work['attempted'] >= self.max_verification_attempts else
                   'survivor_limit' if self.verification_work['survivors'] >= self.max_verification_survivors else
@@ -68,13 +106,22 @@ class ReviewBudget:
         self.verification_work['attempted'] += 1
         emit('verification.started', candidate_id=candidate_id, attempt=self.verification_work['attempted'])
 
+    @synchronized
     def complete_verification(self, candidate_id: str, outcome: str, *, deterministic=False) -> None:
         self.verification_work[outcome] += 1
         if deterministic:
             self.verification_work['deterministic'] += 1
         emit('verification.finished', candidate_id=candidate_id, outcome=outcome, deterministic=deterministic)
 
+    @synchronized
     def provider_start(self) -> None:
+        self.remaining()
         if self.provider_attempts >= self.calls or self.provider_attempts >= self.max_model_calls or time.monotonic()-self.started >= self.max_wall_seconds:
             raise BudgetExceeded('provider invocation quota exhausted')
         self.provider_attempts += 1
+
+    @synchronized
+    def provider_finish(self, *, success, returned=False):
+        if success:self.provider_successes+=1
+        elif returned:self.gateway_failures+=1
+        else:self.provider_failures+=1

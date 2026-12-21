@@ -169,19 +169,19 @@ def _usage(data: dict) -> dict | None:
         return None
     details = raw.get("input_tokens_details") if isinstance(raw.get("input_tokens_details"), dict) else {}
     output_details = raw.get("output_tokens_details") if isinstance(raw.get("output_tokens_details"), dict) else {}
-    if type(raw.get("input_tokens")) is not int or type(raw.get("output_tokens")) is not int:
+    if type(raw.get("input_tokens")) is not int or type(raw.get("output_tokens")) is not int or raw["input_tokens"]<0 or raw["output_tokens"]<0:
         return None
     return {
         "input_tokens": raw["input_tokens"],
         "output_tokens": raw["output_tokens"],
         "total_tokens": raw.get("total_tokens") if type(raw.get("total_tokens")) is int else None,
         "input_tokens_details": {
-            "cached_tokens": details.get("cached_tokens") if type(details.get("cached_tokens")) is int else 0,
-            "ttl_30m_tokens": details.get("ttl_30m_tokens") if type(details.get("ttl_30m_tokens")) is int else 0,
-            "ttl_12h_tokens": details.get("ttl_12h_tokens") if type(details.get("ttl_12h_tokens")) is int else 0,
+            "cached_tokens": details.get("cached_tokens") if type(details.get("cached_tokens")) is int and details["cached_tokens"]>=0 else None,
+            "ttl_30m_tokens": details.get("ttl_30m_tokens") if type(details.get("ttl_30m_tokens")) is int and details["ttl_30m_tokens"]>=0 else None,
+            "ttl_12h_tokens": details.get("ttl_12h_tokens") if type(details.get("ttl_12h_tokens")) is int and details["ttl_12h_tokens"]>=0 else None,
         },
         "output_tokens_details": {
-            "reasoning_tokens": output_details.get("reasoning_tokens") if type(output_details.get("reasoning_tokens")) is int else None,
+            "reasoning_tokens": output_details.get("reasoning_tokens") if type(output_details.get("reasoning_tokens")) is int and output_details["reasoning_tokens"]>=0 else None,
         },
     }
 
@@ -217,6 +217,9 @@ def invoke_prepared(call, *, admitted_count=None, lane=None, transport=None, api
     body = json.loads(call.request.payload)
     if json.dumps(body, sort_keys=True, separators=(",", ":")) != call.request.payload:
         raise BudgetExceeded("invoked request differs from admitted prepared request")
+    if body.get('model')!=call.model or body.get('max_output_tokens')!=call.max_output_tokens or body.get('input')!=call.prompt:
+        raise BudgetExceeded('prepared billing identity differs from transmitted request')
+    if call.request.endpoint_sha256!=hashlib.sha256(ENDPOINT.encode()).hexdigest():raise BudgetExceeded('prepared endpoint identity mismatch')
     selected_lane = lane or call.lane
     key = None
     try:
@@ -225,14 +228,18 @@ def invoke_prepared(call, *, admitted_count=None, lane=None, transport=None, api
         raise
     ledger = active_ledger()
     reservation = ledger.reserve(
-        lane=selected_lane, model=call.model, prompt=call.prompt, max_output_tokens=call.max_output_tokens,
+        lane=selected_lane, model=call.model, prompt=call.request.payload, max_output_tokens=call.max_output_tokens,
+        qualified_input_tokens=count.tokens if count.status=="exact" else None,
     )
     sent = False
     raw_usage = None
     outcome = "failed"
+    spend_meta={}
     try:
         from config import settings
-        limit = int(timeout if timeout is not None else settings.openai_timeout_seconds)
+        limit = float(timeout if timeout is not None else settings.openai_timeout_seconds)
+        import math
+        if not math.isfinite(limit) or limit<=0:raise BudgetExceeded("provider deadline expired")
         payload = call.request.payload.encode()
         headers = {
             "Authorization": f"Bearer {key}",
@@ -245,7 +252,8 @@ def invoke_prepared(call, *, admitted_count=None, lane=None, transport=None, api
             data = json.loads(raw.decode())
         except (UnicodeError, json.JSONDecodeError):
             raise ProviderFailure("malformed_response") from None
-        raw_usage = _usage(data) if isinstance(data, dict) else None
+        if not isinstance(data,dict):raise ProviderFailure("malformed_response")
+        raw_usage = _usage(data)
         if status != 200:
             code = ""
             if isinstance(data, dict) and isinstance(data.get("error"), dict):
@@ -260,6 +268,7 @@ def invoke_prepared(call, *, admitted_count=None, lane=None, transport=None, api
             "reasoning_tokens": None if raw_usage is None else raw_usage["output_tokens_details"]["reasoning_tokens"],
         }
         return OpenAIResponse(text, body["model"], public_usage, {
+            "spend":spend_meta,
             "finish_reason": "stop",
             "response_format": "json_schema" if "text" in body else "text",
             "prepared_request_sha256": call.request.id,
@@ -285,6 +294,7 @@ def invoke_prepared(call, *, admitted_count=None, lane=None, transport=None, api
             ledger.reconcile(reservation, raw_usage, outcome=outcome)
         else:
             ledger.release_unsent(reservation)
+        spend_meta.update(reserved_nano=reservation.reserved_nano,charged_nano=reservation.actual_nano,actual_nano=reservation.actual_nano if reservation.usage_status!="missing" else None,usage_status=reservation.usage_status,estimator=reservation.estimator)
         key = None
 
 

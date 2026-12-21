@@ -18,15 +18,23 @@ def digest(value: object) -> str:
     return hashlib.sha256(encoded(value).encode()).hexdigest()
 
 
+class QueueFull(RuntimeError):
+    pass
+
+
 class LostLease(RuntimeError):
     pass
 
 
 class JobStore:
-    def __init__(self, path: Path, *, clock=time.time):
+    def __init__(self, path: Path, *, clock=time.time, max_queued=100):
+        if type(max_queued) is not int or not 1<=max_queued<=10000:raise ValueError('invalid queue bound')
+        self.max_queued=max_queued
         self.path, self.clock = Path(path), clock
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        new_store=not self.path.exists()
         with self.connection() as db:
+            if new_store:self.path.chmod(0o600)
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS jobs (
@@ -92,11 +100,20 @@ class JobStore:
                 if old["payload"] != content:
                     raise ValueError("idempotency key already identifies a different immutable request")
                 return self._record(old)
+            if db.execute("SELECT COUNT(*) FROM jobs WHERE state='queued'").fetchone()[0]>=self.max_queued:
+                from core.review.diagnostics import emit
+                emit('queue.rejected',reason='queue_full',limit=self.max_queued)
+                raise QueueFull('review queue is full')
             job_id, now = uuid.uuid4().hex, self.clock()
             db.execute("INSERT INTO jobs(id,key,payload,state,created,updated) VALUES(?,?,?,'queued',?,?)",
                        (job_id, key, content, now, now))
             self._event(db, job_id, "submitted")
         return self.get(job_id)
+
+    def metrics(self):
+        with self.connection() as db:
+            counts={r['state']:r['n'] for r in db.execute('SELECT state,COUNT(*) AS n FROM jobs GROUP BY state')}
+        return {'queue_depth':counts.get('queued',0),'active_reviews':counts.get('running',0),'states':counts,'queue_limit':self.max_queued}
 
     def claim(self, *, lease_seconds=30, max_attempts=3, max_running=1) -> dict | None:
         if lease_seconds <= 0 or max_attempts < 1 or not 1<=max_running<=32:
@@ -167,6 +184,7 @@ class JobStore:
             row = db.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
             if row is None or row["state"] not in {"failed", "cancelled"}:
                 raise ValueError("only failed or cancelled jobs can be explicitly retried")
+            if db.execute("SELECT COUNT(*) FROM jobs WHERE state='queued'").fetchone()[0]>=self.max_queued:raise QueueFull('review queue is full')
             db.execute("UPDATE jobs SET state='queued',cancelled=0,error=NULL,updated=? WHERE id=?", (self.clock(), job_id))
             self._event(db, job_id, "explicit_retry")
         return self.get(job_id)

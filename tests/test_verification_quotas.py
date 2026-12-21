@@ -146,10 +146,11 @@ def test_gateway_retry_reservations_and_real_provider_failures(monkeypatch):
     module=importlib.import_module("core.gateway.gateway")
     budget=ReviewBudget(max_model_calls=2);budget.reserve('prompt')
     calls=[]
-    def fail(**_):calls.append(1);raise OSError('offline fake provider')
+    def fail(**_):calls.append(1);raise ConnectionError('offline fake provider')
     provider=SimpleNamespace(__name__='offline.provider',generate=fail)
     monkeypatch.setattr(AIGateway,'_get_provider',lambda *_:(provider,'offline'))
     monkeypatch.setattr(module.time,'sleep',lambda _:None)
+    monkeypatch.setattr(budget._cancelled,'wait',lambda _:False) # Scripted backoff; not model latency.
     with pytest.raises(BudgetExceeded):AIGateway().generate('prompt',retries=3,budget=budget)
     assert len(calls)==budget.calls==budget.provider_attempts==budget.provider_failures==2
     assert budget.provider_successes==0

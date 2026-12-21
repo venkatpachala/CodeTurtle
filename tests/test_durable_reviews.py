@@ -144,7 +144,11 @@ def test_worker_recovers_completed_artifact_after_crash_before_commit(repository
     with queue.transaction() as connection:
         connection.execute("UPDATE jobs SET lease=0 WHERE id=?",(job_id,))
     if version=='2.6':
-        monkeypatch.setattr(worker.subprocess,"Popen",lambda *a,**k:pytest.fail("completed immutable artifact should be recovered without another child"))
+        original_popen=worker.subprocess.Popen
+        def no_review_child(argv,*args,**kwargs):
+            if argv[0]=='git':return original_popen(argv,*args,**kwargs) # Required pinned-source reauthentication.
+            pytest.fail("completed immutable artifact should be recovered without another review child")
+        monkeypatch.setattr(worker.subprocess,"Popen",no_review_child)
     recovered=work_once(queue)
     assert recovered["state"]=="succeeded" and recovered["attempt"]==2
     if version=='2.6':

@@ -65,12 +65,19 @@ class _PreparedClient:
         return self.client.chat(**json.loads(self.request.payload))
 
 
-def invoke_prepared(call, *, token_counter=None, admitted_count=None):
+def invoke_prepared(call, *, token_counter=None, admitted_count=None, timeout=None):
     # Gateway admits before provider_start; direct callers use the same check.
     class Admitted:
         def count(self,request):return admitted_count
     count=admit_tokens(call.request,Admitted() if admitted_count is not None else token_counter)
     llm=call.llm
+    if timeout is not None:
+        import math
+        if not math.isfinite(timeout) or timeout<=0:raise BudgetExceeded('provider deadline expired')
+        # Timeout is a transport option, not part of model input/identity.
+        import httpx
+        client=llm._client.client if isinstance(llm._client,_PreparedClient) else llm._client
+        client._client.timeout=httpx.Timeout(timeout)
     client=llm._client
     # The same call object can be retried without nesting transport guards.
     if isinstance(client,_PreparedClient):client=client.client

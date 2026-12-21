@@ -9,6 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import itertools
 import time
+from threading import RLock
+from core.review.budget import synchronized
+from core.review.diagnostics import emit
 
 from core.gateway.pricing import estimate_input_tokens, quote_nano
 from core.review.budget import BudgetExceeded
@@ -47,6 +50,10 @@ class SpendLedger:
     halted: bool = False
     retries: int = 0
     records: list[Reservation] = field(default_factory=list)
+    allow_estimates: bool = False
+    _lock: object = field(default_factory=RLock,repr=False,compare=False)
+    _admitted: dict = field(default_factory=dict,repr=False)
+    _finalized: set = field(default_factory=set,repr=False)
     _ids: itertools.count = field(default_factory=lambda: itertools.count(1))
 
     def __post_init__(self):
@@ -58,19 +65,24 @@ class SpendLedger:
             self.lane_spent.setdefault(name, 0)
             self.lane_outstanding.setdefault(name, 0)
 
+    @synchronized
     def committed(self, lane: str | None = None) -> int:
         if lane is None:
             return self.spent_nano + self.outstanding_nano
         return self.lane_spent.get(lane, 0) + self.lane_outstanding.get(lane, 0)
 
-    def reserve(self, *, lane: str, model: str, prompt: str, max_output_tokens: int) -> Reservation:
+    @synchronized
+    def reserve(self, *, lane: str, model: str, prompt: str, max_output_tokens: int, qualified_input_tokens: int | None = None) -> Reservation:
         if self.halted:
             raise BudgetExceeded("spend ledger stopped after a reservation shortfall or missing usage")
         if lane not in self.lanes:
             raise BudgetExceeded(f"spend lane is not authorized: {lane}")
         if type(max_output_tokens) is not int or max_output_tokens < 1:
             raise BudgetExceeded("invalid output reservation")
-        estimated = estimate_input_tokens(prompt)
+        if qualified_input_tokens is None and not self.allow_estimates:
+            raise BudgetExceeded('cost token upper bound unqualified; estimated spending not authorized')
+        if qualified_input_tokens is not None and (type(qualified_input_tokens) is not int or qualified_input_tokens<0):raise BudgetExceeded('invalid qualified token bound')
+        estimated = qualified_input_tokens if qualified_input_tokens is not None else estimate_input_tokens(prompt)
         reserved = quote_nano(model, estimated, max_output_tokens)
         if self.committed() + reserved > self.limit_nano:
             raise BudgetExceeded("reserved cost would exceed the overall spend limit")
@@ -84,18 +96,28 @@ class SpendLedger:
             max_output_tokens=max_output_tokens,
             reserved_nano=reserved,
         )
+        if qualified_input_tokens is not None:row.estimator='qualified_injected_input_bound'
+        self._admitted[row.id]=(row,(row.lane,row.model,row.estimated_input_tokens,row.max_output_tokens,row.reserved_nano,row.estimator))
         self.records.append(row)
         self.outstanding_nano += reserved
         self.lane_outstanding[lane] = self.lane_outstanding.get(lane, 0) + reserved
         self.requests += 1
+        emit('spend.reserved',reservation_id=row.id,lane=row.lane,reserved_nano=row.reserved_nano,estimator=row.estimator)
         return row
 
+    def _owned(self,row):
+        known=self._admitted.get(row.id)
+        if known is None or known[0] is not row or known[1]!=(row.lane,row.model,row.estimated_input_tokens,row.max_output_tokens,row.reserved_nano,row.estimator):raise BudgetExceeded('foreign or altered spend reservation')
+        if row.id in self._finalized or row.status!='outstanding':raise BudgetExceeded('spend reservation was already reconciled')
+
+    @synchronized
     def reconcile(self, reservation: Reservation, usage: dict | None, *, outcome: str) -> Reservation:
-        if reservation.status != "outstanding":
-            raise BudgetExceeded("spend reservation was already reconciled")
+        self._owned(reservation)
+        if outcome not in {'completed','failed','incomplete','refused'}:raise BudgetExceeded('invalid spend outcome')
+        actual, usage_status = _actual(reservation, usage)
+        self._finalized.add(reservation.id)
         self.outstanding_nano -= reservation.reserved_nano
         self.lane_outstanding[reservation.lane] -= reservation.reserved_nano
-        actual, usage_status = _actual(reservation, usage)
         reservation.actual_nano = actual
         reservation.usage_status = usage_status
         reservation.status = outcome
@@ -107,6 +129,7 @@ class SpendLedger:
             self.halted = True
         elif usage_status == "estimator_shortfall":
             self.estimator_shortfalls += 1
+            if reservation.estimator=="qualified_injected_input_bound":self.halted=True
         if reservation.actual_nano > reservation.reserved_nano:
             self.halted = True
         if outcome == "failed":
@@ -115,12 +138,14 @@ class SpendLedger:
             self.incomplete += 1
         elif outcome == "refused":
             self.refusals += 1
+        emit('spend.reconciled',reservation_id=reservation.id,outcome=outcome,usage_status=usage_status,charged_nano=actual,actual_nano=actual if usage_status!='missing' else None,halted=self.halted)
         return reservation
 
+    @synchronized
     def release_unsent(self, reservation: Reservation) -> None:
         """Drop a reservation when no request was transmitted."""
-        if reservation.status != "outstanding":
-            raise BudgetExceeded("spend reservation was already reconciled")
+        self._owned(reservation)
+        self._finalized.add(reservation.id)
         self.outstanding_nano -= reservation.reserved_nano
         self.lane_outstanding[reservation.lane] -= reservation.reserved_nano
         self.requests -= 1
@@ -135,10 +160,15 @@ def _actual(reservation: Reservation, usage: dict | None) -> tuple[int, str]:
     try:
         input_tokens = usage["input_tokens"]
         output_tokens = usage["output_tokens"]
-        details = usage.get("input_tokens_details") or {}
-        cached = int(details.get("cached_tokens") or 0)
-        write_30 = int(details.get("ttl_30m_tokens") or 0)
-        write_12 = int(details.get("ttl_12h_tokens") or 0)
+        details = usage.get("input_tokens_details")
+        if details is None:details={}
+        if not isinstance(details,dict):raise TypeError
+        def measured(name):
+            value=details.get(name)
+            if value is None:return 0 # Conservative discount only; public usage stays unknown.
+            if type(value) is not int or value<0:raise TypeError
+            return value
+        cached=measured('cached_tokens');write_30=measured('ttl_30m_tokens');write_12=measured('ttl_12h_tokens')
         if type(input_tokens) is not int or type(output_tokens) is not int:
             raise TypeError
         actual = quote_nano(
@@ -158,6 +188,7 @@ def _actual(reservation: Reservation, usage: dict | None) -> tuple[int, str]:
 
 
 _LEDGER: SpendLedger | None = None
+_LEDGER_LOCK=RLock()
 
 
 def ledger_from_settings(settings=None) -> SpendLedger:
@@ -175,11 +206,12 @@ def ledger_from_settings(settings=None) -> SpendLedger:
 
 def active_ledger() -> SpendLedger:
     global _LEDGER
-    if _LEDGER is None:
-        _LEDGER = ledger_from_settings()
-    return _LEDGER
+    with _LEDGER_LOCK:
+        if _LEDGER is None:
+            _LEDGER = ledger_from_settings()
+        return _LEDGER
 
 
 def install_ledger(ledger: SpendLedger | None) -> None:
     global _LEDGER
-    _LEDGER = ledger
+    with _LEDGER_LOCK:_LEDGER = ledger

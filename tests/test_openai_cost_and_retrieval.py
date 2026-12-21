@@ -19,7 +19,7 @@ SECRET = "sk-test-secret-do-not-log"
 
 @pytest.fixture(autouse=True)
 def _ledger():
-    install_ledger(SpendLedger(limit_nano=370_000_000, lanes={
+    install_ledger(SpendLedger(allow_estimates=True, limit_nano=370_000_000, lanes={
         "qualification": 20_000_000,
         "sol_baseline": 250_000_000,
         "sol_graph": 100_000_000,
@@ -114,9 +114,11 @@ def test_missing_usage_keeps_the_reservation_and_budget_stops_the_next_request()
         return 200, json.dumps({"status": "completed", "output": [{"type": "message", "content": [
             {"type": "output_text", "text": "ok"}]}]}).encode()
 
-    install_ledger(SpendLedger(limit_nano=10_000, lanes={"qualification": 10_000, "sol_baseline": 10_000, "sol_graph": 10_000}))
+    install_ledger(SpendLedger(allow_estimates=True, limit_nano=10_000, lanes={"qualification": 10_000, "sol_baseline": 10_000, "sol_graph": 10_000}))
     call = prepare("abcd", max_tokens=10, model="gpt-6-luna", effort="low", lane="qualification")
-    invoke_prepared(call, transport=transport, api_key=SECRET, lane="qualification")
+    response=invoke_prepared(call, transport=transport, api_key=SECRET, lane="qualification")
+    assert response.metadata["spend"]["actual_nano"] is None
+    assert response.metadata["spend"]["charged_nano"]==response.metadata["spend"]["reserved_nano"]
     from core.gateway.spend import active_ledger
     assert active_ledger().missing_usage == 1
     with pytest.raises(BudgetExceeded, match="stopped"):

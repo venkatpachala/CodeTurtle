@@ -6,7 +6,7 @@ import typer
 
 from core.input.snapshot import GitSnapshotProvider
 from core.review.checkpoints import reviewer_identity
-from core.review.jobs import JobStore
+from core.review.jobs import JobStore,QueueFull
 from core.review.worker import review_config, work_once
 from core.user_config import home_dir
 
@@ -31,7 +31,10 @@ def submit(repo: Path = typer.Option(..., exists=True, file_okay=False), base: s
                "static_only": static_only, "bundle_max": bundle_max, "timeout_seconds": timeout_seconds,
                "requirements": requirements.read_text(encoding="utf-8") if requirements else None,
                "previous": previous.read_text(encoding="utf-8") if previous else None}
-    job = store(db).submit(payload, key=idempotency_key)
+    try:job = store(db).submit(payload, key=idempotency_key)
+    except QueueFull:
+        typer.echo('Review admission rejected: queue full',err=True)
+        raise typer.Exit(3)
     typer.echo(json.dumps({"id": job["id"], "state": job["state"], "head_sha": snapshot.head_sha}))
 
 
@@ -71,3 +74,9 @@ def feedback(fingerprint: str, repo: Path = typer.Option(..., exists=True), stat
              actor: str = typer.Option(...), evidence: str = typer.Option(...), db: Path | None = None):
     store(db).finding_state(GitSnapshotProvider(repo).identity, fingerprint, state, actor=actor, evidence=evidence)
     typer.echo("Finding feedback recorded")
+
+
+@app.command()
+def metrics(db: Path | None = None):
+    """Counts only; no payload, credentials or source text."""
+    typer.echo(json.dumps(store(db).metrics()))

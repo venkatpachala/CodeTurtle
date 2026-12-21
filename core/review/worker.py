@@ -30,27 +30,30 @@ def review_config() -> dict:
 
 
 def terminate_tree(process):
-    if process.poll() is not None:
-        return
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=10)
+    """Reap owned worker and kill its private session, including exited leader."""
+    if os.name == 'nt':
+        if process.poll() is not None:return
+        subprocess.run(['taskkill','/PID',str(process.pid),'/T','/F'],capture_output=True,timeout=10)
     else:
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            return
-    try:
-        process.wait(timeout=5)
+        pid=getattr(process,'pid',None)
+        if pid is None:return # Nonexecuting test transport.
+        if pid==os.getpgrp():raise RuntimeError('refusing to signal worker host group')
+        try:os.killpg(pid,signal.SIGTERM)
+        except ProcessLookupError:pass
+    try:process.wait(timeout=5)
     except subprocess.TimeoutExpired:
-        if os.name != "nt":
-            os.killpg(process.pid, signal.SIGKILL)
-        else:
-            process.kill()
+        if os.name=='nt':process.kill()
+    finally:
+        if os.name!='nt':
+            try:os.killpg(process.pid,signal.SIGKILL)
+            except ProcessLookupError:pass
         process.wait(timeout=5)
 
 
 def _validate(path: Path, payload: dict) -> dict:
-    result = ReviewResult.from_dict(json.loads(path.read_text(encoding="utf-8")))
+    from core.review.artifacts import read_json_bounded
+    result = ReviewResult.from_dict(read_json_bounded(path))
+    from core.review.evidence_transport import authenticate_recorded_sources
     from core.review.contract import REVIEW_RESULT_SCHEMA_VERSION
     if result.schema_version != REVIEW_RESULT_SCHEMA_VERSION:
         raise ValueError("historical review cannot qualify current worker completion")
@@ -66,6 +69,7 @@ def _validate(path: Path, payload: dict) -> dict:
     if (result.target.base_sha != payload["base_sha"] or result.target.head_sha != payload["head_sha"]
             or snapshot.get("repository_identity") != payload["repo"] or snapshot.get("diff_sha256") != payload["diff_sha256"]):
         raise ValueError("review artifact differs from immutable queued input")
+    authenticate_recorded_sources(result)
     return result.to_dict()
 
 
@@ -76,10 +80,13 @@ def work_once(store: JobStore, *, poll_seconds=0.25) -> dict | None:
     job_id, token, payload = job["id"], job["token"], job["payload"]
     root = store.path.parent/"artifacts"/job_id
     attempt = root/f"attempt-{job['attempt']}"
-    attempt.mkdir(parents=True, exist_ok=True)
     output, log = attempt/"review.json", attempt/"worker.log"
     process = None
     try:
+        root.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+        root.mkdir(exist_ok=True,mode=0o700)
+        attempt.mkdir(exist_ok=True,mode=0o700)
+        if store.get(job_id)['cancelled']:return store.finish(job_id,token,error='cancelled')
         if payload["reviewer"] != reviewer_identity() or payload["review_config"] != review_config():
             raise ValueError("queued reviewer/configuration differs from worker")
         # Recover an atomically written completed artifact after a crash before DB commit.
@@ -104,6 +111,7 @@ def work_once(store: JobStore, *, poll_seconds=0.25) -> dict | None:
                 file = attempt/(key+".json")
                 file.write_text(payload[key], encoding="utf-8")
                 command.extend([flag, str(file)])
+        if store.get(job_id)['cancelled']:return store.finish(job_id,token,error='cancelled')
         started, heartbeat = time.monotonic(), time.monotonic()
         with log.open("wb") as stream:
             process = subprocess.Popen(command, cwd=Path(__file__).resolve().parents[2], stdout=stream, stderr=subprocess.STDOUT,
@@ -137,4 +145,6 @@ def work_once(store: JobStore, *, poll_seconds=0.25) -> dict | None:
     except Exception as exc:
         if process is not None:
             terminate_tree(process)
-        return store.finish(job_id, token, error=type(exc).__name__)
+        return store.finish(job_id, token, artifact=str(output) if output.exists() else '', error=type(exc).__name__)
+    finally:
+        if process is not None:terminate_tree(process)

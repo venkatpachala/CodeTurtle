@@ -9,7 +9,7 @@ import subprocess
 import os
 import stat
 
-from core.review.artifacts import write_json_atomic
+from core.review.artifacts import write_json_atomic, read_json_bounded
 from core.review.jobs import digest
 from core.runtime.models import Candidate
 
@@ -135,15 +135,19 @@ class BundleCheckpoints:
         if not path.exists():
             return None
         try:
-            envelope = json.loads(path.read_text(encoding="utf-8"))
+            envelope = read_json_bounded(path,limit=4_000_000)
             value = envelope["value"]
             if envelope["sha256"] != digest(value) or value["record"]["status"] not in {"VALID_EMPTY", "VALID_CANDIDATES"}:
                 return None
             candidates = [Candidate(**candidate) for candidate in value["candidates"]]
             if any(c.bundle_id != bundle.id or c.verify_status != "candidate" for c in candidates):
                 return None
+            from core.review.diagnostics import emit
+            emit('checkpoint.loaded',status='validated',bundle_id=bundle.id)
             return candidates, {**value["record"], "checkpoint_reused": True}
         except (ValueError, KeyError, TypeError, OSError):
+            from core.review.diagnostics import emit
+            emit('checkpoint.rejected',reason='invalid_or_unavailable',bundle_id=bundle.id)
             return None
 
     def save(self, bundle, candidates, record):

@@ -185,6 +185,40 @@ def _existing(pr: Any, plan: PublicationPlan, publisher_login: str) -> Any:
     return None
 
 
+def _serialize_delivery(function):
+    from functools import wraps
+    @wraps(function)
+    def guarded(pr,plan,*,dry_run=True,publisher_login=''):
+        if dry_run or not publisher_login:return function(pr,plan,dry_run=dry_run,publisher_login=publisher_login)
+        # Existing workers do not publish. This lock fences concurrent explicit
+        # publishers on this machine; the remote marker still owns deduplication.
+        import os,stat,time
+        from core.user_config import home_dir
+        try:import fcntl
+        except ImportError:return PublicationResult('failed',error_code='delivery_lock_unavailable')
+        descriptor=None
+        try:
+            root=home_dir()/'publication-locks';root.mkdir(parents=True,exist_ok=True,mode=0o700)
+            info=root.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o022:raise ValueError('unsafe lock directory')
+            key=hashlib.sha256(json.dumps([plan.repo.lower(),plan.number,plan.head_sha,publisher_login],sort_keys=True).encode()).hexdigest()
+            descriptor=os.open(root/(key+'.lock'),os.O_RDWR|os.O_CREAT|getattr(os,'O_NOFOLLOW',0),0o600)
+            info=os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_uid!=os.geteuid():raise ValueError('unsafe lock')
+            deadline=time.monotonic()+10
+            while True:
+                try:fcntl.flock(descriptor,fcntl.LOCK_EX|fcntl.LOCK_NB);break
+                except BlockingIOError:
+                    if time.monotonic()>=deadline:return PublicationResult('failed',error_code='delivery_busy')
+                    time.sleep(.01)
+            return function(pr,plan,dry_run=False,publisher_login=publisher_login)
+        except (OSError,ValueError):return PublicationResult('failed',error_code='delivery_lock_unavailable')
+        finally:
+            if descriptor is not None:os.close(descriptor)
+    return guarded
+
+
+@_serialize_delivery
 def deliver_review(pr: Any, plan: PublicationPlan, *, dry_run: bool = True,
                    publisher_login: str = "") -> PublicationResult:
     if dry_run:

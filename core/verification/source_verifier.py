@@ -288,7 +288,7 @@ class SourceFindingVerifier:
                     if service.executions>=service.max_checks:
                         status,reason='budget_exhausted','approved execution check budget exhausted'
                         return 'UNCERTAIN'
-                    check=service.execute(spec,self.provider,self.snapshot,deadline=self.budget.started+self.budget.max_wall_seconds)
+                    check=service.execute(spec,self.provider,self.snapshot,deadline=self.budget.started+self.budget.max_wall_seconds,cancelled=self.budget.is_cancelled)
                     common['execution_check']=check;method='isolated_execution'
                     verdict=check['verdict'];reason=check['reason']
                     status='context_unavailable' if check['classification']=='unavailable' else 'budget_exhausted' if check['classification']=='deferred' else 'completed'

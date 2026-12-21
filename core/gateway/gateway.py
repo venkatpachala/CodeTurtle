@@ -39,6 +39,9 @@ class GatewayTelemetry(BaseModel):
     prompt_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
     total_tokens: Optional[int] = None
+    cached_prompt_tokens: Optional[int] = None
+    reasoning_tokens: Optional[int] = None
+    actual_cost_nano: Optional[int] = None
     latency: float
     retries: int
     estimated_cost: float = 0.0
@@ -130,8 +133,8 @@ class AIGateway:
         For compatibility, positive ``retries`` values bound total attempts.
         Zero means one request with no retry; it must never skip generation.
         """
-        if retries < 0:
-            raise ValueError("retries must be nonnegative")
+        if retries < 0 or retries > 3:
+            raise ValueError("retries must be nonnegative and at most three attempts")
         attempt_limit = max(1, retries)
         if structured_output is not None and response_schema is not None:
             raise ValueError("choose parsed structured_output or raw response_schema")
@@ -146,10 +149,11 @@ class AIGateway:
         elif token_counter is not None or token_identity is not None:
             from core.review.budget import BudgetExceeded
             raise BudgetExceeded('provider has no prepared token admission contract')
-        start_time = time.time()
+        start_time = time.monotonic()
         last_error = None
 
         for attempt in range(attempt_limit):
+            if budget is not None:budget.remaining()
             admitted_count=None
             if prepared is not None:
                 from core.gateway.request import admit_tokens
@@ -164,7 +168,13 @@ class AIGateway:
             provider_returned = False
             try:
                 if prepared is not None:
-                    response=provider.invoke_prepared(prepared,admitted_count=admitted_count)
+                    options={}
+                    if budget is not None and provider.__name__.endswith(('openai_provider','ollama_provider')):
+                        from config import settings
+                        ceiling=float(settings.openai_timeout_seconds) if provider.__name__.endswith('openai_provider') else 120.0
+                        options['timeout']=min(ceiling,budget.remaining())
+                    response=provider.invoke_prepared(prepared,admitted_count=admitted_count,**options)
+                    provider_returned=True
                     if structured_output:response.content=structured_output.model_validate_json(response.content)
                 elif structured_output:
                     response = provider.structured_generate(
@@ -186,8 +196,13 @@ class AIGateway:
 
                 provider_returned = True
                 if budget is not None:
-                    budget.provider_successes += 1
-                latency = time.time() - start_time
+                    budget.provider_finish(success=True)
+                if budget is not None:
+                    try:budget.remaining()
+                    except Exception:
+                        emit('provider.late',usage=getattr(response,'usage',None),latency_seconds=time.monotonic()-start_time,reason='cancelled_or_deadline')
+                        raise
+                latency = time.monotonic() - start_time
                 metadata = getattr(response, "metadata", {}) or {}
                 event_metadata = metadata if isinstance(metadata, dict) else {}
                 emit("provider.succeeded", agent_name=agent_name, attempt=attempt+1,
@@ -206,7 +221,10 @@ class AIGateway:
                                   if all(type(response.usage.get(k)) is int for k in ("prompt_tokens","completion_tokens")) else None),
                     latency=latency,
                     retries=attempt,
-                    estimated_cost=0.0,
+                    cached_prompt_tokens=response.usage.get("cached_prompt_tokens"),
+                    reasoning_tokens=response.usage.get("reasoning_tokens"),
+                    actual_cost_nano=(metadata.get("spend") or {}).get("actual_nano"),
+                    estimated_cost=(metadata.get("spend") or {}).get("reserved_nano",0)/1_000_000_000,
                     success=True,
                     finish_reason=metadata.get("finish_reason"),
                     output_truncated=metadata.get("finish_reason") == "length",
@@ -238,19 +256,26 @@ class AIGateway:
                 from core.review.budget import BudgetExceeded
                 if isinstance(e,BudgetExceeded):raise
                 if budget is not None:
-                    if provider_returned:
-                        budget.gateway_failures += 1
-                    else:
-                        budget.provider_failures += 1
+                    budget.provider_finish(success=False,returned=provider_returned)
                 emit("gateway.failed" if provider_returned else "provider.failed", agent_name=agent_name, attempt=attempt+1,
                      error_type=type(e).__name__, usage="unknown", http_attempts="unknown")
-                last_error = str(e)
-                if attempt == attempt_limit - 1:
+                kind=getattr(e,"kind",None)
+                last_error = kind if kind in {"timeout","transport","malformed_response","http_error","incomplete","refusal","provider_status"} else type(e).__name__
+                status=getattr(e,'status_code',None)
+                transient=(isinstance(e,(TimeoutError,ConnectionError)) or
+                           type(e).__name__ in {'ConnectError','ConnectTimeout','ReadTimeout','TimeoutException'} or
+                           type(status) is int and (status==429 or status>=500))
+                if attempt == attempt_limit - 1 or not transient or provider_returned:
                     break
-                time.sleep(2 ** attempt + random.random())
+                delay=2 ** attempt + random.random()
+                emit('provider.retry',attempt=attempt+1,reason=type(e).__name__)
+                if budget is not None:
+                    budget._cancelled.wait(min(delay,budget.remaining()))
+                    budget.remaining()
+                else:time.sleep(delay)
 
         # Failure case
-        latency = time.time() - start_time
+        latency = time.monotonic() - start_time
         telemetry = GatewayTelemetry(
             timestamp=datetime.now(),
             agent_name=agent_name,
@@ -261,18 +286,18 @@ class AIGateway:
             completion_tokens=None,
             total_tokens=None,
             latency=latency,
-            retries=attempt_limit - 1,
+            retries=attempt,
             estimated_cost=0.0,
             success=False,
             error=last_error,
         )
 
         try:
-            console.print(f"[bold red][FAIL] LLM Call Failed[/bold red] {agent_name} | {capability} | {model} | {latency:.2f}s | Attempts: {attempt_limit}")
+            console.print(f"[bold red][FAIL] LLM Call Failed[/bold red] {agent_name} | {capability} | {model} | {latency:.2f}s | Attempts: {attempt+1}")
         except Exception:
             pass
 
-        raise RuntimeError(f"Gateway failed after {attempt_limit} attempt(s): {last_error}")
+        raise RuntimeError(f"Gateway failed after {attempt+1} attempt(s): {last_error}")
 
 
     def generate_structured(
