@@ -191,6 +191,18 @@ def _refers(callname, caller_path, caller_tree, target_path, target_symbol, bind
     return caller_path==target_path and callname==target_symbol
 
 
+def _same_class_receiver(callname, tree, scope, path, target_path, symbol):
+    if path != target_path or '.' not in symbol or not isinstance(scope,(ast.FunctionDef,ast.AsyncFunctionDef)) or scope.decorator_list:
+        return False
+    args=[*scope.args.posonlyargs,*scope.args.args]
+    if not args or callname != args[0].arg+'.'+symbol.rsplit('.',1)[-1]:return False
+    receiver=args[0].arg
+    if any(isinstance(n,ast.Name) and isinstance(n.ctx,ast.Store) and n.id==receiver for n in ast.walk(scope)):return False
+    owner=symbol.rsplit('.',1)[0]
+    classes=_function(tree,owner)
+    return len(classes)==1 and isinstance(classes[0],ast.ClassDef) and scope in classes[0].body
+
+
 def _shadowed(owner, name):
     if not isinstance(owner,(ast.FunctionDef,ast.AsyncFunctionDef)):
         return False
@@ -223,10 +235,17 @@ def schedule_questions(questions):
     for q in questions:
         if q.relation=='none' or q.callee=='<dynamic>':unsupported.append(q);continue
         buckets.setdefault((q.unit_id,q.path,q.symbol),[]).append(q)
-    for rows in buckets.values():rows.sort(key=lambda q:q.side!='head')
+    # Production contract questions before test/builtin fan-out; breadth remains stable.
+    def priority(q):
+        test=any(part in {'test','tests'} for part in q.path.split('/')) or q.path.rsplit('/',1)[-1].startswith('test_')
+        return (test,q.relation!='callers',q.side!='head')
+    for rows in buckets.values():rows.sort(key=priority)
+    buckets=dict(sorted(buckets.items(),key=lambda item:priority(item[1][0])))
     result=[]
-    for depth in range(max((len(rows) for rows in buckets.values()),default=0)):
-        result.extend(rows[depth] for rows in buckets.values() if depth<len(rows))
+    for tests in (False,True):
+        group=[rows for rows in buckets.values() if priority(rows[0])[0] == tests]
+        for depth in range(max((len(rows) for rows in group),default=0)):
+            result.extend(rows[depth] for rows in group if depth<len(rows))
     return result+unsupported
 
 
@@ -385,13 +404,15 @@ def _role_candidates(tools,q,result,owner_tree,retrieval,deadline):
                 scopes=[f for f in ast.walk(tree) if isinstance(f,(ast.FunctionDef,ast.AsyncFunctionDef))]
                 for node in ast.walk(tree):
                     check_deadline(deadline)
-                    if isinstance(node,ast.Call) and _refers(_call_name(node.func),path,tree,q.path,q.symbol,bindings):
+                    if isinstance(node,ast.Call):
                         owners=[]
                         for f in scopes:
                             check_deadline(deadline)
                             if f.lineno<=node.lineno<=node.end_lineno<=f.end_lineno:owners.append(f)
                         scope=min(owners,key=lambda f:f.end_lineno-f.lineno) if owners else node
-                        if any(_shadowed(f,_call_name(node.func).split('.')[0]) for f in owners):continue
+                        receiver=_same_class_receiver(_call_name(node.func),tree,scope,path,q.path,q.symbol)
+                        if not receiver and not _refers(_call_name(node.func),path,tree,q.path,q.symbol,bindings):continue
+                        if not receiver and any(_shadowed(f,_call_name(node.func).split('.')[0]) for f in owners):continue
                         candidates.append((path,*_caller_span(tree,path,source.content.decode('utf-8'),scope,node)))
             else:
                 # Raw graph rows still describe the source call site, not target source.
@@ -468,7 +489,16 @@ def retrieve_context_questions(tools, questions):
             lexical=q.callee.split('.')[-1] if q.relation=='callees' else ''
             native=isinstance(retrieval,SnapshotLeadRetrieval)
             mode=('graph' if retrieval.graph is not None else 'lexical') if native and conditional_fallback(retrieval) else 'both'
-            options={'providers':mode} if native else {}
+            options={'providers':mode,'capture_previews':mode=='graph'} if native else {}
+            if native and mode=='graph':
+                def select(provisional):
+                    selected,sources=_role_candidates(tools,q,provisional,owner_tree,retrieval,deadline)
+                    selected=rank_candidates(selected,sources,tools,retrieval,q.side)
+                    if q.relation=='callees' and len(selected)>1:
+                        provisional['selection_ambiguous']=True
+                        return []
+                    return [c for c in selected if _candidate_fits(c,sources)][:1]
+                options.update(selector=select,selection_id=q.id)
             result=tools._graph_leads(q.symbol,q.relation,side=q.side,path=q.path,lexical_symbol=lexical,**options)
             record['lookup_status']=result.get('status','unavailable')
             record['truncated']=bool(result.get('truncated'))
@@ -478,14 +508,14 @@ def retrieve_context_questions(tools, questions):
                 record.update(role_status='deferred',reason='shared_query_budget');packets.append(record);continue
             candidates,sources=_role_candidates(tools,q,result,owner_tree,retrieval,deadline)
             if native and conditional_fallback(retrieval) and retrieval.graph is not None and (not any(_candidate_fits(c,sources) for c in candidates) or result.get('candidate_errors') or result.get('graph_status')=='ambiguous' or (q.relation=='callees' and len(candidates)>1)):
-                fallback=tools._graph_leads(q.symbol,q.relation,side=q.side,path=q.path,lexical_symbol=lexical,providers='lexical')
+                fallback=tools._graph_leads(q.symbol,q.relation,side=q.side,path=q.path,lexical_symbol=lexical,providers='lexical',capture_previews=False)
                 # Retain raw directional relationship rows, even if source is shared.
                 result={**result,'matches':result.get('matches',[])+fallback.get('matches',[]),
                         'lexical_status':fallback.get('lexical_status'),'truncated':bool(result.get('truncated') or fallback.get('truncated'))}
                 candidates,sources=_role_candidates(tools,q,result,owner_tree,retrieval,deadline)
             record['lookup']={k:result.get(k) for k in ('graph_status','lexical_status','truncated','artifact_id','candidate_errors')}
             record['lookup']['relationships']=[edge for hit in result.get('matches',[]) for edge in hit.get('relationships',[])]
-            if q.relation=='callees' and len(candidates)>1:
+            if q.relation=='callees' and (len(candidates)>1 or result.get('selection_ambiguous')):
                 record.update(role_status='ambiguous',reason='target_identity_ambiguous')
             elif candidates:
                 # One bounded source witness per role; further witnesses remain a limitation.
@@ -621,12 +651,16 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
         raise BudgetExceeded('semantic prompt budget exhausted: mandatory context exceeds unchanged limit')
     seen=set()
     supplied={o['id']:o for r in rows for o in r.get('observations',())}
-    for index,row in enumerate(rows):
+    metadata_packets=[]
+    for index,row in sorted(enumerate(rows),key=lambda item:not bool(item[1].get('observation_refs') or item[1].get('observations'))):
         if 'question' not in row:
             # Legacy lookup answers are contextual previews, not required proof.
             optional.append((context_key,index,row));continue
         packet={k:copy.deepcopy(v) for k,v in row.items() if k!='delivered_to'}
         packet['delivery_boundary']='prepared_for_completion'
+        if not packet.get('observations') and not packet.get('observation_refs'):
+            # Full identities remain in the existing external question ledger.
+            packet={k:packet[k] for k in ('question','role_status','reason','observations','observation_refs','truncated','generic_context') if k in packet}
         observations=packet.get('observations',[])
         if not observations and packet.get('observation_refs'):
             observations=[supplied[ref] for ref in packet['observation_refs'] if ref in supplied]
@@ -662,9 +696,21 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
         # Generic unresolved leads are optional; never let them displace a role.
         generic=packet.pop('generic_context',None)
         if generic is not None:optional.append((context_key,index,dict(packet,observations=[],observation_refs=[],generic_context=generic)))
+        if not packet.get('observations') and not packet.get('observation_refs'):
+            packet['question']={k:v for k,v in row['question'].items() if k in {
+                'id','snapshot_id','revision_sha','side','role','unit_id','path','symbol','relation','callee','call_span'}}
+            metadata_packets.append((index,row,packet))
+            continue
         trial=copy.deepcopy(package);trial[context_key].append(packet)
         if size(trial)<=limit:
             package=trial;seen.update(o['id'] for o in packet['observations'])
+        else:
+            omit(context_key,index,row,'required_question_request_omission',True)
+            row.update(role_status='clipped',reason='required_question_request_omission')
+    for index,row,packet in metadata_packets:
+        trial=copy.deepcopy(package);trial[context_key].append(packet)
+        if size(trial)<=limit:
+            package=trial
         else:
             omit(context_key,index,row,'required_question_request_omission',True)
             row.update(role_status='clipped',reason='required_question_request_omission')

@@ -87,7 +87,7 @@ class SnapshotGraphProvider:
             for definition in defs[entry['path']]:
                 by_line[definition[1]].append(definition)
             defs_by_location[entry['path']] = by_line
-        invalid = 0
+        invalid = len(raw.get('quarantine', {}).get('records', ()))
         for node in raw['nodes']:
             check_deadline(deadline)
             try:
@@ -99,7 +99,10 @@ class SnapshotGraphProvider:
                 label = node.get('label', '')
                 if not isinstance(label, str):
                     raise ValueError('invalid label')
-                candidates = [d for d in defs_by_location[path][first] if d[0].split('.')[-1] == label.removesuffix('()')]
+                # Pinned Graphify renders methods as `.method()`. Source path,
+                # exact definition line and unique AST scope still establish identity.
+                leaf = label.removesuffix('()').removeprefix('.')
+                candidates = [d for d in defs_by_location[path][first] if d[0].split('.')[-1] == leaf]
                 if len(candidates) == 1:
                     name, first, last = candidates[0]
                 elif first == 1 and label in {path, path.rsplit('/', 1)[-1]}:
@@ -110,6 +113,7 @@ class SnapshotGraphProvider:
             except (KeyError, TypeError, ValueError):
                 invalid += 1
         conflicts.update(nid for nid, members in nodes.items() if len(members) != 1)
+        conflicts.update(raw.get('ambiguous_node_ids', ()))
         # Upstream can collapse two definitions into one node. Definition-site containment
         # still exposes the conflict; never reconstruct or redirect a missing symbol.
         sites = defaultdict(set)
@@ -241,10 +245,10 @@ class SnapshotLeadRetrieval:
     def search(self, symbol, *, tests_only=False):
         return self.query(symbol, kind='tests' if tests_only else 'callers')
 
-    def query(self, symbol, *, kind='callers', side='head', path='', lexical_symbol='', providers='both'):
+    def query(self, symbol, *, kind='callers', side='head', path='', lexical_symbol='', providers='both', capture_previews=True, selector=None, selection_id=''):
         if providers not in {'both','graph','lexical'}:
             raise ValueError('invalid retrieval provider selection')
-        key = (symbol, kind, side, path, lexical_symbol, providers)
+        key = (symbol, kind, side, path, lexical_symbol, providers, capture_previews, selection_id)
         if key in self._cache:
             return copy.deepcopy(self._cache[key])
         result = {'symbol': symbol, 'source': 'snapshot_graphify_lexical', 'side': side,
@@ -296,6 +300,21 @@ class SnapshotLeadRetrieval:
         elif providers != 'graph':
             result['truncated'] = True
             result['lexical_status'] = 'budget_exhausted'
+        selected_windows = {}
+        if selector is not None and leads:
+            provisional = dict(result, matches=[{'path':name,'line':line,'relationships':[edge] if edge else []} for name,line,edge in leads[:40]])
+            # Selection reads only pinned source, before preview/source admission.
+            selected = selector(provisional)
+            selected_windows = {(name,max(first,last-1)):(first,last) for name,first,last in selected}
+            if provisional.get('candidate_errors'):
+                result['candidate_errors'] = provisional['candidate_errors']
+            if provisional.get('selection_ambiguous'):
+                result['selection_ambiguous'] = True
+            relationships = [edge for _,_,edge in leads[:40] if edge is not None]
+            leads = [(name,max(first,last-1),{'_selected_edges':[
+                edge for edge in relationships
+                if (kind == 'callers' and edge.get('path') == name and first <= edge.get('line',0) <= last)
+                or (kind == 'callees' and edge.get('target_path') == name)]}) for name,first,last in selected]
         grouped = {}
         for name, line, relation in leads[:40]:
             if time.monotonic() - self.budget.started >= self.budget.max_seconds:
@@ -305,14 +324,22 @@ class SnapshotLeadRetrieval:
                 relative_path(name)
                 if type(line) is not int or line <= 0:
                     raise ValueError('invalid_anchor')
+                if not capture_previews:
+                    grouped[(name,line)] = {'path':name,'line':line,'relationships':[relation] if relation else [],'preview_only':True}
+                    continue
                 source = self.provider.read(self.snapshot, name, side)
                 if source.snapshot_id != self.snapshot.id or source.side != side or source.revision_sha != self.snapshot.revision(side):
                     raise ValueError('source_identity')
                 lines = source.content.decode('utf-8').splitlines()
                 if line > len(lines) or hashlib.sha256(source.content).hexdigest() != source.content_sha256:
                     raise ValueError('source_identity')
-                first, last = max(1,line-1), min(len(lines),line+1)
+                first, last = selected_windows.get((name,line),(max(1,line-1),min(len(lines),line+1)))
+                if not 1 <= first <= last <= len(lines) or last-first >= 100:
+                    raise ValueError('invalid_window')
                 text = '\n'.join(lines[first-1:last])
+                if len(text) > 4000:
+                    result['truncated'] = True
+                    continue
                 span_key = (self.snapshot.id, side, name, first, last, source.content_sha256)
                 from core.domain.observations import SourceObservation, observation_id
                 obs = SourceObservation(id=observation_id(self.snapshot.id, side, name, text, 'truncated', start_line=first, scope='window'),
@@ -329,7 +356,7 @@ class SnapshotLeadRetrieval:
                     'observation_id': obs.id, 'relationships': [],
                     'preview_only': True, 'preview_truncated': any(len(lines[n-1])>240 for n in range(first,last+1))}
                 if relation is not None:
-                    candidate['relationships'].append(relation)
+                    candidate['relationships'].extend(relation['_selected_edges'] if '_selected_edges' in relation else [relation])
                 metadata_cost = len(json.dumps(candidate, sort_keys=True)) - (len(json.dumps(prior, sort_keys=True)) if prior else 0)
                 if not self.budget.admit(span_key, len(text), metadata_cost):
                     result['truncated'] = True
@@ -341,7 +368,7 @@ class SnapshotLeadRetrieval:
         result['truncated'] |= len(leads) > 40
         result['matches'] = list(grouped.values())
         result['n'] = len(result['matches'])
-        result['text'] = '\n'.join(f"{h['path']}:{h['line']}: {h['text']}" for h in result['matches'])
+        result['text'] = '\n'.join(f"{h['path']}:{h['line']}: {h.get('text','')}" for h in result['matches'])
         result['retrieval_budget'] = {'queries': self.budget.queries, 'spans': self.budget.spans, 'chars': self.budget.chars}
         self.trace.append({'symbol': symbol, 'kind': kind, 'side': side, 'graph_status': result['graph_status'],
                            'artifact_id': result.get('artifact_id'), 'matches': result['n'], 'truncated': result['truncated']})

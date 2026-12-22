@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import hashlib
+import ast
 import importlib.metadata
 import json
 import os
@@ -147,8 +148,59 @@ class SnapshotGraphStore:
         files, bodies, omissions, used = [], {}, [], 0
         # Inventory is bounded by the existing immutable provider before selection.
         paths = inventory_paths(provider, snapshot, side)
-        skip = {'.git', '.venv', 'node_modules', 'vendor', 'dist', 'build', '__pycache__'}
-        for path in sorted(paths):
+        skip = {'.git', '.venv', 'node_modules', 'dist', 'build', '__pycache__'}
+        paths = set(paths)
+        inventory = provider.change_inventory(snapshot) if hasattr(provider, 'change_inventory') else ()
+        changed = {entry.get(key) for entry in inventory for key in ('path', 'old_path', 'new_path')} & paths
+        parents = {str(PurePosixPath(path).parent) for path in changed}
+        dependencies = set()
+        cached = {}
+        cached_bytes = 0
+        # Import syntax only chooses files for indexing; it does not resolve calls.
+        for path in sorted(changed):
+            check_deadline(deadline)
+            if (not path.endswith('.py') or skip.intersection(PurePosixPath(path).parts)
+                    or any(p.lower().startswith(('.env', 'secret', 'credential')) for p in PurePosixPath(path).parts)):
+                continue
+            if len(cached) >= min(self.limits.max_files, getattr(provider, 'context_file_limit', self.limits.max_files)) or cached_bytes >= self.limits.max_source_bytes:
+                break
+            try:
+                source = provider.read(snapshot, path, side)
+                check_deadline(deadline)
+                if source.snapshot_id != snapshot.id or source.side != side or source.revision_sha != snapshot.revision(side):
+                    raise GraphUnavailable('source_identity')
+                if hashlib.sha256(source.content).hexdigest() != source.content_sha256:
+                    raise GraphUnavailable('source_hash')
+                if cached_bytes + len(source.content) > self.limits.max_source_bytes:
+                    continue
+                cached[path] = source
+                cached_bytes += len(source.content)
+                tree = ast.parse(source.content.decode('utf-8'))
+                for node in ast.walk(tree):
+                    check_deadline(deadline)
+                    if isinstance(node, ast.Import):
+                        modules = [a.name for a in node.names]
+                    elif isinstance(node, ast.ImportFrom):
+                        prefix = path.split('/')[:-1]
+                        if node.level:
+                            prefix = prefix[:len(prefix) - node.level + 1]
+                            module = '.'.join(prefix + ([node.module] if node.module else []))
+                        else:
+                            module = node.module or ''
+                        modules = [module] + [module + '.' + a.name for a in node.names]
+                    else:
+                        continue
+                    for module in modules:
+                        name = module.replace('.', '/')
+                        dependencies.update({name + '.py', name + '/__init__.py'} & paths)
+            except (InputError, UnicodeError, SyntaxError, RecursionError):
+                continue
+        def priority(path):
+            if path in changed:return (0, path)
+            if path in dependencies:return (1, path)
+            if str(PurePosixPath(path).parent) in parents:return (2, path)
+            return (4 if {'vendor', '_vendor'}.intersection(PurePosixPath(path).parts) else 3, path)
+        for path in sorted(paths, key=priority):
             check_deadline(deadline)
             relative_path(path)
             if not path.endswith('.py') or skip.intersection(PurePosixPath(path).parts):
@@ -160,7 +212,7 @@ class SnapshotGraphStore:
                 omissions.append({'path':path, 'reason':'file_limit'})
                 continue
             try:
-                source = provider.read(snapshot, path, side)
+                source = cached.get(path) or provider.read(snapshot, path, side)
                 check_deadline(deadline)
                 source.content.decode('utf-8')
                 if source.snapshot_id != snapshot.id or source.side != side or source.revision_sha != snapshot.revision(side):
@@ -183,8 +235,43 @@ class SnapshotGraphStore:
                     'side': side, 'revision': snapshot.revision(side), 'source_manifest_hash': digest(files),
                     'files': files, 'omissions': omissions, 'provider': self.identity,
                     'config': {'limits': asdict(self.limits), 'source_policy': 'python-regular-utf8-v1',
+                               'projection': 'changed-import-package-first-v1', 'normalization': 'quarantine-unanchored-v1',
                                'parallel': False, 'max_workers': 1, 'extractor': 'raw-extract-v1', 'execution_profile': 'bwrap-2GiB-60cpu-120wall-v1'}}
         return identity, bodies
+
+    def _quarantine(self, raw, expected):
+        """Build-time normalization only. LOAD never repairs untrusted artifacts."""
+        if not isinstance(raw, dict) or not isinstance(raw.get('nodes'), list) or not isinstance(raw.get('edges'), list):
+            raise GraphUnavailable('artifact_schema')
+        if len(raw['nodes']) > self.limits.max_nodes or len(raw['edges']) > self.limits.max_edges:
+            raise GraphUnavailable('graph_size_limit')
+        members = {f['path'] for f in expected['files']}
+        maximums = {'id':512,'label':512,'source':512,'target':512,'relation':64,'confidence':32,'source_location':32,'_origin':64,'context':128}
+        quarantined, nodes, edges, tainted = [], [], [], set()
+        def reason(item):
+            if not isinstance(item, dict):return 'invalid_record'
+            if any(k in item and (not isinstance(item[k],str) or len(item[k])>n) for k,n in maximums.items()):
+                raise GraphUnavailable('artifact_field_limit')
+            try:
+                if relative_path(item.get('source_file')) not in members:return 'foreign_source'
+            except GraphUnavailable:return 'unanchored_source'
+            if not isinstance(item.get('source_location'),str) or not __import__('re').fullmatch(r'L[1-9][0-9]*',item['source_location']):return 'unanchored_location'
+            return None
+        for index, node in enumerate(raw['nodes']):
+            why = reason(node)
+            if why is None and (not isinstance(node.get('id'),str) or not node['id']):why='missing_identity'
+            if why:
+                quarantined.append({'kind':'node','index':index,'reason':why,'record':node})
+                if isinstance(node,dict) and isinstance(node.get('id'),str):tainted.add(node['id'])
+            else:nodes.append(node)
+        active = {n['id'] for n in nodes}
+        for index, edge in enumerate(raw['edges']):
+            why = reason(edge)
+            if why is None and (edge.get('source') not in active or edge.get('target') not in active or edge.get('source') in tainted or edge.get('target') in tainted):why='quarantined_or_unknown_endpoint'
+            if why:quarantined.append({'kind':'edge','index':index,'reason':why,'record':edge})
+            else:edges.append(edge)
+        return dict(raw,nodes=nodes,edges=edges,ambiguous_node_ids=sorted(tainted & active),
+                    quarantine={'input_hash':digest(raw),'records':quarantined})
 
     def path(self, provider, snapshot, side='head'):
         identity, _ = self._projection(provider, snapshot, side)
@@ -264,6 +351,7 @@ class SnapshotGraphStore:
                 current, _ = self._projection(provider, snapshot, side)
                 if current != expected:
                     raise GraphUnavailable('snapshot_source_drift')
+                raw = self._quarantine(raw, expected)
                 envelope = encode({'identity': expected, 'output_hash': digest(raw), 'raw': raw})
                 if len(envelope) > self.limits.max_artifact_bytes:
                     raise GraphUnavailable('artifact_size_limit')
