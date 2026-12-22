@@ -38,7 +38,7 @@ def source_window(tools,path,symbol,side,anchor):
     return tools.read_source(path,symbol=symbol,side=side,anchor=anchor)
 
 
-def prepare(hyp,lead,assessment,tools,bundle,questions,resolved):
+def prepare(hyp,lead,assessment,tools,bundle,questions,resolved,*,admission=None):
     """Build only allegation-applicable obligations and replay mechanical facts."""
     snapshot=getattr(tools,'snapshot',None);sid=snapshot.id if snapshot else ''
     row={'id':'INV-'+_id([sid,hyp.bundle_id,hyp.id,hyp.root_cause_id]),'snapshot_id':sid,
@@ -51,6 +51,12 @@ def prepare(hyp,lead,assessment,tools,bundle,questions,resolved):
     def obligation(role,status,required=True,refs=(),side='comparison',reason=''):
         row['obligations'].append({'id':'IO-'+_id([row['id'],role,side]),'role':role,'side':side,
             'status':status,'required':required,'observation_refs':list(refs),'reason':reason})
+    if admission is not None:
+        row['evidence_admission']=admission.packet()
+        # Model agreement cannot discharge unresolved verification transport.
+        for index,gap in enumerate(resolved.gaps):
+            if gap.required:
+                obligation('evidence:'+str(index),'unresolved',reason=gap.cause)
     allowed_refs={o.id for o in resolved.observations} if resolved else set()
     for q in questions:
         allowed_refs.update(getattr(tools,'context_questions',{}).get(q.id,{}).get('observation_refs',()))
@@ -152,12 +158,14 @@ def prepare(hyp,lead,assessment,tools,bundle,questions,resolved):
 
 
 def packet(row):
-    return {k:row[k] for k in ('id','hypothesis_id','root_cause_id','contract_basis','contract_reference',
+    value = {k:row[k] for k in ('id','hypothesis_id','root_cause_id','contract_basis','contract_reference',
         'requirement','obligations','evidence','mechanical_facts','unsupported_relationships','invocation_status')}
+    if 'evidence_admission' in row:value['evidence_admission']=row['evidence_admission']
+    return value
 
 
 def blocked(row):
-    return any(o['required'] and (o['status'] in {'unavailable','ambiguous','clipped','deferred'} or (o['role'].startswith('relationship:') and o['status']!='satisfied')) for o in row['obligations'])
+    return any(o['required'] and (o['status'] in {'unavailable','ambiguous','clipped','deferred'} or (o['role'].startswith(('relationship:','evidence:')) and o['status']!='satisfied')) for o in row['obligations'])
 
 
 def delivered_roles(row,tools):
@@ -193,6 +201,8 @@ def conclude(row,proof,assessment,*,spans=(),reason='',validated_support=False):
     row['assessment']=assessment.model_dump(mode='json')
     row['model_judgment']=proof.model_dump(mode='json') if proof else None
     row['disposition']='deferred' if assessment.work_status=='deferred' else 'unresolved'
+    transport_pending=any(o['required'] and o['role'].startswith('evidence:') and o['status']!='satisfied'
+                          for o in row['obligations'])
     if proof:
         fact=row.get('invocation')
         comparable=(fact is not None and row['expected']['property'] in {'return','return_value'}
@@ -215,7 +225,7 @@ def conclude(row,proof,assessment,*,spans=(),reason='',validated_support=False):
                 if ob['role'] in {'trigger_and_expected_outcome','introduced_behavior'}:ob['status']='satisfied'
         # This refutes only the supplied pure invocation, never all callers or
         # an inferred requirement. No source or target code is executed.
-        if comparable and not row['mechanical_conflict'] and not proof.missing_evidence and (
+        if comparable and not transport_pending and not row['mechanical_conflict'] and not proof.missing_evidence and (
                 fact['head']['kind'],fact['head']['value']) == (row['expected']['kind'],row['expected']['value']):
             row['bounded_refutation']=True
             row['disposition']='refuted'
@@ -229,7 +239,7 @@ def conclude(row,proof,assessment,*,spans=(),reason='',validated_support=False):
         # a different operation in this function may still fail.
         row['disposition']='unresolved'
         reason='cited_HEAD_operation_unreachable; alternate_operations_unresolved'
-    if proof and row.get('claimed_caller_reachable') is False and not proof.missing_evidence:
+    if proof and not transport_pending and row.get('claimed_caller_reachable') is False and not proof.missing_evidence:
         row['bounded_refutation']=True
         row['disposition']='refuted'
         row['refutation_scope']={'trigger':row['trigger'],'operation':'cited_HEAD_operation'}

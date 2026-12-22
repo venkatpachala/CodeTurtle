@@ -31,6 +31,99 @@ class EvidenceResolution:
         return json.loads(self.packet_json)
 
 
+@dataclass(frozen=True)
+class InvestigationAdmission:
+    """Permission to investigate, never evidence-completeness or a verdict."""
+    admitted: bool
+    reason: str
+    packet_json: str
+
+    def packet(self):
+        return json.loads(self.packet_json)
+
+
+def admit_investigation(context, resolved, view, *, paths, path, symbol, max_chars=16000):
+    """Authenticate complete operation text independently of dependency closure.
+
+    Only complete files or canonical whole Python function captures qualify.
+    Cropped statement windows remain insufficient in this first supported domain.
+    Strict resolution and its gaps are unchanged for every verification consumer.
+    """
+    packet = {'admitted': False, 'snapshot_id': view.snapshot.id, 'path': path,
+              'symbol': symbol, 'source_authenticity': 'unestablished', 'operations': [],
+              'strict_verification_complete': resolved.complete,
+              'behavioral_authority': 'unestablished',
+              'semantic_entailment': 'not_established',
+              'unresolved_proof_obligations': [g.model_dump(mode='json') for g in resolved.gaps]}
+
+    def finish(admitted, reason):
+        packet.update(admitted=admitted, reason=reason)
+        encoded = json.dumps(packet, ensure_ascii=False)
+        if len(encoded) > max_chars:
+            return InvestigationAdmission(False, 'investigation evidence budget exceeded',
+                json.dumps({'admitted': False, 'snapshot_id': view.snapshot.id,
+                            'reason': 'investigation evidence budget exceeded',
+                            'omitted_packet_sha256': hashlib.sha256(encoded.encode()).hexdigest()}))
+        return InvestigationAdmission(admitted, reason, encoded)
+
+    try:
+        # model_copy and checkpoint objects must pass nested identity validators too.
+        context = EvidenceContext.model_validate(context.model_dump(mode='json'))
+    except (ValueError, TypeError, AttributeError):
+        return finish(False, 'invalid investigation evidence identity')
+    if context.snapshot_id != view.snapshot.id or path not in paths or path not in context.required_paths:
+        return finish(False, 'foreign or unavailable investigation operation')
+    for ref in context.sources:
+        obs = view.observations.get(ref.observation_id)
+        if obs is None or not view.authenticate(obs, paths):
+            packet['source_authenticity'] = 'invalid'
+            return finish(False, 'invalid investigation source reference')
+    # Only coverage gaps may be explored. Forged authority/facts/origins,
+    # omitted applicable criteria and packet overflow never become soft gaps.
+    coverage_gaps = {'required source path unavailable or incomplete', 'incomplete source scope'}
+    if any(g.required and g.cause not in coverage_gaps for g in resolved.gaps):
+        return finish(False, 'required investigation evidence unavailable')
+    for side in ('base', 'head'):
+        covered = None
+        for obs in resolved.observations:
+            if obs.path != path or obs.revision_side != side or not view.authenticate(obs, paths):
+                continue
+            dependencies = ()
+            if obs.status == 'absent':
+                coverage = 'authenticated_absence'
+            elif view.complete_capture(obs, paths):
+                coverage = 'complete_file'
+            elif obs.scope == 'python_function' and obs.scope_symbol == symbol:
+                from core.input.excerpts import capture_excerpt
+                try:
+                    raw = view.provider.read(view.snapshot, path, side).content.decode('utf-8')
+                    canonical = capture_excerpt(raw, path, symbol=symbol, anchor=obs.start_line,
+                        max_lines=max(1, len(obs.text.splitlines())), max_chars=max(1, len(obs.text)))
+                except (InputError, UnicodeError, ValueError, RecursionError):
+                    continue
+                if (not canonical.complete or canonical.scope != 'python_function'
+                        or canonical.symbol != symbol or canonical.start_line != obs.start_line
+                        or canonical.text != obs.text):
+                    continue
+                dependencies = canonical.unresolved_dependencies
+                coverage = 'complete_function'
+            else:
+                continue
+            covered = {'side': side, 'revision_sha': obs.revision_sha, 'observation_id': obs.id,
+                       'start_line': obs.start_line, 'end_line': obs.end_line,
+                       'coverage': coverage, 'capture_status': obs.status,
+                       'dependencies': list(dependencies),
+                       'dependency_completeness': 'unresolved' if dependencies else 'not_established'}
+            break
+        if covered is None:
+            return finish(False, 'complete authenticated operation unavailable on ' + side)
+        packet['operations'].append(covered)
+    packet['source_authenticity'] = 'authenticated'
+    packet['behavioral_authority'] = ('authenticated_requirement_text' if resolved.packet().get('original_requirements')
+                                     else 'not_provided')
+    return finish(True, 'bounded investigation only; verification obligations retained')
+
+
 class EvidenceView:
     """Ephemeral view over existing canonical records and explicitly loaded intent."""
     def __init__(self, provider, snapshot, *, intent=None, observations=()):

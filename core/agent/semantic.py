@@ -668,12 +668,18 @@ def run_semantic(agent, bundle, tools):
         evidence.extend(relevant)
         record["spans"] = [{key: value for key, value in span.items() if key != "text"} for span in spans]
         has_both_sides = {span["side"] for span in spans} == {"base", "head"}
-        ledger=investigation.prepare(hyp,lead,assessments_by_lead[hyp.id],tools,bundle,selected_questions,resolved)
+        proof_admission = None
+        if resolved is not None:
+            from core.review.evidence_transport import admit_investigation
+            proof_admission = admit_investigation(hyp.evidence_context, resolved, view,
+                paths=allowed, path=hyp.file, symbol=hyp.symbol)
+            record['evidence_admission'] = proof_admission.packet()
+        ledger=investigation.prepare(hyp,lead,assessments_by_lead[hyp.id],tools,bundle,selected_questions,resolved,admission=proof_admission)
         record['investigation']=ledger
         proof_protocol = "not_checked"
         try:
-            if resolved is not None and not resolved.complete:
-                raise ValueError("required evidence transport incomplete")
+            if proof_admission is not None and not proof_admission.admitted:
+                raise ValueError(proof_admission.reason)
             if any(o['role']=='expectation_authority' and o['required'] and o['status']=='unavailable' for o in ledger['obligations']):
                 raise ValueError("original requirement authority unavailable")
             schema = span_proof_schema(spans)
@@ -731,13 +737,14 @@ def run_semantic(agent, bundle, tools):
             rejection("semantic_proof", error, bundle_id=bundle.id, hypothesis_id=hyp.id)
             reason=str(error)[:900]
             failure = ("budget_exhausted" if isinstance(error, BudgetExceeded)
+                       else "context_unavailable" if not record["attempts"]
                        else "invalid_response" if has_both_sides else "context_unavailable")
             record.update(reason=reason, status=failure)
             typed_status = "provider_error" if call_failure == "provider" else failure
             record["assessment"] = disposition_for(typed_status,reported=reported_conclusion,
                 protocol=(proof_protocol if proof_protocol == "valid" else call_protocol) if call_failure != "provider" else "not_checked",
-                evidence="invalid" if proof_protocol == "valid" else "incomplete" if not has_both_sides else "not_checked",
-                category="provider" if call_failure == "provider" else "budget" if failure == "budget_exhausted" else "context" if not has_both_sides else "claim" if proof_protocol == "valid" else "schema").model_dump(mode="json")
+                evidence="invalid" if proof_protocol == "valid" else "incomplete" if failure == "context_unavailable" else "not_checked",
+                category="provider" if call_failure == "provider" else "budget" if failure == "budget_exhausted" else "context" if failure == "context_unavailable" else "claim" if proof_protocol == "valid" else "schema").model_dump(mode="json")
             if record["attempts"] and failure != "budget_exhausted":
                 record["attempts"][-1]["assessment"] = record["assessment"]
             investigation.conclude(ledger,None,DispositionAssessment.model_validate(record['assessment']),reason=reason)
