@@ -127,7 +127,7 @@ def _unit(unit, key, default=""):
     return unit.get(key, default) if isinstance(unit, dict) else getattr(unit, key, default)
 
 
-def _authenticate_changed_files(tools):
+def _authenticate_changed_files(tools, units=None):
     """Register complete changed-file captures already available from the snapshot.
 
     Binding facts need the changed definition, not only the caller window.
@@ -144,8 +144,46 @@ def _authenticate_changed_files(tools):
     from core.intent.observations import collect_observations
     found, _gaps = collect_observations(provider, snapshot, paths)
     for obs in found:
+        if units is not None and not view.complete_capture(obs,paths):continue
         tools.source_observations.setdefault(obs.id, obs)
         view.register((obs,))
+    if units is None:return []
+    from core.review.context_selection import plan_context_questions,ensure_retrieval,_function
+    from core.input.snapshot import InputError
+    import ast
+    retrieval=ensure_retrieval(tools);cache=getattr(tools,'operation_captures',{})
+    tools.operation_captures=cache
+    gaps=getattr(tools,'operation_capture_omissions',[]);tools.operation_capture_omissions=gaps
+    rows=[]
+    questions=plan_context_questions(units,tools.bundle.change_context,snapshot=snapshot,index=tools.index)
+    for q in questions:
+        key=(q.path,q.side,q.symbol)
+        if key in cache:
+            rows.extend(cache[key]);continue
+        cache[key]=[]
+        try:
+            source=provider.read(snapshot,q.path,q.side)
+            if len(_function(ast.parse(source.content.decode('utf-8')),q.symbol))!=1:
+                gaps.append({'path':q.path,'side':q.side,'symbol':q.symbol,'reason':'operation_unavailable'});continue
+            prior_ids=set(tools.source_observations);prior_view_ids=set(view.observations)
+            result=tools.read_source(q.path,symbol=q.symbol,side=q.side)
+            for obs in list(tools.source_observations.values()):
+                if obs.path!=q.path or obs.revision_side!=q.side or (obs.scope_symbol!=q.symbol and obs.scope!='file'):continue
+                if obs.scope=='file' and result.get('scope')!='file':continue
+                if not view.authenticate(obs,(q.path,)):continue
+                identity=(snapshot.id,q.side,q.path,obs.start_line,obs.end_line,obs.file_sha256)
+                metadata=len(json.dumps(obs.model_dump(mode='json')))-len(obs.text)
+                if retrieval.budget.admit(identity,len(obs.text),metadata):
+                    cache[key].append(obs.model_dump(mode='json'))
+                else:
+                    gaps.append({'path':q.path,'side':q.side,'symbol':q.symbol,'reason':'operation_capture_budget'})
+                    if obs.id not in prior_ids:tools.source_observations.pop(obs.id,None)
+                    if obs.id not in prior_view_ids:view.observations.pop(obs.id,None)
+            if result.get('error') or result.get('fragment_omitted'):gaps.append({'path':q.path,'side':q.side,'symbol':q.symbol,'reason':'operation_fragment_omission'})
+        except (InputError,ValueError,UnicodeError,SyntaxError,RecursionError):
+            gaps.append({'path':q.path,'side':q.side,'symbol':q.symbol,'reason':'operation_source_unavailable'})
+        rows.extend(cache[key])
+    return list({o['id']:o for o in rows}.values())
 
 
 def review_focus(units: list) -> list[str]:
@@ -359,6 +397,8 @@ def run_semantic(agent, bundle, tools):
     impact = {}
     question_plan = ()
     selected_questions = []
+    recovery_unit = None
+    recovery_attempt = None
     planned_context = bool(getattr(tools,'supports_scoped_source',False) and bundle.change_context.get('changes')
                            and any('head_end_line' in c for c in bundle.change_context['changes']))
     if planned_context:
@@ -403,10 +443,13 @@ def run_semantic(agent, bundle, tools):
                                      for u in (bundle.units or []) if _unit(u,"kind")=="test"],
                    "explicit_requirements":bundle.requirements,"validation_feedback":errors[-1:]}
         selected_questions = [q for q in question_plan if q.unit_id in selected]
+        if planned_context:tools.reserve_context_exploration=True
+        package['changed_source']=_authenticate_changed_files(tools,[by_id[uid] for uid in selected if _unit(by_id[uid],'kind')=='source']) if planned_context else []
+        package['operation_capture_omissions']=getattr(tools,'operation_capture_omissions',[])
         package["impact_context"] = contract_context(
             str(symbol) for uid in selected for symbol in _unit(by_id[uid], "symbols", []))
         from core.intelligence.call_binding import binding_facts
-        _authenticate_changed_files(tools)
+        if not planned_context:_authenticate_changed_files(tools)
         package['call_binding_facts'] = binding_facts(
             tuple(getattr(tools,'source_observations',{}).values()),getattr(getattr(tools,'snapshot',None),'id',''),
             view=getattr(tools,'evidence_view',None))
@@ -434,6 +477,11 @@ def run_semantic(agent, bundle, tools):
                     retry_ids=selected[:1]
                     continue
             package=pack_request_context(package,instruction=DISCOVER,tools=tools,stage=next_stage)
+            if recovery_unit is not None:
+                retained={o['id'] for row in package['impact_context'] for o in row.get('observations',())}
+                if not set(recovery_attempt['new_observation_refs'])<=retained:
+                    recovery_attempt.update(status='unresolved',reason='new_source_request_omission')
+                    pending=[uid for uid in pending if uid!=recovery_unit];recovery_unit=None;continue
             doc = complete(DISCOVER+"\nPACKAGE\n"+json.dumps(package),schema,next_stage,1100)
             rows = doc.get("assessments") if isinstance(doc,dict) and set(doc)=={"assessments"} else None
             if not isinstance(rows,list):
@@ -441,6 +489,7 @@ def run_semantic(agent, bundle, tools):
             ids = [r.get("unit_id") for r in rows if isinstance(r,dict)]
             if len(ids)!=len(rows) or not all(isinstance(uid,str) and uid in selected for uid in ids) or len(ids)!=len(set(ids)):
                 raise ValueError("foreign or duplicate unit identity")
+            accepted_ids=set()
             for row in rows:
                 try:
                     if isinstance(row, dict) and row.get("contract_basis") == "explicit_requirement":
@@ -454,12 +503,36 @@ def run_semantic(agent, bundle, tools):
                     if parsed.contract_basis == "explicit_requirement" and parsed.contract_reference not in {str(r.get('id')) for r in bundle.requirements}:
                         raise ValueError("explicit contract has no supplied requirement authority")
                     valid[parsed.unit_id]=parsed
+                    accepted_ids.add(parsed.unit_id)
                     emit("validation.accepted", stage="assessment", bundle_id=bundle.id,
                          unit_id=parsed.unit_id, model_outcome=parsed.outcome, semantic_consistency="unknown")
                 except ValueError as error:
                     rejection("assessment", error, bundle_id=bundle.id, unit_id=row.get("unit_id"))
                     errors.append({"stage":"assessment","unit_id":row.get("unit_id"),"error":str(error)[:700]})
             pending = [uid for uid in pending if uid not in valid]
+            if recovery_unit is not None:
+                recovery_attempt.update(status='reassessed' if recovery_unit in accepted_ids else 'unresolved',reason='script_or_model_reassessment' if recovery_unit in accepted_ids else 'invalid_reassessment')
+                recovery_unit=None
+                next_stage='semantic_discovery'
+                continue
+            missing = [uid for uid in selected if uid not in valid]
+            if planned_context and not missing:
+                from core.review.context_selection import explore_missing_context
+                for uid in list(valid):
+                    assessed=valid.get(uid)
+                    if assessed is None or assessed.hypothesis is not None or not assessed.missing_evidence:continue
+                    capacity=discovery_attempts<agent.max_steps
+                    if agent.budget is not None:
+                        try:agent.budget.remaining()
+                        except BudgetExceeded:capacity=False
+                        capacity=capacity and agent.budget.calls<agent.budget.max_model_calls
+                    attempt=explore_missing_context(tools,question_plan,uid,allowed=capacity,review_budget=agent.budget)
+                    if attempt is not None:
+                        attempt['original_assessment']=assessed.model_dump(mode='json')
+                        if attempt['status']=='captured':
+                            recovery_unit=uid;recovery_attempt=attempt
+                            pending=[uid]+pending;retry_ids=[uid]
+                        break
             missing = [uid for uid in selected if uid not in valid]
             if missing:
                 errors.append({"stage":"assessment","missing_unit_ids":missing,"error":"repair only these incomplete unit assessments"})
@@ -477,6 +550,10 @@ def run_semantic(agent, bundle, tools):
         except (ValueError,RuntimeError) as error:
             rejection("assessment", error, bundle_id=bundle.id)
             errors.append({"stage":"assessment","error":str(error)[:700]})
+            if recovery_unit is not None:
+                recovery_attempt.update(status='unresolved',reason='reassessment_failed')
+                pending=[uid for uid in pending if uid!=recovery_unit];recovery_unit=None
+                continue
             if isinstance(error,BudgetExceeded):
                 break
             if not repair_available:

@@ -40,6 +40,7 @@ class ReviewBudget:
     prompt_chars: int = 0
     started: float = field(default_factory=time.monotonic)
     calls_by_lane: dict[str, int] = field(default_factory=dict)
+    source_exploration_used: bool = False
 
     _lock: object = field(default_factory=RLock,repr=False,compare=False)
     _cancelled: object = field(default_factory=Event,repr=False,compare=False)
@@ -63,6 +64,14 @@ class ReviewBudget:
         remaining=self.max_wall_seconds-(time.monotonic()-self.started)
         if remaining<=0:raise BudgetExceeded('review deadline exceeded')
         return remaining
+
+    @synchronized
+    def reserve_source_exploration(self) -> bool:
+        """One source exploration across all bundles sharing this review."""
+        self.remaining()
+        if self.source_exploration_used:return False
+        self.source_exploration_used=True
+        return True
 
     @synchronized
     def reserve(self, prompt: str, *, lane: Lane = "general") -> None:

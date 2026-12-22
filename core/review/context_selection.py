@@ -220,6 +220,39 @@ def _shadowed(owner, name):
     return False
 
 
+def _constructor_member(call, scope, tree, path, target_path, symbol):
+    """Declared source relation only; never runtime dispatch proof."""
+    if '.' not in symbol or not isinstance(call.func,ast.Attribute) or not isinstance(call.func.value,ast.Name):return False
+    cls,method=symbol.rsplit('.',1)
+    if call.func.attr!=method or not isinstance(scope,(ast.FunctionDef,ast.AsyncFunctionDef)):return False
+    if any(isinstance(n,(ast.Global,ast.Nonlocal)) for n in ast.walk(scope)):return False
+    args=[*scope.args.posonlyargs,*scope.args.args,*scope.args.kwonlyargs]
+    if scope.args.vararg:args.append(scope.args.vararg)
+    if scope.args.kwarg:args.append(scope.args.kwarg)
+    name=call.func.value.id
+    before=call.lineno
+    for depth in range(2):
+        if name in {a.arg for a in args}:return False
+        writes=[n for n in ast.walk(scope) if isinstance(n,ast.Name) and n.id==name and isinstance(n.ctx,(ast.Store,ast.Del))]
+        assignments=[n for n in scope.body if isinstance(n,ast.Assign) and len(n.targets)==1 and isinstance(n.targets[0],ast.Name) and n.targets[0].id==name and n.lineno<before]
+        if len(writes)!=1 or len(assignments)!=1:return False
+        import copy
+        remainder=copy.copy(scope)
+        remainder.body=[n for n in scope.body if n is not assignments[0]]
+        if _shadowed(remainder,name):return False
+        if any(isinstance(n,(ast.Import,ast.ImportFrom)) or (isinstance(n,ast.Attribute) and isinstance(n.ctx,(ast.Store,ast.Del)) and _call_name(n).split('.')[0]==name) or (isinstance(n,ast.Call) and _call_name(n.func) in {'setattr','delattr'}) for n in ast.walk(scope)):return False
+        value=assignments[0].value
+        if isinstance(value,ast.Name) and depth==0:
+            before=assignments[0].lineno
+            name=value.id
+            continue
+        if not isinstance(value,ast.Call):return False
+        ctor=_call_name(value.func)
+        if not ctor or _shadowed(scope,ctor.split('.')[0]):return False
+        return _refers(ctor,path,tree,target_path,cls)
+    return False
+
+
 def _read(tools,path,side,retrieval):
     budget=getattr(retrieval,'budget',None)
     deadline=budget.started+budget.max_seconds if budget else None
@@ -411,9 +444,31 @@ def _role_candidates(tools,q,result,owner_tree,retrieval,deadline):
                             if f.lineno<=node.lineno<=node.end_lineno<=f.end_lineno:owners.append(f)
                         scope=min(owners,key=lambda f:f.end_lineno-f.lineno) if owners else node
                         receiver=_same_class_receiver(_call_name(node.func),tree,scope,path,q.path,q.symbol)
-                        if not receiver and not _refers(_call_name(node.func),path,tree,q.path,q.symbol,bindings):continue
-                        if not receiver and any(_shadowed(f,_call_name(node.func).split('.')[0]) for f in owners):continue
-                        candidates.append((path,*_caller_span(tree,path,source.content.decode('utf-8'),scope,node)))
+                        constructor=_constructor_member(node,scope,tree,path,q.path,q.symbol)
+                        callback=False
+                        callee=_call_name(node.func)
+                        if node.args and isinstance(node.args[0],(ast.Name,ast.Attribute)) and _refers(callee,path,tree,'functools.py','partial',bindings):
+                            callback=_refers(_call_name(node.args[0]),path,tree,q.path,q.symbol,bindings) and not _shadowed(scope,_call_name(node.args[0]).split('.')[0]) and not _shadowed(scope,callee.split('.')[0])
+                        if not (receiver or constructor or callback or _refers(callee,path,tree,q.path,q.symbol,bindings)):continue
+                        if not (receiver or constructor or callback) and any(_shadowed(f,callee.split('.')[0]) for f in owners):continue
+                        if constructor:
+                            target=_function(owner_tree,q.symbol);classes=_function(owner_tree,q.symbol.rsplit('.',1)[0])
+                            cls=q.symbol.rsplit('.',1)[0]
+                            if '.' in cls or cls in _imports(owner_tree,q.path) or len(target)!=1 or len(classes)!=1 or not isinstance(classes[0],ast.ClassDef) or classes[0].decorator_list or classes[0].keywords or any(not isinstance(b,ast.Name) or b.id!='object' for b in classes[0].bases) or any(isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in {'__new__','__getattribute__','__getattr__'} for n in classes[0].body):continue
+                            method=q.symbol.rsplit('.',1)[1]
+                            module_mutation=any(isinstance(n,ast.Attribute) and isinstance(n.ctx,(ast.Store,ast.Del)) and _call_name(n).split('.')[0]==cls
+                                for statement in owner_tree.body if not isinstance(statement,(ast.ClassDef,ast.FunctionDef,ast.AsyncFunctionDef)) for n in ast.walk(statement))
+                            member_mutation=any(isinstance(n,ast.Attribute) and n.attr==method and isinstance(n.ctx,(ast.Store,ast.Del)) for n in ast.walk(classes[0]))
+                            descriptor=any(_call_name(d)=='property' for d in target[0].decorator_list)
+                            if module_mutation or member_mutation or descriptor:continue
+                        nav={'path':path,'side':q.side,'owner':next((name for name,first,last in definitions(source.content.decode('utf-8')) if first==scope.lineno and last==scope.end_lineno),getattr(scope,'name','')),
+                             'line':node.lineno,'relation':'callback_reference' if callback else 'constructor_member' if constructor else 'syntactic_call','runtime_dispatch':'unestablished'}
+                        rows=result.setdefault('source_navigation',[])
+                        if nav not in rows and len(rows)<16:rows.append(nav)
+                        first,last=_caller_span(tree,path,source.content.decode('utf-8'),scope,node)
+                        if callback and isinstance(scope,(ast.FunctionDef,ast.AsyncFunctionDef)):
+                            first=min([first,*(d.lineno for d in scope.decorator_list)])
+                        candidates.append((path,first,last))
             else:
                 # Raw graph rows still describe the source call site, not target source.
                 for edge in hit.get('relationships',()):
@@ -469,6 +524,8 @@ def retrieve_context_questions(tools, questions):
                 'analytical_context':'unestablished','semantic_correctness':'not_verified'}
         records[q.id]=record
         try:
+            if getattr(tools,'reserve_context_exploration',False) and budget and budget.queries>=budget.max_queries-1:
+                record.update(role_status='deferred',reason='reserved_source_exploration');packets.append(record);continue
             if q.snapshot_id!=tools.snapshot.id or q.revision_sha!=tools.snapshot.revision(q.side):raise ValueError('foreign_question')
             if q.relation=='none' or q.callee=='<dynamic>':
                 if q.relation=='none' and q.symbol and q.symbol!='<module>':
@@ -489,8 +546,9 @@ def retrieve_context_questions(tools, questions):
             lexical=q.callee.split('.')[-1] if q.relation=='callees' else ''
             native=isinstance(retrieval,SnapshotLeadRetrieval)
             mode=('graph' if retrieval.graph is not None else 'lexical') if native and conditional_fallback(retrieval) else 'both'
-            options={'providers':mode,'capture_previews':mode=='graph'} if native else {}
-            if native and mode=='graph':
+            selected_capture=mode=='graph' or getattr(tools,'reserve_context_exploration',False)
+            options={'providers':mode,'capture_previews':selected_capture} if native else {}
+            if native and selected_capture:
                 def select(provisional):
                     selected,sources=_role_candidates(tools,q,provisional,owner_tree,retrieval,deadline)
                     selected=rank_candidates(selected,sources,tools,retrieval,q.side)
@@ -508,12 +566,17 @@ def retrieve_context_questions(tools, questions):
                 record.update(role_status='deferred',reason='shared_query_budget');packets.append(record);continue
             candidates,sources=_role_candidates(tools,q,result,owner_tree,retrieval,deadline)
             if native and conditional_fallback(retrieval) and retrieval.graph is not None and (not any(_candidate_fits(c,sources) for c in candidates) or result.get('candidate_errors') or result.get('graph_status')=='ambiguous' or (q.relation=='callees' and len(candidates)>1)):
-                fallback=tools._graph_leads(q.symbol,q.relation,side=q.side,path=q.path,lexical_symbol=lexical,providers='lexical',capture_previews=False)
+                if getattr(tools,'reserve_context_exploration',False) and budget.queries>=budget.max_queries-1:
+                    fallback={'matches':[],'lexical_status':'reserved_source_exploration','truncated':True}
+                else:
+                    fallback_selected=getattr(tools,'reserve_context_exploration',False)
+                    fallback=tools._graph_leads(q.symbol,q.relation,side=q.side,path=q.path,lexical_symbol=lexical,providers='lexical',capture_previews=fallback_selected,**({'selector':select,'selection_id':q.id} if fallback_selected else {}))
                 # Retain raw directional relationship rows, even if source is shared.
                 result={**result,'matches':result.get('matches',[])+fallback.get('matches',[]),
                         'lexical_status':fallback.get('lexical_status'),'truncated':bool(result.get('truncated') or fallback.get('truncated'))}
                 candidates,sources=_role_candidates(tools,q,result,owner_tree,retrieval,deadline)
             record['lookup']={k:result.get(k) for k in ('graph_status','lexical_status','truncated','artifact_id','candidate_errors')}
+            record['source_navigation']=result.get('source_navigation',[])
             record['lookup']['relationships']=[edge for hit in result.get('matches',[]) for edge in hit.get('relationships',[])]
             if q.relation=='callees' and (len(candidates)>1 or result.get('selection_ambiguous')):
                 record.update(role_status='ambiguous',reason='target_identity_ambiguous')
@@ -566,6 +629,57 @@ def question_records(tools):
     return [{k:v for k,v in row.items() if k!='observations'} for row in getattr(tools,'context_questions',{}).values()]
 
 
+def explore_missing_context(tools, questions, unit_id, *, allowed=True, review_budget=None):
+    """One source-derived evidence question; no model text becomes a tool argument."""
+    if getattr(tools,'context_exploration_used',False):return None
+    candidates=[q for q in schedule_questions(questions) if q.unit_id==unit_id and q.relation=='callers'
+                and not any(p in {'test','tests'} for p in q.path.split('/'))]
+    if not candidates:return None
+    q=candidates[0];row=tools.context_questions[q.id]
+    seed_path,seed_symbol=q.path,q.symbol
+    for nav in row.get('source_navigation',[]):
+        if nav.get('owner') and any(o['path']==nav['path'] and o['start_line']<=nav['line']<=o['end_line'] for o in row.get('observations',[])):
+            seed_path,seed_symbol=nav['path'],nav['owner'];break
+    question=ContextQuestion(q.snapshot_id,q.revision_sha,q.unit_id,seed_path,seed_symbol,q.side,'callers','caller_contract','missing_context_source_reference')
+    attempt={'question':question.record(),'parent_question_id':q.id,'status':'deferred','reason':'existing_capacity_unavailable','new_observation_refs':[],
+             'runtime_dispatch':'unestablished'}
+    row['exploration']=attempt;tools.context_exploration_used=True
+    retrieval=ensure_retrieval(tools);budget=retrieval.budget
+    if not allowed or budget.queries>=budget.max_queries or time_expired(budget):return attempt
+    if review_budget is not None:
+        from core.review.budget import BudgetExceeded
+        try:
+            if not review_budget.reserve_source_exploration():
+                attempt['reason']='review_source_exploration_already_used';return attempt
+        except BudgetExceeded:return attempt
+    before=set(tools.source_observations)
+    try:
+        owner=ast.parse(_read(tools,seed_path,q.side,retrieval).content.decode('utf-8'))
+        if len(_function(owner,seed_symbol))!=1:raise ValueError('ambiguous_exploration_seed')
+        def select(result):
+            cs,sources=_role_candidates(tools,question,result,owner,retrieval,budget.started+budget.max_seconds)
+            return [c for c in rank_candidates(cs,sources,tools,retrieval,q.side) if _candidate_fits(c,sources)][:1]
+        result=tools._graph_leads(seed_symbol,'callers',side=q.side,path=seed_path,providers='lexical',capture_previews=True,selector=select,selection_id=question.id)
+        cs,sources=_role_candidates(tools,question,result,owner,retrieval,budget.started+budget.max_seconds)
+        cs=rank_candidates(cs,sources,tools,retrieval,q.side)
+        attempt['source_navigation']=result.get('source_navigation',[])
+        if cs:
+            path,first,last=cs[0];obs,status=_capture(tools,path,q.side,first,last,retrieval,source=sources[path])
+            if obs and obs.id not in before:
+                row['observations'].append(obs.model_dump(mode='json'));row['observation_refs'].append(obs.id)
+                row['role_status']='retrieved'
+                attempt.update(status='captured',reason='new_authenticated_source',new_observation_refs=[obs.id]);return attempt
+        attempt.update(status='unresolved',reason='no_new_authenticated_source')
+    except (InputError,ValueError,KeyError,TypeError,UnicodeError,SyntaxError,RecursionError):
+        attempt.update(status='unavailable',reason='source_resolution_unavailable')
+    return attempt
+
+
+def time_expired(budget):
+    import time
+    return time.monotonic()-budget.started>=budget.max_seconds
+
+
 def initialize_questions(tools, questions):
     if not hasattr(tools,'context_questions'):tools.context_questions={}
     for q in questions:
@@ -595,6 +709,9 @@ def validate_question_records(tools, record):
     units=[u for u in tools.bundle.units if get(u,'id') in selected]
     expected={q.id:q.record() for q in plan_context_questions(units,tools.bundle.change_context,snapshot=tools.snapshot,index=tools.index)}
     rows=record.get('context_questions')
+    # Exploration includes additional charged work. Never attest it from a
+    # legacy question-only checkpoint; recapture under the current run budget.
+    if isinstance(rows,list) and any(r.get('exploration') for r in rows if isinstance(r,dict)):return False
     if not isinstance(rows,list) or len(rows)!=len(expected):return False
     return all(isinstance(r,dict) and r.get('question')==expected.get(r.get('question',{}).get('id')) for r in rows) and len({r['question']['id'] for r in rows})==len(expected)
 
@@ -643,6 +760,16 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             if 'question' in value:identity['question']=value['question']
         omissions.append(dict(identity,reason=reason,required=required))
         package['context_omissions']['present']=True
+    if tools is not None and package.get('changed_source'):
+        from core.review.evidence_transport import EvidenceView
+        view=getattr(tools,'evidence_view',None) or EvidenceView(tools.provider,tools.snapshot)
+        authenticated=[]
+        for index,obs in enumerate(package['changed_source']):
+            canonical=getattr(tools,'source_observations',{}).get(obs.get('id'))
+            if canonical is not None and canonical.path in {u.get('path') for u in package.get('units',[])} and canonical.model_dump(mode='json')==obs and view.authenticate(canonical,(canonical.path,)):
+                authenticated.append(obs)
+            else:omit('changed_source',index,obs,'unauthenticated_changed_operation',True)
+        package['changed_source']=authenticated
     if size(package)>limit:
         omit('mandatory_base',0,package,'mandatory_packet_overflow',True)
         if tools is not None:

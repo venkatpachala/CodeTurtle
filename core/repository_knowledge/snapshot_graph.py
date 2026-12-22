@@ -305,6 +305,8 @@ class SnapshotLeadRetrieval:
             provisional = dict(result, matches=[{'path':name,'line':line,'relationships':[edge] if edge else []} for name,line,edge in leads[:40]])
             # Selection reads only pinned source, before preview/source admission.
             selected = selector(provisional)
+            if provisional.get('source_navigation'):
+                result['source_navigation'] = provisional['source_navigation']
             selected_windows = {(name,max(first,last-1)):(first,last) for name,first,last in selected}
             if provisional.get('candidate_errors'):
                 result['candidate_errors'] = provisional['candidate_errors']
