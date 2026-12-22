@@ -167,9 +167,39 @@ def _usage(data: dict) -> dict | None:
     raw = data.get("usage")
     if not isinstance(raw, dict):
         return None
-    details = raw.get("input_tokens_details") if isinstance(raw.get("input_tokens_details"), dict) else {}
+    if "input_tokens_details" in raw and not isinstance(raw["input_tokens_details"], dict):
+        return None
+    details = raw.get("input_tokens_details", {})
     output_details = raw.get("output_tokens_details") if isinstance(raw.get("output_tokens_details"), dict) else {}
     if type(raw.get("input_tokens")) is not int or type(raw.get("output_tokens")) is not int or raw["input_tokens"]<0 or raw["output_tokens"]<0:
+        return None
+    # Responses reports write lifetimes in a nested object. Keep legacy flat
+    # counters compatible, but never silently price unclassified writes as input.
+    nested = details.get("cache_write_tokens_details")
+    if "cache_write_tokens_details" in details and not isinstance(nested, dict):
+        return None
+    lifetimes = nested if nested is not None else details
+    counts = {}
+    for name in ("ttl_30m_tokens", "ttl_12h_tokens"):
+        value = lifetimes.get(name)
+        if name in lifetimes and (type(value) is not int or value < 0):
+            return None
+        if nested is not None and name in details and details[name] != value:
+            return None
+        counts[name] = value
+    if "cache_write_tokens" in details and details["cache_write_tokens"] is None:
+        return None
+    written = details.get("cache_write_tokens")
+    cached = details.get("cached_tokens")
+    for value in (written, cached):
+        if value is not None and (type(value) is not int or value < 0):
+            return None
+    if nested is not None and any(value is None for value in counts.values()):
+        return None
+    known_writes = sum(value or 0 for value in counts.values())
+    if written is not None and written != known_writes:
+        return None
+    if (cached or 0) + known_writes > raw["input_tokens"]:
         return None
     return {
         "input_tokens": raw["input_tokens"],
@@ -177,8 +207,8 @@ def _usage(data: dict) -> dict | None:
         "total_tokens": raw.get("total_tokens") if type(raw.get("total_tokens")) is int else None,
         "input_tokens_details": {
             "cached_tokens": details.get("cached_tokens") if type(details.get("cached_tokens")) is int and details["cached_tokens"]>=0 else None,
-            "ttl_30m_tokens": details.get("ttl_30m_tokens") if type(details.get("ttl_30m_tokens")) is int and details["ttl_30m_tokens"]>=0 else None,
-            "ttl_12h_tokens": details.get("ttl_12h_tokens") if type(details.get("ttl_12h_tokens")) is int and details["ttl_12h_tokens"]>=0 else None,
+            "ttl_30m_tokens": counts["ttl_30m_tokens"],
+            "ttl_12h_tokens": counts["ttl_12h_tokens"],
         },
         "output_tokens_details": {
             "reasoning_tokens": output_details.get("reasoning_tokens") if type(output_details.get("reasoning_tokens")) is int and output_details["reasoning_tokens"]>=0 else None,
@@ -266,6 +296,8 @@ def invoke_prepared(call, *, admitted_count=None, lane=None, transport=None, api
             "completion_tokens": None if raw_usage is None else raw_usage["output_tokens"],
             "cached_prompt_tokens": None if raw_usage is None else raw_usage["input_tokens_details"]["cached_tokens"],
             "reasoning_tokens": None if raw_usage is None else raw_usage["output_tokens_details"]["reasoning_tokens"],
+            "cache_write_30m_tokens": None if raw_usage is None else raw_usage["input_tokens_details"]["ttl_30m_tokens"],
+            "cache_write_12h_tokens": None if raw_usage is None else raw_usage["input_tokens_details"]["ttl_12h_tokens"],
         }
         return OpenAIResponse(text, body["model"], public_usage, {
             "spend":spend_meta,

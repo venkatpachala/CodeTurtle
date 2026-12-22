@@ -102,13 +102,14 @@ def quote_nano(
     rates = RATES.get(model)
     if rates is None:
         raise ValueError(f"no verified Standard price for {model}")
-    if cached_tokens > input_tokens:
-        raise ValueError("cached tokens exceed input tokens")
+    if cached_tokens + write_30m_tokens + write_12h_tokens > input_tokens:
+        raise ValueError("cached reads and cache writes exceed input tokens")
     long = input_tokens > LONG_INPUT_TOKENS
     uncached_rate, cached_rate, output_rate = rates[_LONG if long else _SHORT]
     write_30 = rates["write30_long" if long else "write30_short"][0]
     write_12 = rates["write12_long" if long else "write12_short"][0]
-    uncached = input_tokens - cached_tokens
+    # Reads, writes and ordinary input are disjoint billing buckets.
+    uncached = input_tokens - cached_tokens - write_30m_tokens - write_12h_tokens
     return (
         uncached * uncached_rate
         + cached_tokens * cached_rate
