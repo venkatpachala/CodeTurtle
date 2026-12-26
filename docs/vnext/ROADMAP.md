@@ -1,6 +1,6 @@
 # Integration publication boundary — 2026-12-26
 
-The owner authorized publication of accepted repository work through R0–R7 and the report-only preview. The integration is qualified locally with 1,548 passing tests and 21 unchanged skips. R8–R13 analytical changes remain outside this task. Native analytical quality and independently verified defect delivery remain unqualified. See [integration record](tasks/20261226-main-integration.md) and [current state](STATE.md).
+The owner authorized publication of accepted repository work through R0–R7 and the report-only preview. The integration is qualified locally with 1,559 passing tests and 21 unchanged skips. R8–R13 analytical changes remain outside this task. Native analytical quality and independently verified defect delivery remain unqualified. See [integration record](tasks/20261226-main-integration.md) and [current state](STATE.md).
 
 ## Prior roadmap records
 

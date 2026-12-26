@@ -4,7 +4,7 @@ CodeTurtle reviews pinned Python source and exposes evidence, hypotheses, verifi
 
 ## Installation and configuration
 
-Use Python 3.11+ and Git. For the restricted Graphify extractor, use Python 3.12 on Linux with Bubblewrap. Install the project with `python -m pip install .`, or install a wheel with `python -m pip install /path/to/codeturtle_review-0.5.0a1-py3-none-any.whl`. Developers can use `uv sync --frozen`.
+Use Python 3.11+ and Git. For the restricted Graphify extractor, use Python 3.12 on Linux with Bubblewrap 0.11.1. Install the project with `python -m pip install .`, or install a wheel with `python -m pip install /path/to/codeturtle_review-0.5.0a1-py3-none-any.whl`. Developers can use `uv sync --frozen`.
 
 Run `codeturtle preview doctor`. It checks configuration and dependency availability offline, redacts credential values, and reports the current retrieval profile and limits. It does not contact a model or verify account credit.
 
@@ -44,7 +44,7 @@ codeturtle preview mcp --workspace /owner/selected/workspace
 
 The stdio server provides `review_local`, `report`, `status` and `explain`. It confines repository and output paths to the selected workspace, rejects pre-existing review outputs, and admits one preview at a time. It offers static review only. It does not expose arbitrary shell execution or model spending. The [packaged skill](../skills/codeturtle-preview/SKILL.md) uses the same application APIs.
 
-The canonical engine can process two independent review groups concurrently. This differs from MCP request admission, which remains single-user. Artifact loading relies on regular-file and symlink protections that are qualified on Linux. Windows preview/MCP support remains limited.
+The canonical engine can process two independent review groups concurrently. This differs from MCP request admission, which remains single-user. Artifact loading uses no-follow descriptors on POSIX and validates reparse attributes on the opened Windows handle. Windows preview/MCP support remains limited.
 
 ## Reproducible static evaluation
 

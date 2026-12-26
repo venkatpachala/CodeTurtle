@@ -33,7 +33,7 @@ CI now adds the full Linux suite with actual Graphify extraction, alongside exis
 
 ## Qualification
 
-Full suite on the prospective integrated tree passed **1,548 tests, zero failures and 21 unchanged skips**, with actual restricted Graphify extraction enabled, in 108.55 seconds. The prior committed checkpoint had 1,517 passes. The additional 31 passing cases belong to preview and comparator qualification. The focused preview/policy/CLI selection passed 79 tests. The final overlapping preview/action/comparator selection passed 42 tests. These counts are not additive.
+The initial suite passed 1,548 tests. After artifact-reader portability corrections, the final suite passed **1,559 tests, zero failures and 21 unchanged skips**, with actual restricted Graphify extraction enabled, in 111.26 seconds. The prior committed checkpoint had 1,517 passes. The additional 42 passing cases belong to preview/comparator qualification and eleven artifact-reader regressions. The artifact/checkpoint/runtime/preview focused selection passed 81 tests. The focused preview/policy/CLI selection passed 79 tests. The final overlapping preview/action/comparator selection passed 42 tests. These counts are not additive.
 
 Skip reasons remain five gated Docker cases, three dedicated historical evaluation modules, six replay sandbox cases, one preserved pre-implementation source case and six frozen diagnostic-input cases. No assertions or publication safeguards were relaxed to pass.
 
@@ -43,11 +43,15 @@ Outgoing-history hygiene scanned all blob versions in the original 31 commit tre
 
 ## Publication follow-up
 
-The first published workflow run was rejected before jobs started because runner-specific paths were used in job-level environment expressions. The follow-up initializes these paths after runner startup. Local `actionlint` 1.7.12 validation then passed. Initial runs and subsequent CI results remain visible in GitHub Actions. A documentation portability pass also restored relative source pointers and marked the older intake audit as historical.
+The first published workflow run was rejected before jobs started because runner-specific paths were used in job-level environment expressions. The follow-up initializes these paths after runner startup. Local `actionlint` 1.7.12 validation then passed. Ubuntu 22.04's packaged Bubblewrap 0.6.1 then failed the required namespace flags. CI builds the qualified 0.11.1 from pinned upstream commit `124c4cdf4321f63ef17a1cb0ce8f9dd45bd7adbe` without setuid and preflights the namespace controls. The locked extraction job uses uv-managed Python 3.12, matching local qualification, rather than depending on the hosted interpreter's external loader environment.
+
+Windows contract runs exposed the absence of `O_NOFOLLOW`. The artifact reader now uses [CreateFileW with OPEN_REPARSE_POINT](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew) and checks the file type and [FileAttributeTagInfo](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_attribute_tag_info) on the same handle. It rejects reparse points, directories and non-disk handles before CRT ownership transfer. POSIX protection, size bounds and all verification checks remain intact. Eleven tests cover exact bounds, invalid limits, failure cleanup and handle validation. Independent read-only source review found no blocking issue. Parent-directory symlink policy remains unchanged.
+
+Initial runs and subsequent CI results remain visible in GitHub Actions. A documentation portability pass also restored relative source pointers and marked the older intake audit as historical.
 
 ## Analytical limitations and acceptance boundary
 
-The development pilot reviewed four PRs. Two known annotated roots were discovered and one native proof supported a regression. There were zero independently verified findings and zero false defect allegations on the scoped controls. All four remained partial. Broad precision/recall and production readiness remain unqualified. Windows preview artifact loading and synchronous interruption/cross-process finance have documented limits.
+The development pilot reviewed four PRs. Two known annotated roots were discovered and one native proof supported a regression. There were zero independently verified findings and zero false defect allegations on the scoped controls. All four remained partial. Broad precision/recall and production readiness remain unqualified. The Windows artifact reader is covered by the CI contract matrix. Broader Windows isolation and synchronous interruption/cross-process finance retain documented limits.
 
 No R8–R13 implementation, paid inference, external PR execution, review-comment publication or external release is authorized by this integration. GitHub main and its actual CI status are verified in the final owner handoff.
 

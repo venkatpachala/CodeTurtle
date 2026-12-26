@@ -6,7 +6,7 @@ The main workflow is report-only. Static review makes no model requests and does
 
 ## Install
 
-Use Python 3.11 or later and Git. The qualified Graphify extraction profile uses Python 3.12 on Linux with Bubblewrap.
+Use Python 3.11 or later and Git. The qualified Graphify extraction profile uses Python 3.12 on Linux with the qualified Bubblewrap 0.11.1 controls.
 
 ```sh
 git clone https://github.com/venkatpachala/CodeTurtle.git
