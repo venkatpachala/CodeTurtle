@@ -29,7 +29,7 @@ jobs:
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
               output.write(f"CODETURTLE_HOME={Path(os.environ['RUNNER_TEMP']) / 'codeturtle-validation'}\n")
       - run: python -m pip install . pytest
-      - run: python -m pytest tests/test_cli_entrypoint.py tests/test_production_contract.py tests/test_review_result_v21.py tests/test_phase72_change_units.py tests/test_v4_bundles.py tests/test_v4_reflector.py tests/test_v4_symbols.py tests/test_v4_url_parse.py -q -p no:cacheprovider
+      - run: python -m pytest tests/test_artifact_reads.py tests/test_cli_entrypoint.py tests/test_production_contract.py tests/test_review_result_v21.py tests/test_phase72_change_units.py tests/test_v4_bundles.py tests/test_v4_reflector.py tests/test_v4_symbols.py tests/test_v4_url_parse.py -q -p no:cacheprovider
       - run: python -m pytest tests/test_vnext_domain_contracts.py tests/test_contract_compatibility.py tests/test_input_snapshot.py tests/test_snapshot_runtime.py tests/test_semantic_changes.py tests/test_intent_runtime.py tests/test_verifier_response_contract.py -q -p no:cacheprovider
       - run: python -m pytest tests/test_agent_document_parsing.py tests/test_proof_repair.py tests/test_proof_batches.py tests/test_paired_analysis.py -q -p no:cacheprovider
       - run: python -m pytest tests/test_source_observations.py tests/test_requirement_investigator.py tests/test_requirement_first_runtime.py tests/test_review_result_v22.py tests/test_requirement_corpus.py tests/test_requirement_experiment.py tests/test_dataset_registration.py -q -p no:cacheprovider
@@ -79,7 +79,8 @@ jobs:
           /usr/bin/bwrap --version
           /usr/bin/bwrap --unshare-all --unshare-user --die-with-parent --new-session --cap-drop ALL --disable-userns --assert-userns-disabled --clearenv --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev -- /usr/bin/true
           python -m pip install uv==0.13.7
-          uv sync --frozen
+          uv python install 3.12
+          uv sync --frozen --managed-python --python 3.12
       - name: Complete regression suite including actual Graphify extraction
         run: uv run --frozen python -m pytest -q -ra -p no:cacheprovider --junitxml=pytest-results.xml
       - name: Build and inspect installed CLI
