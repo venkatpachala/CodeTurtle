@@ -1,62 +1,60 @@
-# Uses base-repository tooling, never installs the analyzed PR checkout.
-name: CodeTurtle review
+# Manual/public same-repository preview. No PR code is installed or executed.
+name: CodeTurtle report-only preview
 on:
   pull_request:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
     inputs:
       pr_number:
-        description: PR number to review
+        description: Public PR number
         required: true
         type: string
-      publish:
-        description: Publish after analysis
-        type: boolean
-        default: false
 permissions:
   contents: read
-  pull-requests: write
+  pull-requests: read
 concurrency:
   group: codeturtle-${{ github.repository }}-${{ github.event.pull_request.number || inputs.pr_number }}
   cancel-in-progress: true
 jobs:
-  review:
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.pull_request.head.repo.full_name == github.repository &&
-       github.event.pull_request.draft != true)
+  report:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
-      - name: Install trusted reviewer
+      - name: Install independently audited reviewer
         env:
-          TOOL_REV: ${{ github.event.pull_request.base.sha || github.sha }}
+          TOOL_REV: ${{ vars.CODETURTLE_REV }}
         run: |
-          [[ "$TOOL_REV" =~ ^[0-9a-fA-F]{40}$ ]] || exit 1
-          python -m pip install "codeturtle-review[openai] @ git+https://github.com/venkatpachala/CodeTurtle.git@$TOOL_REV"
-      - name: Review
+          [[ "$TOOL_REV" =~ ^[0-9a-fA-F]{40}$ ]] || { echo 'Set CODETURTLE_REV to an audited CodeTurtle commit'; exit 3; }
+          python -m pip install "codeturtle-review @ git+https://github.com/venkatpachala/CodeTurtle.git@$TOOL_REV"
+      - name: Freeze live PR revisions and produce static report
         env:
+          GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-4o-mini' }}
-          LLM_BACKEND: openai
-          GRAPHIFY_ENABLED: 'false'
-          CODETURTLE_HOME: ${{ runner.temp }}/codeturtle
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number || inputs.pr_number }}
-          PUBLISH: ${{ inputs.publish || false }}
+          CODETURTLE_HOME: ${{ runner.temp }}/codeturtle
+          GRAPHIFY_ENABLED: 'false'
+        shell: bash
         run: |
-          [[ "$PR" =~ ^[1-9][0-9]*$ ]] || exit 1
-          ARGS=(codeturtle review "$REPO" "$PR" --json-output review.json)
-          if [ "$PUBLISH" = 'true' ]; then ARGS+=(--comment); else ARGS+=(--dry-run); fi
-          "${ARGS[@]}"
+          [[ "$PR" =~ ^[1-9][0-9]*$ ]] || exit 3
+          BASE=$(gh api "repos/$REPO/pulls/$PR" --jq .base.sha)
+          HEAD=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
+          set +e
+          codeturtle preview pr "$REPO#$PR" --base "$BASE" --head "$HEAD" --output review.json
+          STATUS=$?
+          test ! -f review.json || codeturtle report review.json --output review.md
+          echo "Canonical preview exit: $STATUS (0 no blockers; 1 block recommendation; 2 needs review; 3 inconclusive)"
+          test -f review.json || exit 3
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: codeturtle-review-${{ github.run_id }}
-          path: review.json
+          name: codeturtle-report
+          path: |
+            review.json
+            review.md
           if-no-files-found: warn
           retention-days: 7

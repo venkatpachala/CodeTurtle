@@ -32,20 +32,20 @@ class TestWorkflowFile(unittest.TestCase):
         self.assertIn("synchronize", text)
         self.assertIn("opened", text)
         self.assertIn("reopened", text)
-        self.assertIn("pull-requests: write", text)
-        self.assertIn("--comment", text)
+        self.assertIn("pull-requests: read", text)
+        self.assertNotIn("--comment", text)
         self.assertNotIn("ARGS+=(--execute-install)", text)
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", text)
         self.assertIn("workflow_dispatch:", text)
-        self.assertIn("--dry-run", text)
+        self.assertIn("preview pr", text)
 
     def test_repo_workflow_present(self):
         self.assertTrue(WORKFLOW.is_file())
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("pull_request:", text)
         self.assertIn("synchronize", text)
-        self.assertIn("pull-requests: write", text)
-        self.assertIn("--comment", text)
+        self.assertIn("pull-requests: read", text)
+        self.assertNotIn("--comment", text)
         self.assertNotIn("ARGS+=(--execute-install)", text)
 
 
@@ -130,7 +130,8 @@ class TestActionArgv(unittest.TestCase):
     def test_default_comment_no_execute_install(self):
         argv = action_review_argv("you/repo", 12)
         joined = " ".join(argv)
-        self.assertIn("--comment", joined)
+        self.assertIn("--dry-run", joined)
+        self.assertNotIn("--comment", joined)
         self.assertNotIn("--execute-install", joined)
         self.assertNotIn("--execute-tests", joined)
         self.assertEqual(argv[4], "you/repo")

@@ -43,3 +43,46 @@ jobs:
       - run: codeturtle review-local --help
       - run: codeturtle jobs --help
       - run: codeturtle sandbox-check --help
+      - name: Linux report-only preview contracts
+        if: runner.os == 'Linux'
+        run: |
+          python -m pytest tests/test_developer_preview.py tests/test_policy_reporting.py tests/test_runtime_reliability.py -q -p no:cacheprovider
+          codeturtle preview --help
+          codeturtle preview doctor
+
+  linux-regression:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    env:
+      CODETURTLE_HOME: ${{ runner.temp }}/codeturtle-validation
+      CODETURTLE_TEST_ARTIFACTS: ${{ runner.temp }}/codeturtle-test-artifacts
+      CT_MEASURE_EXTRACTION: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Install locked development environment and isolation tool
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes bubblewrap
+          python -m pip install uv==0.13.7
+          uv sync --frozen
+      - name: Complete regression suite including actual Graphify extraction
+        run: uv run --frozen python -m pytest -q -ra -p no:cacheprovider --junitxml=pytest-results.xml
+      - name: Build and inspect installed CLI
+        run: |
+          uv build --wheel
+          uv pip install --no-deps --reinstall --python .venv/bin/python dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$GITHUB_WORKSPACE/.venv/bin/codeturtle" --help
+          "$GITHUB_WORKSPACE/.venv/bin/codeturtle" preview doctor
+          "$GITHUB_WORKSPACE/.venv/bin/python" -c "import config, cli, core; assert all('/site-packages/' in m.__file__ for m in (config, cli, core)); print('Wheel imports verified')"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: regression-results
+          path: pytest-results.xml
+          retention-days: 7

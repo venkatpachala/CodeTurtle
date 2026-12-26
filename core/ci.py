@@ -109,10 +109,11 @@ def action_review_argv(
     repo: str,
     number: int,
     *,
-    dry_run: bool = False,
+    dry_run: bool = True,
     execute_tests: bool = False,
 ) -> list[str]:
-    """Default Action command: review --comment, never --execute-install."""
+    """Legacy action helper remains report-only/nonexecuting during preview."""
+    if not dry_run or execute_tests:raise ValueError("preview CI cannot publish or execute target code")
     argv = ["python", "-m", "cli.main", "review", repo, str(number)]
     if dry_run:
         argv.append("--dry-run")
