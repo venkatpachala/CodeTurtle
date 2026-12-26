@@ -69,7 +69,15 @@ jobs:
       - name: Install locked development environment and isolation tool
         run: |
           sudo apt-get update
-          sudo apt-get install --yes bubblewrap
+          sudo apt-get install --yes meson ninja-build libcap-dev
+          git clone --no-checkout https://github.com/containers/bubblewrap.git "$RUNNER_TEMP/bubblewrap"
+          git -C "$RUNNER_TEMP/bubblewrap" checkout --detach 124c4cdf4321f63ef17a1cb0ce8f9dd45bd7adbe
+          test "$(git -C "$RUNNER_TEMP/bubblewrap" rev-parse HEAD)" = 124c4cdf4321f63ef17a1cb0ce8f9dd45bd7adbe
+          meson setup "$RUNNER_TEMP/bubblewrap/build" "$RUNNER_TEMP/bubblewrap" -Dtests=false -Dman=disabled -Dbash_completion=disabled -Dzsh_completion=disabled -Dselinux=disabled
+          ninja -C "$RUNNER_TEMP/bubblewrap/build"
+          sudo install -m 0755 "$RUNNER_TEMP/bubblewrap/build/bwrap" /usr/bin/bwrap
+          /usr/bin/bwrap --version
+          /usr/bin/bwrap --unshare-all --unshare-user --die-with-parent --new-session --cap-drop ALL --disable-userns --assert-userns-disabled --clearenv --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --proc /proc --dev /dev -- /usr/bin/true
           python -m pip install uv==0.13.7
           uv sync --frozen
       - name: Complete regression suite including actual Graphify extraction
