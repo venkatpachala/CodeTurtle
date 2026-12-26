@@ -149,6 +149,10 @@ def render_review_report(result,*,finding_id=None):
         f"**Analysis:** {result.health.status}; **Inspection:** {result.inspection.inspected}/{result.inspection.eligible}",
         f"**Reasons:** {', '.join(policy.reasons)}",f"**Revisions:** BASE `{result.target.comparison_base_sha or result.target.base_sha}`; HEAD `{result.target.head_sha}`",
         'No-blockers-found describes the inspected scope; it is not proof that the PR is correct.']
+    retrieval = getattr(result,'provenance',{}).get("optional_graph_context", {})
+    if retrieval.get("status") == "degraded":
+        lines.append("Repository context degraded. Snapshot graph unavailable on one or more revisions. "
+                     "Lexical lookup remains available. Missing relationships are inconclusive.")
     if result.decision!=policy.decision or result.approval_eligible!=policy.approval_eligible:
         lines.append('Recorded recommendation differs from current policy replay; revalidation required before publication.')
     if result.schema_version!='2.6':lines.append('Historical artifact: unqualified provenance; revalidation required.')

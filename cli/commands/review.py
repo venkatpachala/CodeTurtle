@@ -238,7 +238,8 @@ class ReviewPipeline:
                             f"with diff evidence: {graph_exc}[/yellow]"
                         )
                 else:
-                    print("[Workspace] graphify=snapshot-artifacts-only" if settings.graphify_enabled and settings.graphify_snapshot_artifact_dir
+                    from core.repository_knowledge.retrieval_profile import retrieval_mode
+                    print("[Workspace] graphify=snapshot-assisted" if retrieval_mode(settings) == "graph_assisted"
                           else "[Workspace] graphify=disabled")
             except WorkspaceError as exc:
                 console.print(f"[red]{exc}[/red]")

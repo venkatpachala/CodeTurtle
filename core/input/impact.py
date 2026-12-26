@@ -8,6 +8,13 @@ from core.input.snapshot import InputError
 from core.change_units import unit_kind
 
 
+def context_path(path, *, include_docs=False):
+    parts = PurePosixPath(path).parts
+    return (unit_kind(path) in ({"source", "test", "docs"} if include_docs else {"source", "test"})
+            and not {"vendor", "_vendor", "node_modules", ".venv", ".git", ".agents", ".codex", "dist", "build"}.intersection(parts)
+            and not any(part.lower().startswith((".env", "secret", "credential")) for part in parts))
+
+
 class SnapshotImpactIndex:
     def __init__(self, provider, snapshot, changed_paths=(), *, max_files=200, max_chars=2_000_000):
         self.provider, self.snapshot = provider, snapshot
@@ -25,11 +32,8 @@ class SnapshotImpactIndex:
             return
         inventory = getattr(self.provider, "context_paths", self.provider.paths)
         paths = inventory(self.snapshot)
-        skip = {"vendor", "node_modules", ".venv", "dist", "build"}
         parents = {PurePosixPath(p).parent for p in self.changed}
-        paths = [p for p in paths if unit_kind(p) in {"source", "test"}
-                 and not skip.intersection(PurePosixPath(p).parts)
-                 and not re.search(r"(?:^|/)(?:\.env(?:\.|$)|credentials(?:\.|/)|secrets?(?:\.|/))", p, re.I)]
+        paths = [p for p in paths if context_path(p)]
         paths.sort(key=lambda p: (p not in self.changed, PurePosixPath(p).parent not in parents,
                                   unit_kind(p) != "test", p))
         used = 0
@@ -54,18 +58,21 @@ class SnapshotImpactIndex:
         self.context_queries[(row['id'], row['status'], row['reason'])] = row
         return result
 
-    def _search(self, symbol: str, *, tests_only=False) -> dict:
-        if not re.fullmatch(r"[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)*", symbol):
+    def search_literal(self, text):
+        return self._search(text, literal=True)
+
+    def _search(self, symbol: str, *, tests_only=False, literal=False) -> dict:
+        if not isinstance(symbol,str) or (literal and (not symbol.strip() or len(symbol)>256 or any(c in symbol for c in '\n\r\0'))) or (not literal and not re.fullmatch(r"[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)*", symbol)):
             return {"error": "invalid_symbol", "status": "denied"}
         try:
             self._load()
         except InputError:
             return {"error": "impact_index_unavailable", "status": "error"}
-        components = re.split(r"\.|::", symbol)
+        components = [symbol] if literal else re.split(r"\.|::", symbol)
         leaf = components[-1]
         if len(components) > 2 and leaf in {"create", "update", "upsert", "delete", "findMany", "deleteMany", "updateMany"}:
             leaf = components[-2]
-        needle = re.compile(r"\b" + re.escape(leaf) + r"\b", re.I)
+        needle = re.compile(re.escape(leaf) if literal else r"\b"+re.escape(leaf)+r"\b", re.I)
         hits = []
         capped = False
         ranked = sorted(self.cache, key=lambda p: (p in self.changed, unit_kind(p) != "test"))

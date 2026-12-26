@@ -345,7 +345,10 @@ def test_forged_bundle_criterion_cannot_use_authenticated_unrelated_requirement(
     assert verifier.records[0].contract_check is None
 
 
-def test_actual_contrast_cold_resume_reauthenticates_and_repeats_neutral_challenge(verification_case,tmp_path,ollama_server):
+@pytest.mark.parametrize('profile',['lexical','graph_assisted'])
+def test_actual_contrast_cold_resume_reauthenticates_and_repeats_neutral_challenge(verification_case,tmp_path,ollama_server,monkeypatch,profile):
+    from config import settings
+    monkeypatch.setattr(settings,'retrieval_profile',profile)
     from tests.test_pure_contract_verifier import BEFORE,AFTER,CONTRACT
     from core.intent.service import load_intent
     from core.runtime.review_runtime import ReviewRuntime
@@ -367,8 +370,8 @@ def test_actual_contrast_cold_resume_reauthenticates_and_repeats_neutral_challen
         review_intent=intent,requirement_strategy='investigate',max_requirements=0,checkpoint_dir=tmp_path/'checkpoints')
     first=ReviewRuntime(rule_engine=lambda *a,**k:[]).run(context)
     second=ReviewRuntime(rule_engine=lambda *a,**k:[]).run(context)
-    assert len(requests)==3
-    assert second.agent_runs[0]['checkpoint_reused']
+    assert len(requests)==(3 if profile=='lexical' else 4)
+    assert bool(second.agent_runs[0].get('checkpoint_reused'))==(profile=='lexical')
     assert first.finding_verifications[0].contract_check and second.finding_verifications[0].contract_check
     assert first.finding_verifications[0].evidence_context == second.finding_verifications[0].evidence_context
     from core.runtime.models import ReviewResult
@@ -377,7 +380,7 @@ def test_actual_contrast_cold_resume_reauthenticates_and_repeats_neutral_challen
         ref=raw['finding_verifications'][0]['evidence_context']['facts'][0]
         ref[field]='foreign.py' if field=='path' else '0'*64
         with pytest.raises(ValueError):ReviewResult.from_dict(raw)
-    assert requests[1]['body']['messages']==requests[2]['body']['messages']
+    assert requests[1]['body']['messages']==requests[-1]['body']['messages']
 
 
 def test_multi_path_requirement_preserves_authenticated_peer_source(requirement_case):

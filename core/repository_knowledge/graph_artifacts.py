@@ -311,15 +311,15 @@ class SnapshotGraphStore:
         except (OSError, ValueError, TypeError, KeyError, RecursionError, InputError) as exc:
             raise GraphUnavailable('artifact_unavailable:' + type(exc).__name__) from exc
 
-    def build(self, provider, snapshot, side='head', *, extractor=None):
+    def build(self, provider, snapshot, side='head', *, extractor=None, deadline=None):
         """Index an explicit pinned projection; publish one validated envelope atomically."""
         if extractor is None:
             try:
                 from core.repository_knowledge.graph_extract import RestrictedGraphifyExtractor
             except ImportError as exc:
                 raise GraphUnavailable('restricted_extractor_unavailable') from exc
-            extractor = RestrictedGraphifyExtractor()
-        expected, bodies = self._projection(provider, snapshot, side)
+            extractor = RestrictedGraphifyExtractor(deadline=deadline)
+        expected, bodies = self._projection(provider, snapshot, side, deadline)
         if not bodies:
             raise GraphUnavailable('no_eligible_python_source')
         self.root.mkdir(parents=True, exist_ok=True)
@@ -348,14 +348,14 @@ class SnapshotGraphStore:
                 for path, content in bodies.items():
                     if bounded_file(projection / path, self.limits.max_source_bytes) != content:
                         raise GraphUnavailable('index_source_drift')
-                current, _ = self._projection(provider, snapshot, side)
+                current, _ = self._projection(provider, snapshot, side, deadline)
                 if current != expected:
                     raise GraphUnavailable('snapshot_source_drift')
                 raw = self._quarantine(raw, expected)
                 envelope = encode({'identity': expected, 'output_hash': digest(raw), 'raw': raw})
                 if len(envelope) > self.limits.max_artifact_bytes:
                     raise GraphUnavailable('artifact_size_limit')
-                artifact = self._decode(envelope, expected, bodies)
+                artifact = self._decode(envelope, expected, bodies, deadline)
                 with tempfile.NamedTemporaryFile(dir=self.root, prefix=key + '.', suffix='.tmp', delete=False) as out:
                     temporary = Path(out.name)
                     try:
@@ -366,3 +366,17 @@ class SnapshotGraphStore:
                     finally:
                         temporary.unlink(missing_ok=True)
                 return artifact
+
+
+class EphemeralGraphStore:
+    """Lazy local extraction for a review without a configured artifact cache."""
+
+    def load(self, provider, snapshot, side, *, deadline=None):
+        # Keep at least half the remaining retrieval time for fallback and other sides.
+        now = time.monotonic()
+        limit = now + min(8.0, (deadline - now) / 2 if deadline is not None else 8.0)
+        check_deadline(limit)
+        with tempfile.TemporaryDirectory(prefix='ct-snapshot-') as root:
+            store = SnapshotGraphStore(root)
+            store.build(provider, snapshot, side, deadline=limit)
+            return store.load(provider, snapshot, side, deadline=limit)

@@ -344,6 +344,7 @@ def test_disabled_runtime_does_not_probe_optional_graph(make_graph,monkeypatch):
     from config import settings
     from core.runtime.review_runtime import ReviewRuntime
     from core.agent.bundle_agent import AgentRunResult
+    monkeypatch.setattr(settings,'retrieval_profile','auto')
     monkeypatch.setattr(settings,'graphify_enabled',False)
     monkeypatch.setattr(settings,'graphify_snapshot_artifact_dir',str(store.root))
     def forbidden(*args,**kwargs):raise AssertionError('disabled mode touched graph')
@@ -368,6 +369,7 @@ def test_graph_presence_never_improves_legacy_health_proxy(make_graph,monkeypatc
             return AgentRunResult(status='VALID_EMPTY')
     context=SimpleNamespace(review_snapshot=s,input_provider=p,files_changed=['src/lib/api.py','src/lib/client.py'],
         full_diff=p.diff(s),pr_head_sha=s.head_sha,pr_base_sha=s.base_sha)
+    monkeypatch.setattr(settings,'retrieval_profile','auto')
     monkeypatch.setattr(settings,'graphify_enabled',False)
     before=ReviewRuntime(agent=Inspect()).run(context)
     monkeypatch.setattr(settings,'graphify_enabled',True)
@@ -432,6 +434,7 @@ def test_load_reuses_authenticated_projection_bytes_without_second_git_pass(make
 def test_worker_configuration_binds_enabled_profile_only(monkeypatch,tmp_path):
     from config import settings
     from core.review.worker import review_config
+    monkeypatch.setattr(settings,'retrieval_profile','auto')
     monkeypatch.setattr(settings,'graphify_enabled',False)
     monkeypatch.setattr(settings,'graphify_snapshot_artifact_dir',str(tmp_path/'one'))
     disabled=review_config();assert 'snapshot_graph' not in disabled

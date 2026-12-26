@@ -41,29 +41,29 @@ def location(value):
 
 def definitions(body):
     """Only identify source scopes. Do not resolve a single call/import target."""
-    found = []
-    def walk(node, parents=()):
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                name = '.'.join((*parents, child.name))
-                found.append((name, child.lineno, child.end_lineno))
-                walk(child, (*parents, child.name))
-            else:
-                walk(child, parents)
-    walk(ast.parse(body))
-    return found
+    from core.intelligence.python_symbols import definitions_by_name
+    runtime, _ = definitions_by_name(ast.parse(body))
+    return [(name,node.lineno,node.end_lineno) for name,nodes in runtime.items() for node in nodes]
 
 
 class SnapshotGraphProvider:
     def __init__(self, store, provider, snapshot):
         self.store, self.provider, self.snapshot = store, provider, snapshot
         self._sides = {}
+        self.availability = {}
 
     def _index(self, side, deadline=None):
         check_deadline(deadline)
         if side in self._sides:
             return self._sides[side]
-        artifact = self.store.load(self.provider, self.snapshot, side, deadline=deadline)
+        if self.availability.get(side, {}).get("status") == "degraded":
+            raise GraphUnavailable("side_unavailable")
+        try:
+            artifact = self.store.load(self.provider, self.snapshot, side, deadline=deadline)
+        except (GraphUnavailable, InputError, OSError, ImportError, ValueError, RecursionError) as exc:
+            self.availability[side] = {"status": "degraded", "reason": "artifact_or_source_unavailable",
+                                       "category": type(exc).__name__}
+            raise GraphUnavailable("side_unavailable") from exc
         raw = artifact.raw
         sources, defs, nodes, conflicts = {}, {}, defaultdict(list), set()
         bodies = dict(artifact.source_bodies)
@@ -133,6 +133,12 @@ class SnapshotGraphProvider:
             elif nid in nodes and any((n['path'], n['first']) not in anchors for n in nodes[nid]):
                 conflicts.add(nid)
         result = (artifact, raw, sources, nodes, conflicts, invalid)
+        self.availability[side] = {
+            "status": "loaded", "artifact_id": artifact.id,
+            "revision_sha": self.snapshot.revision(side), "files": len(sources),
+            "omissions": len(artifact.manifest["omissions"]), "failed_sources": len(raw.get("failed_sources", [])),
+            "invalid_entries": invalid, "conflicts": len(conflicts),
+        }
         self._sides[side] = result
         return result
 
@@ -241,9 +247,38 @@ class SnapshotLeadRetrieval:
         self.trace = []
         self.context_queries = {}
         self.role_paths = {}
+        self.directed_requests = set()
 
     def search(self, symbol, *, tests_only=False):
         return self.query(symbol, kind='tests' if tests_only else 'callers')
+
+    def _lexical_index(self, side):
+        if side not in self._lexical:
+            outer = self
+            class SelectedSide:
+                context_file_limit = getattr(outer.provider, 'context_file_limit', 200)
+                context_inventory_limited = getattr(outer.provider, 'context_inventory_limited', False)
+                def paths(self, snapshot):
+                    try:
+                        check_deadline(outer.budget.started + outer.budget.max_seconds)
+                        return inventory_paths(outer.provider, snapshot, side)
+                    except GraphUnavailable as exc:
+                        raise InputError('retrieval_inventory_unavailable') from exc
+                def read(self, snapshot, name):
+                    try:
+                        check_deadline(outer.budget.started + outer.budget.max_seconds)
+                        source = outer.provider.read(snapshot, name, side)
+                        check_deadline(outer.budget.started + outer.budget.max_seconds)
+                        return source
+                    except GraphUnavailable as exc:
+                        raise InputError('retrieval_deadline') from exc
+            self._lexical[side] = SnapshotImpactIndex(SelectedSide(), self.snapshot, self.changed)
+        return self._lexical[side]
+
+    def search_literal(self, text, *, side="head"):
+        if side not in {"base","head"} or not self.budget.reserve():
+            return {"status":"deferred","matches":[],"error":"shared_query_budget"}
+        return self._lexical_index(side).search_literal(text)
 
     def query(self, symbol, *, kind='callers', side='head', path='', lexical_symbol='', providers='both', capture_previews=True, selector=None, selection_id=''):
         if providers not in {'both','graph','lexical'}:
@@ -255,10 +290,13 @@ class SnapshotLeadRetrieval:
                   'snapshot_id': self.snapshot.id, 'revision_sha': self.snapshot.revision(side) if side in {'base','head'} else '',
                   'matches': [], 'graph_status': 'unavailable', 'limitations': list(LIMITATIONS),
                   'truncated': False, 'status': 'partial', 'n': 0, 'lexical_status': 'not_requested'}
-        if side not in {'base', 'head'} or not isinstance(symbol, str) or len(symbol) > 512 or not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', symbol):
+        module_imports = symbol == '<module>' and kind == 'imports' and bool(path) and providers == 'graph'
+        if side not in {'base', 'head'} or not isinstance(symbol, str) or len(symbol) > 512 or (not module_imports and not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', symbol)):
             return result | {'error': 'invalid_query', 'status': 'denied'}
         leads = []
-        if self.graph is not None and providers != 'lexical':
+        if getattr(self.graph, 'availability', {}).get(side, {}).get('status') == 'degraded':
+            result['graph_reason'] = 'artifact_or_source_unavailable'
+        elif self.graph is not None and providers != 'lexical':
             if self.budget.reserve():
                 try:
                     observed = self.graph.query(symbol, kind=kind, side=side, path=path, preferred_paths=self.changed, deadline=self.budget.started + self.budget.max_seconds)
@@ -271,29 +309,10 @@ class SnapshotLeadRetrieval:
                     result['graph_reason'] = 'provider_failed'
             else:
                 result['truncated'] = True
+        graph_leads = len(leads)
         # Fallback is a separate actual query charged to the same review budget.
         if providers != 'graph' and self.budget.reserve():
-            if side not in self._lexical:
-                outer = self
-                class SelectedSide:
-                    context_file_limit = getattr(outer.provider, 'context_file_limit', 200)
-                    context_inventory_limited = getattr(outer.provider, 'context_inventory_limited', False)
-                    def paths(self, snapshot):
-                        try:
-                            check_deadline(outer.budget.started + outer.budget.max_seconds)
-                            return inventory_paths(outer.provider, snapshot, side)
-                        except GraphUnavailable as exc:
-                            raise InputError('retrieval_inventory_unavailable') from exc
-                    def read(self, snapshot, name):
-                        try:
-                            check_deadline(outer.budget.started + outer.budget.max_seconds)
-                            source = outer.provider.read(snapshot, name, side)
-                            check_deadline(outer.budget.started + outer.budget.max_seconds)
-                            return source
-                        except GraphUnavailable as exc:
-                            raise InputError('retrieval_deadline') from exc
-                self._lexical[side] = SnapshotImpactIndex(SelectedSide(), self.snapshot, self.changed)
-            found = self._lexical[side].search(lexical_symbol or symbol, tests_only=kind == 'tests')
+            found = self._lexical_index(side).search(lexical_symbol or symbol, tests_only=kind == 'tests')
             leads.extend((h['path'], h['line'], None) for h in found.get('matches', ()))
             result['truncated'] |= bool(found.get('truncated') or found.get('error'))
             result['lexical_status'] = found.get('status')
@@ -373,6 +392,10 @@ class SnapshotLeadRetrieval:
         result['text'] = '\n'.join(f"{h['path']}:{h['line']}: {h.get('text','')}" for h in result['matches'])
         result['retrieval_budget'] = {'queries': self.budget.queries, 'spans': self.budget.spans, 'chars': self.budget.chars}
         self.trace.append({'symbol': symbol, 'kind': kind, 'side': side, 'graph_status': result['graph_status'],
+                           'graph_reason': result.get('graph_reason'), 'graph_leads': graph_leads,
+                           'lexical_status': result['lexical_status'], 'providers': providers,
+                           'graph_observation_ids': [h['observation_id'] for h in result['matches']
+                                                     if h.get('observation_id') and h.get('relationships')],
                            'artifact_id': result.get('artifact_id'), 'matches': result['n'], 'truncated': result['truncated']})
         from core.review.context_health import request_outcome
         row = request_outcome(self.snapshot, kind, result, side=side, path=path, symbol=symbol)

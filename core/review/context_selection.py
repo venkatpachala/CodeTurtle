@@ -76,19 +76,21 @@ def plan_context_questions(units, change_context, *, snapshot, index):
                 first,last=change.get(side+'_line'),change.get(side+'_end_line')
                 if first is None or last is None:
                     continue
-                relevant=[n for n in touched[side] if first<=n<=last]
+                declarations = change.get(side + '_declarations', ())
+                relevant=[n for n in touched[side] if first<=n<=last or any(a <= n <= b for a,b in declarations)]
                 if not relevant and not any(touched.values()) and first<=get(unit,'end_line',get(unit,'start_line',1)) and last>=get(unit,'start_line',1):
                     relevant=[first]
                 for line in relevant:
                     nested=[c for c in changes if c['path']==path and c.get(side+'_line') is not None and c.get(side+'_end_line') is not None
-                            and c[side+'_line']<=line<=c[side+'_end_line'] and (c[side+'_line'],c[side+'_end_line'])!=(first,last)
+                            and (c[side+'_line']<=line<=c[side+'_end_line'] or
+                                 any(a <= line <= b for a,b in c.get(side+'_declarations', ()))) and (c[side+'_line'],c[side+'_end_line'])!=(first,last)
                             and first<=c[side+'_line'] and c[side+'_end_line']<=last]
                     if not nested:
                         owners.append(change);break
         unique={c['symbol']:c for c in owners}
         for change in unique.values():
             symbol=change['symbol']
-            if change.get('signature_changed') or change['status'] in {'added','removed'}:
+            if change.get('signature_changed') or change.get('base_declarations') or change.get('head_declarations') or change['status'] in {'added','removed'}:
                 sides=('base',) if change['status']=='removed' else ('head',) if change['status']=='added' else ('head','base')
                 for side in sides:
                     questions.append(ContextQuestion(snapshot.id,snapshot.revision(side),uid,path,symbol,side,'callers','caller_contract','signature_or_definition_compatibility'))
@@ -101,7 +103,7 @@ def plan_context_questions(units, change_context, *, snapshot, index):
             # A body-only edit has no signature lead. Callers are still required
             # context. They are planned after callee questions so a shared
             # four-query budget spends on the changed call first.
-            if change['status']=='modified' and not change.get('signature_changed'):
+            if change['status']=='modified' and not change.get('signature_changed') and not (change.get('base_declarations') or change.get('head_declarations')):
                 for side in ('head','base'):
                     questions.append(ContextQuestion(snapshot.id,snapshot.revision(side),uid,path,symbol,side,'callers','caller_contract','body_change_caller_contract'))
         if not any(q.unit_id==uid for q in questions):
@@ -161,16 +163,9 @@ def _imports(tree,path):
 
 
 def _function(tree,name):
-    found=[]
-    def walk(node,parents=()):
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):
-                qualified='.'.join((*parents,child.name))
-                if qualified==name:found.append(child)
-                walk(child,(*parents,child.name))
-            else:walk(child,parents)
-    walk(tree)
-    return found
+    from core.intelligence.python_symbols import definitions_by_name
+    runtime, _ = definitions_by_name(tree)
+    return runtime.get(name, [])
 
 
 def _call_name(node):
@@ -373,6 +368,14 @@ def _capture(tools,path,side,first,last,retrieval,source=None):
     if extended is not None:return extended
     if budget is None or not budget.reserve():return None,'deferred'
     source=_read(tools,path,side,retrieval)
+    return capture_window(tools, path, side, first, last, retrieval, source)
+
+
+def capture_window(tools, path, side, first, last, retrieval, source):
+    """Register a bounded window after the caller has reserved a query."""
+    budget = retrieval.budget
+    if source.path != path:
+        return None, 'unavailable'
     body=source.content.decode('utf-8');lines=body.splitlines()
     if (source.snapshot_id!=tools.snapshot.id or source.side!=side or source.revision_sha!=tools.snapshot.revision(side)
             or hashlib.sha256(source.content).hexdigest()!=source.content_sha256 or not 1<=first<=last<=len(lines)):
@@ -402,20 +405,27 @@ def _caller_span(tree, path, source_text, scope, call):
     callname = _call_name(call.func)
     root = callname.split('.')[0] if callname else ''
     imports = _imports(tree, path)
-    if not root or root not in imports or imports[root][0] is None:
+    roots = {root}
+    if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        start = min([start, *(d.lineno for d in scope.decorator_list)])
+        # Include the binding for a constructor or callback, not only the invoked factory.
+        roots.update(n.id for n in ast.walk(scope)
+                     if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load))
+    roots = {r for r in roots if r in imports and imports[r][0] is not None}
+    if not roots:
         return start, end
     for node in tree.body:
         bound = False
         if isinstance(node, ast.ImportFrom):
-            bound = any((alias.asname or alias.name) == root for alias in node.names)
+            bound = any((alias.asname or alias.name) in roots for alias in node.names)
         elif isinstance(node, ast.Import):
-            bound = any((alias.asname or alias.name.split('.')[0]) == root for alias in node.names)
+            bound = any((alias.asname or alias.name.split('.')[0]) in roots for alias in node.names)
         if bound and node.lineno < start:
             lines = source_text.splitlines()
             text = '\n'.join(lines[node.lineno-1:end])
             if end - node.lineno < 100 and len(text) <= 4000:
                 start = node.lineno
-            break
+                break
     return start, end
 
 
@@ -485,7 +495,8 @@ def _role_candidates(tools,q,result,owner_tree,retrieval,deadline):
                 # names that candidate. Unknown aliases/receivers stay unresolved.
                 for name,first,last in definitions(source.content.decode('utf-8')):
                     check_deadline(deadline)
-                    if name==q.callee.split('.')[-1] and _refers(q.callee,q.path,owner_tree,path,name):
+                    if (name==q.callee.split('.')[-1] and _refers(q.callee,q.path,owner_tree,path,name)
+                            and [n.lineno for n in _function(tree,name)] == [first]):
                         candidates.append((path,first,last))
         except (InputError,ValueError,KeyError,TypeError,UnicodeError,SyntaxError,RecursionError):
             result['candidate_errors']=result.get('candidate_errors',0)+1
@@ -546,6 +557,15 @@ def retrieve_context_questions(tools, questions):
             lexical=q.callee.split('.')[-1] if q.relation=='callees' else ''
             native=isinstance(retrieval,SnapshotLeadRetrieval)
             mode=('graph' if retrieval.graph is not None else 'lexical') if native and conditional_fallback(retrieval) else 'both'
+            # When only one non-reserved query remains, follow a failed graph
+            # lookup on the opposite side with direct lexical source discovery.
+            if (mode == 'graph' and getattr(tools, 'reserve_context_exploration', False)
+                    and budget.queries >= budget.max_queries - 2
+                    and any(t['kind'] == q.relation and t['symbol'] == q.symbol
+                            and t['side'] != q.side and t['providers'] == 'graph'
+                            and not t['graph_observation_ids'] for t in retrieval.trace)):
+                mode = 'lexical'
+                record['routing_reason'] = 'reserve_last_lookup_for_source'
             selected_capture=mode=='graph' or getattr(tools,'reserve_context_exploration',False)
             options={'providers':mode,'capture_previews':selected_capture} if native else {}
             if native and selected_capture:
@@ -556,7 +576,7 @@ def retrieve_context_questions(tools, questions):
                         provisional['selection_ambiguous']=True
                         return []
                     return [c for c in selected if _candidate_fits(c,sources)][:1]
-                options.update(selector=select,selection_id=q.id)
+                options.update(selector=select,selection_id=str((q.path,q.symbol,q.side,q.relation,q.callee,q.call_span)))
             result=tools._graph_leads(q.symbol,q.relation,side=q.side,path=q.path,lexical_symbol=lexical,**options)
             record['lookup_status']=result.get('status','unavailable')
             record['truncated']=bool(result.get('truncated'))
@@ -565,12 +585,12 @@ def retrieve_context_questions(tools, questions):
             if result.get('lexical_status')=='budget_exhausted' and not result.get('matches'):
                 record.update(role_status='deferred',reason='shared_query_budget');packets.append(record);continue
             candidates,sources=_role_candidates(tools,q,result,owner_tree,retrieval,deadline)
-            if native and conditional_fallback(retrieval) and retrieval.graph is not None and (not any(_candidate_fits(c,sources) for c in candidates) or result.get('candidate_errors') or result.get('graph_status')=='ambiguous' or (q.relation=='callees' and len(candidates)>1)):
+            if mode == "graph" and (not any(_candidate_fits(c,sources) for c in candidates) or result.get('candidate_errors') or result.get('graph_status')=='ambiguous' or (q.relation=='callees' and len(candidates)>1)):
                 if getattr(tools,'reserve_context_exploration',False) and budget.queries>=budget.max_queries-1:
                     fallback={'matches':[],'lexical_status':'reserved_source_exploration','truncated':True}
                 else:
                     fallback_selected=getattr(tools,'reserve_context_exploration',False)
-                    fallback=tools._graph_leads(q.symbol,q.relation,side=q.side,path=q.path,lexical_symbol=lexical,providers='lexical',capture_previews=fallback_selected,**({'selector':select,'selection_id':q.id} if fallback_selected else {}))
+                    fallback=tools._graph_leads(q.symbol,q.relation,side=q.side,path=q.path,lexical_symbol=lexical,providers='lexical',capture_previews=fallback_selected,**({'selector':select,'selection_id':str((q.path,q.symbol,q.side,q.relation,q.callee,q.call_span))} if fallback_selected else {}))
                 # Retain raw directional relationship rows, even if source is shared.
                 result={**result,'matches':result.get('matches',[])+fallback.get('matches',[]),
                         'lexical_status':fallback.get('lexical_status'),'truncated':bool(result.get('truncated') or fallback.get('truncated'))}
@@ -711,6 +731,8 @@ def validate_question_records(tools, record):
     rows=record.get('context_questions')
     # Exploration includes additional charged work. Never attest it from a
     # legacy question-only checkpoint; recapture under the current run budget.
+    if any(call.get('model_directed') for call in record.get('tool_calls', ())):
+        return False
     if isinstance(rows,list) and any(r.get('exploration') for r in rows if isinstance(r,dict)):return False
     if not isinstance(rows,list) or len(rows)!=len(expected):return False
     return all(isinstance(r,dict) and r.get('question')==expected.get(r.get('question',{}).get('id')) for r in rows) and len({r['question']['id'] for r in rows})==len(expected)
@@ -747,6 +769,7 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
     context_key='impact_context' if 'impact_context' in package else 'contract_context'
     rows=package.pop(context_key,[])
     package[context_key]=[]
+    navigation=package.pop('source_results',[])
     # The fixed summary is reserved before source. Its size does not grow with
     # the number or length of omitted items; the full ledger stays external.
     package['context_omissions']={'present':bool(package.get('context_omissions',{}).get('present')),
@@ -834,6 +857,15 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
         else:
             omit(context_key,index,row,'required_question_request_omission',True)
             row.update(role_status='clipped',reason='required_question_request_omission')
+    # Directed lookups are useful evidence, but cannot evict already fitting
+    # changed operations or required relationship witnesses.
+    for index,entry in enumerate(navigation):
+        if tools is not None and getattr(tools,'navigation_packets',{}).get(entry.get('id'))!=json.dumps(entry,sort_keys=True):
+            omit('source_results',index,entry,'unauthenticated_navigation_result',True)
+            continue
+        trial=copy.deepcopy(package);trial.setdefault('source_results',[]).append(entry)
+        if size(trial)<=limit:package=trial
+        else:omit('source_results',index,entry,'navigation_request_omission',True)
     for index,row,packet in metadata_packets:
         trial=copy.deepcopy(package);trial[context_key].append(packet)
         if size(trial)<=limit:

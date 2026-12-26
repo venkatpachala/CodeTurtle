@@ -18,6 +18,9 @@ from core.repository_knowledge.graph_artifacts import GraphUnavailable, encode, 
 
 class RestrictedGraphifyExtractor:
     """No host import, network, credentials, target imports, or unsafe fallback."""
+    def __init__(self, *, deadline=None):
+        self.deadline = deadline
+
     def extract(self, source, identity):
         if sys.version_info[:2] != (3,12) or sys.platform != 'linux' or not Path('/usr/bin/bwrap').is_file():
             raise GraphUnavailable('restricted_extractor_unavailable')
@@ -54,6 +57,9 @@ class RestrictedGraphifyExtractor:
                 argv += ['--setenv', key, value]
             argv += ['--', '/runtime/bin/python3.12', '-I', '-S', '-B', '/worker.py']
             started = time.monotonic()
+            deadline = min(started + 120, self.deadline if self.deadline is not None else started + 120)
+            if started >= deadline:
+                raise GraphUnavailable('extraction_absolute_deadline')
             try:
                 process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
                                            env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'})
@@ -65,7 +71,7 @@ class RestrictedGraphifyExtractor:
                     selector.register(process.stdout, selectors.EVENT_READ, output)
                     selector.register(process.stderr, selectors.EVENT_READ, errors)
                     while selector.get_map():
-                        if time.monotonic() - started >= 120:
+                        if time.monotonic() >= deadline:
                             raise GraphUnavailable('extraction_absolute_deadline')
                         for key, _ in selector.select(0.1):
                             block = os.read(key.fileobj.fileno(), 65536)
@@ -75,7 +81,7 @@ class RestrictedGraphifyExtractor:
                             key.data.extend(block)
                             if len(output) + len(errors) > 8_000_000:
                                 raise GraphUnavailable('extraction_output_limit')
-                process.wait(timeout=max(.01, 120 - (time.monotonic() - started)))
+                process.wait(timeout=max(.01, deadline - time.monotonic()))
                 if process.returncode:
                     raise GraphUnavailable('restricted_extraction_failed')
                 result = json.loads(output)

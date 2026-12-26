@@ -574,29 +574,20 @@ class ReviewRuntime:
         if investigation_snapshot is not None:
             from core.input.impact import SnapshotImpactIndex
             impact_index = SnapshotImpactIndex(investigation_inputs, investigation_snapshot, files)
-            # Optional snapshot leads never reach the legacy verification graph client.
-            # Disabled mode keeps the original lexical path, payloads and work unchanged.
-            try:
-                from config import settings as graph_settings
-                from core.repository_knowledge.retrieval_profile import retrieval_mode
-                if retrieval_mode(graph_settings) == "graph_assisted":
-                    from core.repository_knowledge.graph_artifacts import SnapshotGraphStore
-                    from core.repository_knowledge.snapshot_graph import SnapshotGraphProvider, SnapshotLeadRetrieval
+            # Only sealed source reaches the graph. Configured stores are read-only.
+            if optional_snapshot_graph:
+                from core.repository_knowledge.graph_artifacts import EphemeralGraphStore, SnapshotGraphStore
+                from core.repository_knowledge.snapshot_graph import SnapshotGraphProvider, SnapshotLeadRetrieval
+                artifact_dir = str(_settings.graphify_snapshot_artifact_dir or "").strip()
+                try:
+                    store = SnapshotGraphStore(artifact_dir) if artifact_dir else EphemeralGraphStore()
+                    graph = SnapshotGraphProvider(store, investigation_inputs, investigation_snapshot)
+                except (ImportError, OSError, ValueError, RuntimeError):
                     graph = None
-                    artifact_dir = str(graph_settings.graphify_snapshot_artifact_dir or "").strip()
-                    if not artifact_dir:
-                        self.stage_errors.append(StageOutcome(stage="retrieval", status="degraded", code="graph_artifact_unavailable"))
-                    else:
-                        try:
-                            graph = SnapshotGraphProvider(SnapshotGraphStore(artifact_dir),
-                                                          investigation_inputs, investigation_snapshot)
-                        except Exception:
-                            self.stage_errors.append(StageOutcome(stage="retrieval", status="degraded", code="graph_artifact_unavailable"))
-                            graph = None
-                    impact_index = SnapshotLeadRetrieval(investigation_inputs, investigation_snapshot,
-                                                        graph=graph, changed_paths=files)
-            except ImportError:
-                pass
+                    self.stage_errors.append(StageOutcome(stage="retrieval", status="degraded",
+                                                         code="graph_artifact_unavailable"))
+                impact_index = SnapshotLeadRetrieval(investigation_inputs, investigation_snapshot,
+                                                    graph=graph, changed_paths=files)
         planned_native = (isinstance(self.agent,BundleAgent) and self.agent.discovery_protocol=='semantic'
                           and any('head_end_line' in c for b in bundles for c in b.change_context.get('changes',())))
         if investigation_snapshot is not None and planned_native and not hasattr(impact_index,'budget'):
@@ -1241,7 +1232,15 @@ class ReviewRuntime:
                             'synchronization_changed':any(touches_synchronization(u) for u in units)}, "budget": self.budget.to_dict(),
                         "investigation_source": "git_snapshot" if investigation_snapshot is not None else "unavailable" if prepared_pr else "legacy_checkout",
                         "model_calls": [*getattr(self.agent, "usage_records", []), *self.verification_usage],
-                        **({'optional_graph_context': {'treatment': 'contextual_leads_only', 'queries': impact_index.trace}}
+                        **({'optional_graph_context': {
+                            'treatment': 'contextual_leads_only', 'queries': impact_index.trace,
+                            'profile': 'graph_assisted' if optional_snapshot_graph else 'lexical',
+                            'artifacts': getattr(impact_index.graph, 'availability', {}),
+                            'status': ('disabled' if not optional_snapshot_graph else
+                                       'degraded' if impact_index.graph is None or any(
+                                           a['status'] == 'degraded' for a in impact_index.graph.availability.values())
+                                       else 'loaded' if impact_index.graph.availability else 'not_requested'),
+                            'retrieval': {key: getattr(impact_index.budget, key) for key in ('queries','spans','chars')}}}
                            if hasattr(impact_index, 'trace') else {}),
                         "context_obligations": required_context,
                         "requirement_strategy": requirement_strategy,

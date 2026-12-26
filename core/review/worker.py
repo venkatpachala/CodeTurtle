@@ -23,7 +23,8 @@ def review_config() -> dict:
             "retrieval_profile": settings.retrieval_profile,
             "rules": settings.rules_enabled, "verification": settings.verification_enabled,
             "endpoint_fingerprint": digest(settings.ollama_base_url) if settings.llm_backend == "ollama" else None}
-    if settings.graphify_enabled and settings.graphify_snapshot_artifact_dir:
+    from core.repository_knowledge.retrieval_profile import retrieval_mode
+    if retrieval_mode(settings) == 'graph_assisted' and settings.graphify_snapshot_artifact_dir:
         config['snapshot_graph'] = {'profile':'optional-graphify-leads-v1',
                                     'artifact_root_hash':digest(str(Path(settings.graphify_snapshot_artifact_dir).expanduser().resolve()))}
     return config
