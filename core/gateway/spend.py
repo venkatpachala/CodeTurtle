@@ -10,11 +10,10 @@ from dataclasses import dataclass, field
 import itertools
 import time
 from threading import RLock
-from core.review.budget import synchronized
+from core.review.budget import AdmissionAdvice, BudgetExceeded, synchronized
 from core.review.diagnostics import emit
 
 from core.gateway.pricing import estimate_input_tokens, quote_nano
-from core.review.budget import BudgetExceeded
 
 
 @dataclass
@@ -71,23 +70,53 @@ class SpendLedger:
             return self.spent_nano + self.outstanding_nano
         return self.lane_spent.get(lane, 0) + self.lane_outstanding.get(lane, 0)
 
-    @synchronized
-    def reserve(self, *, lane: str, model: str, prompt: str, max_output_tokens: int, qualified_input_tokens: int | None = None) -> Reservation:
+    def _quote(self, *, lane: str, model: str, prompt: str, max_output_tokens: int,
+               qualified_input_tokens: int | None) -> tuple[AdmissionAdvice, int | None, str]:
+        """Check the same financial conditions for preflight and reservation."""
         if self.halted:
-            raise BudgetExceeded("spend ledger stopped after a reservation shortfall or missing usage")
+            return AdmissionAdvice(False, "spend_halted"), None, "spend ledger stopped after a reservation shortfall or missing usage"
         if lane not in self.lanes:
-            raise BudgetExceeded(f"spend lane is not authorized: {lane}")
+            return AdmissionAdvice(False, "spend_lane_unauthorized"), None, f"spend lane is not authorized: {lane}"
         if type(max_output_tokens) is not int or max_output_tokens < 1:
-            raise BudgetExceeded("invalid output reservation")
+            return AdmissionAdvice(False, "spend_invalid_output"), None, "invalid output reservation"
         if qualified_input_tokens is None and not self.allow_estimates:
-            raise BudgetExceeded('cost token upper bound unqualified; estimated spending not authorized')
-        if qualified_input_tokens is not None and (type(qualified_input_tokens) is not int or qualified_input_tokens<0):raise BudgetExceeded('invalid qualified token bound')
+            return AdmissionAdvice(False, "spend_estimate_unauthorized"), None, "cost token upper bound unqualified; estimated spending not authorized"
+        if qualified_input_tokens is not None and (type(qualified_input_tokens) is not int or qualified_input_tokens < 0):
+            return AdmissionAdvice(False, "spend_invalid_input_bound"), None, "invalid qualified token bound"
         estimated = qualified_input_tokens if qualified_input_tokens is not None else estimate_input_tokens(prompt)
         reserved = quote_nano(model, estimated, max_output_tokens)
-        if self.committed() + reserved > self.limit_nano:
-            raise BudgetExceeded("reserved cost would exceed the overall spend limit")
-        if self.committed(lane) + reserved > self.lanes[lane]:
-            raise BudgetExceeded(f"reserved cost would exceed the {lane} spend limit")
+        overall_remaining = self.limit_nano - self.committed()
+        lane_remaining = self.lanes[lane] - self.committed(lane)
+        headroom = max(0, min(overall_remaining, lane_remaining))
+        if reserved > overall_remaining:
+            return AdmissionAdvice(False, "spend_overall_limit", reserved, headroom), estimated, "reserved cost would exceed the overall spend limit"
+        if reserved > lane_remaining:
+            return AdmissionAdvice(False, "spend_lane_limit", reserved, headroom), estimated, f"reserved cost would exceed the {lane} spend limit"
+        return AdmissionAdvice(True, "admissible", reserved, headroom), estimated, ""
+
+    @synchronized
+    def assess(self, *, lane: str, model: str, prompt: str, max_output_tokens: int,
+               qualified_input_tokens: int | None = None) -> AdmissionAdvice:
+        """Assess against present authority without allocating a reservation."""
+        try:
+            advice, _, _ = self._quote(
+                lane=lane, model=model, prompt=prompt, max_output_tokens=max_output_tokens,
+                qualified_input_tokens=qualified_input_tokens,
+            )
+        except (TypeError, ValueError):
+            return AdmissionAdvice(False, "spend_unpriced_request")
+        return advice
+
+    @synchronized
+    def reserve(self, *, lane: str, model: str, prompt: str, max_output_tokens: int, qualified_input_tokens: int | None = None) -> Reservation:
+        advice, estimated, error = self._quote(
+            lane=lane, model=model, prompt=prompt, max_output_tokens=max_output_tokens,
+            qualified_input_tokens=qualified_input_tokens,
+        )
+        if not advice.admissible:
+            raise BudgetExceeded(error)
+        assert estimated is not None and advice.estimated_nano is not None
+        reserved = advice.estimated_nano
         row = Reservation(
             id=next(self._ids),
             lane=lane,

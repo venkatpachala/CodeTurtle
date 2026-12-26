@@ -24,6 +24,17 @@ class BudgetExceeded(RuntimeError):
 Lane = Literal["discovery", "investigation", "verification", "general"]
 
 
+@dataclass(frozen=True)
+class AdmissionAdvice:
+    """Non-reserving admission snapshot, with None for unknown admissibility."""
+
+    admissible: bool | None
+    reason: str
+    estimated_nano: int | None = None
+    headroom_nano: int | None = None
+    request_id: str | None = None
+
+
 @dataclass
 class ReviewBudget:
     max_model_calls: int = 12
@@ -73,9 +84,7 @@ class ReviewBudget:
         self.source_exploration_used=True
         return True
 
-    @synchronized
-    def reserve(self, prompt: str, *, lane: Lane = "general") -> None:
-        self.remaining()
+    def _admission(self, prompt: str, lane: Lane) -> tuple[str, int]:
         verification = min(2, max(0, self.max_model_calls - 1))
         investigation = min(4, max(0, self.max_model_calls - verification - 1))
         held = 0
@@ -83,8 +92,26 @@ class ReviewBudget:
             held += max(0, verification - self.calls_by_lane.get("verification", 0))
         if lane == "discovery":
             held += max(0, investigation - self.calls_by_lane.get("investigation", 0))
-        if (self.calls >= self.max_model_calls - held or self.prompt_chars + len(prompt) > self.max_prompt_chars
-                or time.monotonic() - self.started >= self.max_wall_seconds):
+        if time.monotonic() - self.started >= self.max_wall_seconds:
+            return "deadline_exceeded", held
+        if self.calls >= self.max_model_calls - held:
+            return "review_call_limit", held
+        if self.prompt_chars + len(prompt) > self.max_prompt_chars:
+            return "review_prompt_limit", held
+        return "admissible", held
+
+    @synchronized
+    def assess(self, prompt: str, *, lane: Lane = "general") -> AdmissionAdvice:
+        if self.is_cancelled():
+            return AdmissionAdvice(False, "cancelled")
+        reason, _ = self._admission(prompt, lane)
+        return AdmissionAdvice(reason == "admissible", reason)
+
+    @synchronized
+    def reserve(self, prompt: str, *, lane: Lane = "general") -> None:
+        self.remaining()
+        reason, held = self._admission(prompt, lane)
+        if reason != "admissible":
             emit("budget.denied", lane=lane, calls=self.calls, prompt_chars=self.prompt_chars,
                  held_calls=held, input_tokens="unknown")
             raise BudgetExceeded(f"review model budget exhausted for {lane}")

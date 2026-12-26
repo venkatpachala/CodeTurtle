@@ -9,7 +9,7 @@ the estimate plus the full max_output_tokens price before transmission.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
@@ -28,9 +28,9 @@ from core.gateway.pricing import (
     REFERENCE_MODELS,
     estimate_input_tokens,
 )
-from core.gateway.request import PreparedRequest
+from core.gateway.request import PreparedRequest, TokenCount, admit_tokens
 from core.gateway.spend import active_ledger
-from core.review.budget import BudgetExceeded
+from core.review.budget import AdmissionAdvice, BudgetExceeded
 
 
 ENDPOINT = "https://api.openai.com/v1/responses"
@@ -241,26 +241,42 @@ def _output_text(data: dict) -> str:
     return "".join(texts)
 
 
-def invoke_prepared(call, *, admitted_count=None, lane=None, transport=None, api_key=None, timeout=None):
-    from core.gateway.request import admit_tokens
-    count = admit_tokens(call.request, None if admitted_count is None else type("C", (), {"count": lambda self, request: admitted_count})())
+def _spend_inputs(call: PreparedCall, count: TokenCount, lane: str | None = None) -> dict:
+    return {
+        "lane": lane or call.lane,
+        "model": call.model,
+        "prompt": call.request.payload,
+        "max_output_tokens": call.max_output_tokens,
+        "qualified_input_tokens": count.tokens if count.status == "exact" else None,
+    }
+
+
+def _validate_prepared(call: PreparedCall) -> dict:
     body = json.loads(call.request.payload)
     if json.dumps(body, sort_keys=True, separators=(",", ":")) != call.request.payload:
         raise BudgetExceeded("invoked request differs from admitted prepared request")
-    if body.get('model')!=call.model or body.get('max_output_tokens')!=call.max_output_tokens or body.get('input')!=call.prompt:
-        raise BudgetExceeded('prepared billing identity differs from transmitted request')
-    if call.request.endpoint_sha256!=hashlib.sha256(ENDPOINT.encode()).hexdigest():raise BudgetExceeded('prepared endpoint identity mismatch')
-    selected_lane = lane or call.lane
-    key = None
-    try:
-        key = _api_key(api_key)
-    except ProviderFailure:
-        raise
+    if (body.get("model"), body.get("max_output_tokens"), body.get("input")) != (
+        call.model, call.max_output_tokens, call.prompt,
+    ):
+        raise BudgetExceeded("prepared billing identity differs from transmitted request")
+    if call.request.endpoint_sha256 != hashlib.sha256(ENDPOINT.encode()).hexdigest():
+        raise BudgetExceeded("prepared endpoint identity mismatch")
+    return body
+
+
+def assess_prepared(call: PreparedCall) -> AdmissionAdvice:
+    _validate_prepared(call)
+    count = admit_tokens(call.request)
+    advice = active_ledger().assess(**_spend_inputs(call, count))
+    return replace(advice, request_id=call.request.id)
+
+
+def invoke_prepared(call, *, admitted_count=None, lane=None, transport=None, api_key=None, timeout=None, before_send=None):
+    count = admit_tokens(call.request, None if admitted_count is None else type("C", (), {"count": lambda self, request: admitted_count})())
+    body = _validate_prepared(call)
+    key = _api_key(api_key)
     ledger = active_ledger()
-    reservation = ledger.reserve(
-        lane=selected_lane, model=call.model, prompt=call.request.payload, max_output_tokens=call.max_output_tokens,
-        qualified_input_tokens=count.tokens if count.status=="exact" else None,
-    )
+    reservation = ledger.reserve(**_spend_inputs(call, count, lane))
     sent = False
     raw_usage = None
     outcome = "failed"
@@ -276,6 +292,8 @@ def invoke_prepared(call, *, admitted_count=None, lane=None, transport=None, api
             "Content-Type": "application/json",
         }
         sender = transport or _post
+        if before_send is not None:
+            limit = min(limit, before_send())
         sent = True
         status, raw = sender(ENDPOINT, headers, payload, limit)
         try:

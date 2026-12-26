@@ -6,6 +6,7 @@ from datetime import datetime
 import hashlib
 import json
 from rich.console import Console
+from core.review.budget import AdmissionAdvice, BudgetExceeded
 from core.review.diagnostics import emit
 
 console = Console()
@@ -112,6 +113,41 @@ class AIGateway:
         config = self.model_registry.get(capability, {"provider": self.default_provider})
         return _load_provider(config["provider"]), config["model"]
 
+    def assess_budget(
+        self,
+        prompt: str,
+        *,
+        capability: str = "correctness_review",
+        temperature: float = 0.0,
+        max_tokens: int = 1400,
+        response_schema: type[BaseModel] | None = None,
+        budget=None,
+        budget_lane: str = "investigation",
+    ) -> AdmissionAdvice:
+        """Price an exact prepared payload against current, unreserved headroom.
+
+        A positive result gives no guarantee of provider availability, later
+        admission, or actual billing. This performs no provider I/O.
+        """
+        if budget is not None:
+            local = budget.assess(prompt, lane=budget_lane)
+            if not local.admissible:
+                return local
+        try:
+            provider, model = self._get_provider(capability)
+        except (KeyError, RuntimeError):
+            return AdmissionAdvice(None, "provider_unavailable")
+        assess = getattr(provider, "assess_prepared", None)
+        if not callable(assess):
+            return AdmissionAdvice(None, "provider_price_unavailable")
+        try:
+            prepared = provider.prepare(
+                prompt, temperature, max_tokens, model, response_schema=response_schema, token_identity=None,
+            )
+            return assess(prepared)
+        except (BudgetExceeded, ValueError):
+            return AdmissionAdvice(False, "provider_request_not_admissible")
+
     def generate(
         self,
         prompt: str,
@@ -147,7 +183,6 @@ class AIGateway:
             prepared=provider.prepare(prompt,temperature,max_tokens,model,
                 response_schema=response_schema or structured_output,token_identity=token_identity)
         elif token_counter is not None or token_identity is not None:
-            from core.review.budget import BudgetExceeded
             raise BudgetExceeded('provider has no prepared token admission contract')
         start_time = time.monotonic()
         last_error = None
@@ -173,6 +208,8 @@ class AIGateway:
                         from config import settings
                         ceiling=float(settings.openai_timeout_seconds) if provider.__name__.endswith('openai_provider') else 120.0
                         options['timeout']=min(ceiling,budget.remaining())
+                    if budget is not None and provider.__name__ == "core.gateway.providers.openai_provider":
+                        options["before_send"] = budget.remaining
                     response=provider.invoke_prepared(prepared,admitted_count=admitted_count,**options)
                     provider_returned=True
                     if structured_output:response.content=structured_output.model_validate_json(response.content)
@@ -253,7 +290,6 @@ class AIGateway:
                 )
 
             except Exception as e:
-                from core.review.budget import BudgetExceeded
                 if isinstance(e,BudgetExceeded):raise
                 if budget is not None:
                     budget.provider_finish(success=False,returned=provider_returned)
