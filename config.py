@@ -8,7 +8,9 @@ import sys
 from core.user_config import apply_user_config_to_environ, home_dir, repos_dir
 
 apply_user_config_to_environ()
-load_dotenv()
+# Preview source repositories are data, never an implicit provider/credential file.
+_preview_cli = len(sys.argv)>1 and sys.argv[1]=='preview'
+if not _preview_cli:load_dotenv()
 
 
 class Settings(BaseSettings):
@@ -55,7 +57,7 @@ class Settings(BaseSettings):
     traces_path: str = str(home_dir() / "traces")
 
     model_config = ConfigDict(
-        env_file=".env",
+        env_file=None if _preview_cli else ".env",
         extra="ignore",
     )
     # Graphify (structural knowledge)

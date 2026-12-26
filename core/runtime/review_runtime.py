@@ -226,6 +226,7 @@ class ReviewRuntime:
         rule_engine: Optional[Callable[..., List[Candidate]]] = None,
         agent: Any = None,
         executable_verifier: Any = None,
+        review_limits: tuple[int,float] | None = None,
     ):
         self.llm = llm
         # Kept separate because verification uses a tiny classification call,
@@ -241,6 +242,8 @@ class ReviewRuntime:
         self.rule_engine = rule_engine
         self.agent = agent
         self.executable_verifier = executable_verifier
+        if review_limits is not None and (type(review_limits[0]) is not int or not 1<=review_limits[0]<=12 or not 0<review_limits[1]<=300):raise ValueError("preview limits exceed existing bounds")
+        self.review_limits=review_limits
         self.stage_errors: List[StageOutcome] = []
         self.budget = ReviewBudget()
         self.verification_usage: List[Dict[str, Any]] = []
@@ -355,7 +358,7 @@ class ReviewRuntime:
         from core.review.checkpoints import capture_reviewer_identity, reviewer_provenance
         reviewer_start = capture_reviewer_identity()
         self.stage_errors = []
-        self.budget = ReviewBudget()
+        self.budget = ReviewBudget(max_model_calls=self.review_limits[0],max_wall_seconds=self.review_limits[1]) if self.review_limits is not None else ReviewBudget()
         self.verification_usage = []
         if self.agent is not None and hasattr(self.agent, "usage_records"):
             self.agent.usage_records = []

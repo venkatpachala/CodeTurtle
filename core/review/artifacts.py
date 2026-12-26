@@ -24,7 +24,7 @@ def write_json_atomic(path: str | Path, payload: Any) -> None:
             os.unlink(temporary)
 
 
-def read_json_bounded(path: str | Path, *, limit=16_000_000):
+def read_bytes_bounded(path: str | Path, *, limit=16_000_000):
     """Fail closed on oversized/nonregular/symlinked persisted inputs."""
     import stat
     if not hasattr(os,'O_NOFOLLOW'):raise ValueError('no-follow artifact reads unavailable')
@@ -33,6 +33,11 @@ def read_json_bounded(path: str | Path, *, limit=16_000_000):
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):raise ValueError('artifact is not regular')
         raw=stream.read(limit+1)
     if len(raw)>limit:raise ValueError('artifact exceeds read limit')
+    return raw
+
+
+def read_json_bounded(path: str | Path, *, limit=16_000_000):
+    raw=read_bytes_bounded(path,limit=limit)
     try:value=json.loads(raw)
     except RecursionError:raise ValueError('artifact nesting exceeds parser limits') from None
     pending=[(value,0)];nodes=0

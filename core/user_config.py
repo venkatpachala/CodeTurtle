@@ -18,6 +18,7 @@ _TOML_KEYS = (
     "ollama_base_url",
     "ollama_context_tokens",
     "openai_api_key",
+    "openai_model",
 )
 
 _ENV_FOR_KEY = {
@@ -27,6 +28,7 @@ _ENV_FOR_KEY = {
     "ollama_base_url": "OLLAMA_BASE_URL",
     "ollama_context_tokens": "OLLAMA_CONTEXT_TOKENS",
     "openai_api_key": "OPENAI_API_KEY",
+    "openai_model": "OPENAI_MODEL",
 }
 
 
@@ -102,7 +104,14 @@ def save_user_config(updates: Mapping[str, Any], path: Optional[Path] = None) ->
     for key in _TOML_KEYS:
         if key in updates and updates[key] not in (None, ""):
             current[key] = updates[key]
-    p.write_text(dumps_toml(current), encoding="utf-8")
+    import tempfile
+    fd,tmp=tempfile.mkstemp(prefix='.config-',dir=p.parent)
+    try:
+        with os.fdopen(fd,'w',encoding='utf-8') as stream:
+            stream.write(dumps_toml(current));stream.flush();os.fsync(stream.fileno())
+        os.replace(tmp,p)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
     return p
 
 

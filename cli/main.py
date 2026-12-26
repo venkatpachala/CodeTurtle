@@ -11,12 +11,14 @@ from cli.commands.graphify_cmd import graphify_test
 from cli.commands.inspect_kb import inspect_kb
 from cli.commands.local_review import review_local
 from cli.commands.jobs import app as jobs_app
+from cli.commands.preview import app as preview_app
 from cli.commands.sandbox import sandbox_check
 
 app = typer.Typer(
     name="codeturtle",
     help="CodeTurtle - Local Agentic Code Review & Repository Intelligence System",
     add_completion=False,
+    pretty_exceptions_show_locals=False,
 )
 
 # Register all commands
@@ -29,6 +31,7 @@ app.command("report")(report)
 app.command("explain")(explain)
 app.command("reproduce")(reproduce)
 app.add_typer(jobs_app, name="jobs")
+app.add_typer(preview_app,name="preview")
 app.command("sandbox-check")(sandbox_check)
 app.command()(add_repo.add_repo)
 app.command()(inspect_kb)

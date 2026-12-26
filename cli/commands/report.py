@@ -10,7 +10,8 @@ from core.output.publication import render_review_report
 def _show(path, finding_id=None, reproduction=False, output=None):
     try:
         if path.stat().st_size>32_000_000:raise ValueError('report exceeds supported input size')
-        raw=json.loads(path.read_text(encoding='utf-8'))
+        from core.review.artifacts import read_json_bounded
+        raw=read_json_bounded(path)
         if not isinstance(raw,dict) or not isinstance(raw.get('result',raw),dict):raise ValueError('invalid report object')
         try:
             result=ReviewResult.from_dict(raw)

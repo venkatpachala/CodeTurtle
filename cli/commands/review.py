@@ -112,7 +112,12 @@ class ReviewPipeline:
         expected_base_sha: str = "",
         github_auth: str = "configured",
         requirements_path: str = "",
+        static_only: bool = False,
+        preview_only: bool = False,
+        preview_limits: dict | None = None,
     ):
+        if preview_only and (not dry_run or comment or approve or execute_tests or execute_install):raise ValueError("preview cannot authorize mutation or execution")
+        self.context.analysis_mode="static_only" if static_only else "model"
         t0 = time.monotonic()
         from contextlib import ExitStack
         resources = ExitStack()
@@ -136,7 +141,7 @@ class ReviewPipeline:
                 self.context.review_intent = load_intent(Path(requirements_path))
 
             try:
-                cfg_path = find_config_path(config_path or None)
+                cfg_path = None if preview_only and not config_path else find_config_path(config_path or None)
                 repo_yaml = load_repo_config(cfg_path)
                 cfg = merge_review_config(
                     repo=repo_yaml,
@@ -156,9 +161,9 @@ class ReviewPipeline:
                 raise ValueError("PR code execution is disabled in GitHub Actions; use a separate credential-free runner")
             if cfg.execute_tests or cfg.execute_install:
                 raise ValueError("Host PR execution is disabled; use sandbox-check with a digest-pinned image")
-            if cfg.model:
+            if cfg.model and not preview_only:
                 settings.ollama_model = cfg.model
-            if cfg.llm_backend:
+            if cfg.llm_backend and not preview_only:
                 settings.llm_backend = cfg.llm_backend
             # Bundle and step limits stay on the per-review configuration.
             # Do not assign them onto Settings — extra="ignore" rejects unknown fields
@@ -186,15 +191,18 @@ class ReviewPipeline:
                     console.print(f"[dim][CI] skip reason={why}[/dim]")
                     return
 
-            self.context.conversation_id = get_current_session()
+            if preview_only:
+                import uuid
+                self.context.conversation_id=uuid.uuid4().hex
+            else:self.context.conversation_id = get_current_session()
 
             model_name, model_source = _ollama_model_and_source()
             if settings.llm_backend == "openai":
                 model_name = os.environ.get("OPENAI_MODEL") or settings.openai_model
                 model_source = "OPENAI_MODEL or default"
-            if model_name:
+            if model_name and not preview_only:
                 settings.ollama_model = model_name
-            if settings.llm_backend == "ollama":
+            if settings.llm_backend == "ollama" and not static_only:
                 _warn_if_ollama_model_missing(model_name)
             console.print(
                 Panel.fit(
@@ -227,7 +235,7 @@ class ReviewPipeline:
                     head_sha=self.context.pr_head_sha or "",
                 )
                 print(f"[Workspace] checkout={checkout}")
-                if (bool(getattr(settings, "graphify_enabled", False))
+                if (not preview_only and bool(getattr(settings, "graphify_enabled", False))
                         and not settings.graphify_snapshot_artifact_dir):
                     try:
                         graph = ensure_index(repo)
@@ -256,13 +264,18 @@ class ReviewPipeline:
             from core.runtime.review_runtime import ReviewRuntime, result_to_review_state
 
             console.print("[yellow]Running review runtime...[/yellow]")
-            result = ReviewRuntime().run(self.context)
+            if preview_limits is not None and (not preview_only or set(preview_limits)!={'calls','seconds'}):raise ValueError('invalid preview limits')
+            runtime=ReviewRuntime(review_limits=(preview_limits['calls'],preview_limits['seconds']) if preview_limits else None)
+            result = runtime.run(self.context)
             self.context.final_state = result_to_review_state(result, self.context)
             self.context.final_state["_review_result"] = result
-            self._add_langfuse_metadata()
+            if not preview_only:self._add_langfuse_metadata()
             render_result_terminal(result, console=console, show_uncertain=show_uncertain)
-            self._save_to_memory()
+            if not preview_only:self._save_to_memory()
 
+            if preview_only:
+                if json_output:self._write_benchmark_json(json_output,elapsed=time.monotonic()-t0)
+                return self.context.final_state
             if result.health.status == "failed":
                 if json_output:
                     self._write_benchmark_json(json_output, elapsed=time.monotonic() - t0)

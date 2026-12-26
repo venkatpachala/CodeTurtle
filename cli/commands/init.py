@@ -18,9 +18,14 @@ def init():
     ensure_home()
     token = Prompt.ask(
         "Enter your GitHub Token (or press Enter to use GITHUB_TOKEN env)",
-        default="",
+        default="",password=True,
     ).strip()
-    payload = {"llm_backend": "ollama", "ollama_model": "qwen2.5-coder:7b"}
+    from core.user_config import load_user_config
+    from config import settings
+    payload = load_user_config()
+    if not payload:
+        payload={'llm_backend':settings.llm_backend}
+        payload['openai_model' if settings.llm_backend=='openai' else 'ollama_model']=settings.openai_model if settings.llm_backend=='openai' else settings.ollama_model
     if token:
         os.environ["GITHUB_TOKEN"] = token
         payload["github_token"] = token
