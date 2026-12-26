@@ -1,3 +1,77 @@
+# Integration publication boundary — 2026-12-26
+
+The owner authorized publication of accepted repository work through R0–R7 and the report-only preview. The integration is qualified locally with 1,548 passing tests and 21 unchanged skips. R8–R13 analytical changes remain outside this task. Native analytical quality and independently verified defect delivery remain unqualified. See [integration record](tasks/20261226-main-integration.md) and [current state](STATE.md).
+
+## Prior roadmap records
+
+# Analytical engine development boundary — 2026-12-26
+
+Owner-directed R0–R7 development cycle checkpointed locally at `a477be3`. Default graph and lexical retrieval, adaptive local budgets, operation-centered packing, read-only exploration and bounded independent bundle work are qualified offline. Exact committed projection: 1,517 passes and 21 existing skips. Native analytical quality, complete source/dependency coverage, exact model token qualification and the Phase 04 quality gate remain open. A fresh native diagnostic requires separate owner approval. [Implementation and readiness](tasks/20261226-analytical-engine-overhaul.md).
+
+## Prior roadmap records (preserved)
+
+# Current repository-intelligence acceptance boundary — 2026-12-26
+
+Owner-directed default Graphify+lexical strategy and bounded semantic source tools implemented; lexical control and explicit degraded fallback retained. Exact clean1498passes/21existing skips,773entries. Await owner acceptance; no automatic commit or paid evaluation. Four-query physical cap unchanged; six-query configuration remains proposal only. Large-operation/dependency completeness and native quality remain unqualified. No architecture replacement or next-phase implementation. [Report](tasks/20261226-repository-intelligence-overhaul.md).
+
+## Prior lifecycle records (preserved)
+
+# Current original Phase 09 boundary — 2026-12-21
+
+Phase08 accepted in documented scope and checkpointed at `86c4e3ffcfe0936dea014bfe622504a8acfd12d4`. PARTIAL direct-SDK interruption/cross-process financial authority preserved. Original09 preview implementation submitted: shared canonical CLI/GitHub/MCP/report/skill, package construction and installed static workflow, safe CI and report-only evaluation. Exact1399passes/21unchangedskips;170focusedpasses; ownwheel offline install qualified with existing dependencies.
+
+No Phase09 commit; two dependent23-member code/test/product-doc boundaries proposed. Original09D external trial/cold dependencies/live CI/Windows/MCPv1 remain unqualified. Native analytical quality remains unqualified; no Phase10, inference or real publication. [Implementation](tasks/09-20261221-developer-preview.md). Owner acceptance/authorization gates later activity.
+
+## Prior lifecycle records (preserved)
+
+# Current original Phase 08 boundary — 2026-12-20
+
+Phase07 is reconciled to the owner-authorized high/critical cutoff (medium nonblocking) and committed at `678301740f8aa82277507451d13236b2068a97da`;17members/764entries;1346passes/21skips. The original14-member proposal remains historical. No consolidated update/push.
+
+Original08 hardening is implemented in the supported single-host topology and awaits acceptance: atomic budgets, bounded existing queue, cancellation/deadline checks, cleanup/recovery, immutable source/caches, fail-closed cost uncertainty, safe diagnostics and serialized explicit publication. Exact clean1380passes/21unchangedskips;193focusedpasses;34new regressions. **PARTIAL:** absolute direct-SDK in-flight interruption and durable cross-process financial authority. These limits are not closed by simulated tests. [Implementation, reproducers, operational limits and realistic-PR evaluation procedure](tasks/08-20261220-runtime-hardening.md).
+
+Native analytical quality remains unqualified; historical Sol/negative diagnostics unchanged. No Phase09 work, inference or real publication. Further native/external-target evaluation and Phase09 require separate owner authorization. No additional architecture migration is implied.
+
+## Prior lifecycle records (preserved)
+
+# Current original Phase 07 boundary — 2026-12-20
+
+Phase06 is owner ACCEPTED and exactly checkpointed at `8d858396` (six members; tree `c2b49b1428b7e271c822c441a873dbdb1f206bf1`). Original07A–07D scoped deterministic implementation awaits acceptance: canonical disposition/attribution, independent-evidence policy truth table, replay-safe publication, pinned-source report authentication and developer JSON/Markdown/explain/reproduction descriptions. Full exact clean projection1345passed/0failed/21unchangedskips; focused219passed/7historicalskips. No Phase07 commit or publication; closed experiment and consolidated branch unchanged.
+
+Native analytical quality and Phase04 precision/recall remain unqualified. Cold receipts, unsupported execution and missing authority remain explicit; original Phase06 isolation limits apply. [Implementation and decisions](tasks/07-20261220-policy-and-reports.md).
+
+Only after owner acceptance/authorization, original08: reuse worker/checkpoint infrastructure for monotonic deadlines, atomic reservations, bounded pools/backpressure/cancellation, cache/persistence invalidation and security/resource measurements. No new scheduler/database migration is implied. Phase08 has not begun; paid inference remains forbidden.
+
+## Prior lifecycle records (preserved)
+
+# Current original Phase 06 boundary — 2026-12-20
+
+Phase 05 deterministic implementation is owner ACCEPTED and checkpointed in two authorized code/test commits (`9eec3ef`, `7b76630`); committed source projection1257passed/21skips, excluding six working-tree investigator tests. Original Phase 06 development-only implementation is submitted for acceptance: authority-bound CheckSpec, opt-in narrow pure invocation, qualified Bubblewrap boundary, identical repeated BASE/HEAD checks, exact operation reach, scoped comparison and existing verification/publication joins. No default target execution, host fallback or Phase 07 transition.
+
+Docker unavailable; actual Bubblewrap controls and controlled fixtures are separately qualified. Final clean projection:1294passed/0failed/21unchangedskips;37focusedpasses;14actualcontrolledpairs/56targetobservations, separate from3scriptedpairprotocols. Full OS-image identity, cross-file/effectful/dynamic checks and native analytical quality remain open. Observe-versus-expect authority and incomplete execution remain explicit. [Phase 06 implementation and qualification](tasks/06-20261220-executable-verification.md).
+
+Only after owner acceptance/authorization: original Phase 07 deterministic policy truth table, method/attribution/report/reproduce paths, material unresolved coverage and publication SHA invariants. No native precision/recall claim or automatic phase transition. Paid inference remains forbidden.
+
+## Prior lifecycle records (preserved)
+
+# Current original Phase 05 boundary — 2026-12-20
+
+Original Phase 05 was explicitly opened for development while native analytical qualification remains outstanding. Hypothesis obligations, directional support/counterevidence, bounded existing semantic proof investigation, authenticated requirement preservation and rejection/disposition history are integrated. Final host qualification:1263passed/0failed/21unchangedskips;178focusedpasses. Deterministic implementation awaits owner acceptance. No native precision/recall gate is closed. [Implementation record](tasks/05-20261220-investigation.md).
+
+Next, only after separate approval: original06A narrow trusted CheckSpec;06B reuse predicate-derived inputs;06C identical BASE/HEAD checks in digest-pinned isolated runner with clean exports;06D setup/target reach/repetition and pass/fail/pass-pass/fail-fail controls. Legacy `execute.py` is not the sandbox. No Phase 06 code has begun. Paid inference remains forbidden. Historical roadmap boundary statements below are preserved.
+
+# Current Phase 04 deterministic boundary — 2026-12-20
+
+Phase 04A–04D deterministic implementation is in five local commits on `vnext/01d-input-identity`: `ca636d9`, `46bfefa`, `ffe59fc`, `d346211`, `ded3e9b`. Not pushed. Consolidated branch unchanged. Semantic stays the default. The investigator experiment stays closed and unstaged. Host regression after the commits: 1230 passed / 0 failed / 21 skipped. That is this host's result, not the sealed 1214-pass Bubblewrap run; the 13 extra skips were not executed. Native precision/recall is not accepted. Phase 05 is not open. Spend remains [private account amount omitted] of [private account amount omitted]. No further paid call is authorized. [04A report](tasks/04A-20261220-targeted-analytical-corrections.md). [OpenAI baseline](tasks/openai-sol-20261220-provider-and-baseline.md).
+
+The Sol lexical baseline remains a development diagnostic only: two matching published true positives, one assessed false negative, zero published false positives, and a separate C06 `analysis_failed`. It does not isolate model capability from the Phase 04 changes. The paid graph arm remains an operational non-result.
+
+# Current post03C boundary
+
+2026-12-19 current boundary: the corrected native six-case baseline is an accepted negative quality diagnostic. Preserved results: 6/6 completed, 20 requests, 0 true positives, 0 false positives, 3 assessed false negatives, precision undefined, recall 0/3. Native analytical quality is not accepted. The unchanged pipeline was not repeated. An optional investigator lane exists on the development tree, planning disabled, default route semantic, and was tested only with a scripted model (37 passed in 9.27s). The first investigator treatment forwarded 0 requests and is an accepted operational block. A harness-only admission correction then allowed the investigator’s schema-free 1100-token turns. The fresh arm completed 6/6 commands and 14 requests, formed no typed candidate, and promoted nothing. Recall 0/3. Native analytical quality is not accepted. No further inference, Phase 04, or production checkpoint. [Corrected run](tasks/post03C-20261219-investigator-native-r2.md). [Blocked run](tasks/post03C-20261219-investigator-native.md). [Protocol](tasks/post03C-20261219-investigator-comparison-protocol.md).
+
+Previous boundary, now historical: accepted03C checkpoint remains e2d559ca4f6ba90f083a880b364ce1bba249d2b1. The 1,170-pass expectation and citation implementation is accepted as deterministic validation only. The 33-request frozen-packet experiment is accepted with its original scores and a separate 3/3 binding-boolean note. The corrected native six-case baseline has been run once: 0 published findings, 0 true positives, 0 false positives, assessed false negatives C01–C03, unresolved C04 and C05, recall 0/3, precision undefined, 20 of 24 requests, token admission UNQUALIFIED. [Baseline report](tasks/post03C-20261219-corrected-native-baseline.md). Older roadmap boundary statements below are historical.
+
 # Implementation roadmap
 
 Current boundary,2026-12-19: original03B is owner accepted and exactly checkpointed at798b933a5ac492a09c9072e70e8574d20af01ceb (17members/treeba64a702a3a37fabd080a9498baba873abe9a465). Owner-authorized original03C implements admitted-batch breadth, exactcanonicalsource reuse, role-aware conditionalfallback/ranking and preparedrequest/typedtokencount contracts. Deterministic qualification and acceptance boundary are recorded in [03Creport](tasks/03C-20261219-implementation.md). Realmodeltokenizer/server-templateparity remainsPARTIAL/BLOCKED; nofreshinference. Frozenmatchedretention10/16→12/16lexical and7/16→14/16manualleads has documentedread/message/providercall regressions andremainingstarvation; no defectqualityclaim. Graphifyoptional/defaultoff, strict18/19alignment, historicalnegativequality andenvironmentlimits remain. No03Ccommit or later-tasktransition.
@@ -34,3 +108,8 @@ Preserve these evidence-backed priorities without expanding01C: contradictory mo
 
 ### Original01C implementation boundary
 Independent candidate-attempt/survivor quotas,shared provider/retry accounting,typed budget deferral and existing-event reconciliation are implemented. No new schema/platform/model/prompt/policy change. See [implementation and validation](tasks/01C-20261218-implementation.md). Changes remain uncommitted;stop for owner acceptance. Original01D is next and has not begun.
+
+
+## Post-diagnostic investigation contract correction (2026-12-22)
+
+The accepted Metaflow reassessment demonstrates correct native raw hypothesis formation only. Separate operation-level admission now enables bounded investigation without relaxing strict dependency/authority/verification obligations. Exact clean deterministic result1452passes/21unchangedskips; owner implementation acceptance pending. No native quality gate closes. A preregistered exposed-development three-PR Sol/lexical pilot is proposed, not authorized; no Metaflow rerun or held-out inspection. No new phase/architecture transition. [Implementation and pilot authority boundaries](tasks/20261222-investigation-evidence-contract.md).

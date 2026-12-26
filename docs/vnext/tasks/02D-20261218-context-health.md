@@ -25,7 +25,7 @@ The projection also accounts for existing inspection omissions/unknown units, pr
 - `core/repository_knowledge/snapshot_graph.py`: outcomes alongside the existing shared-budget cache/trace. Repeated cached queries do not reserve more work or erase omissions.
 - `core/agent/semantic.py`: record the existing caller packaging cap when more than three matches are returned; prompt content is unchanged.
 - `core/agent/bundle_agent.py`: account for required evidence requests skipped at the existing 12-call cap or unavailable because a hypothesis has no symbol.
-- `core/runtime/review_runtime.py`: remove blanket graph-presence health proxy; persist producer context records and project actual obligations before existing policy.
+- `core<isolated-runtime>/review_runtime.py`: remove blanket graph-presence health proxy; persist producer context records and project actual obligations before existing policy.
 - `tests/test_context_health.py`: fail-before/pass-after regressions and generalized negative/positive cases.
 
 The provider stays optional and disabled by default. No extraction, graph resolver, dependency, model setting, prompt redesign, verification, promotion or publication policy changes. Accounting reads existing results; it does not execute target code or add retrieval beyond the existing admission limits. Snapshot-specific rows bind side and revision; comparison rows bind both BASE and HEAD.

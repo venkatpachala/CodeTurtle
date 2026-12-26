@@ -1,3 +1,13 @@
+# Guided repository review — 2026-12-26
+
+`ReviewRuntime.run` resolves the graph profile and prepares pinned BASE and HEAD in `SnapshotGraphProvider.prepare`. `SnapshotLeadRetrieval` owns review-scoped lookup, capture and query caching. Unique admitted spans allow bounded budget expansion from 16 to 64 queries. Each lookup records service outcome separately from whether it yielded an authenticated role witness. The tool layer accepts only typed revision/path-scoped operations. Equivalent successful requests can reuse a snapshot observation across bundles by reauthenticating it in the receiving view.
+
+`run_semantic` captures complete changed operations, attaches a compact operation map and packs mandatory evidence. It can act on a typed tool request and reassess in an existing turn. `pack_request_context` keeps the admitted BASE/HEAD operations and original authority in proof. Supplementary source may be omitted with explicit accounting. Dispatch ambiguity persists through packing loss and later delivery. `prepare_parallel` clones semantic worker state with a private `EvidenceView` and joins immutable evidence in bundle order. One shared lock protects retrieval and another governs reservations. Final verification and publication gates continue to bind independent evidence and revision identity.
+
+[Execution flow, qualification and remaining limits](tasks/20261226-analytical-engine-overhaul.md).
+
+## Prior low-level design records
+
 # Low-level design — target contracts, not existing APIs
 Inspect existing Pydantic models and evolve with migrations/compatibility; do not duplicate blindly. Use pure domain functions and Protocol ports; infrastructure adapters depend inward. Existing canonical ReviewResult is authoritative output; plan schema migration rather than incompatible overwrite.
 
@@ -150,3 +160,91 @@ Current03Csupersedes the historical unstarted pointer above. `schedule_questions
 `PreparedRequest`/`TokenIdentity`/`TokenCount` in `core/gateway/request.py` are immutable internal contracts. Ollamapreparation freezes actual installedSDK-normalized message/schema/options/model payload and endpointidentity; SDKclientguard rejects counted/sent drift. Gateway retries reuse thatpayload, re-admit counts before providerattempt accounting, retain unchangedcontext/outputcaps and truthful nullable measuredusage. Exact injected counts require matchingrequest/model/tokenizer/template/renderer identities and input+output<=context. Defaultrealcounter is unavailable; noexacttokenqualification, adhoctokenizer or token-drivenrepacking claim. Existingchar/call/time guards persist; realtokensubtaskPARTIAL/BLOCKED.
 
 [03Cimplementation/report](tasks/03C-20261219-implementation.md) records algorithms/complexity, frozen108executionablation, wrong-side/rolechecks, gains/costregressions andindependentaudits. [Diagnosticproposal](tasks/03C-20261219-native-diagnostic-proposal.md) separately gates effectivemodeldigest/server-templatequalification and anyfutureinference. No embeddings/database/learnedreranker/model/graphupgrade/schema/policytransition.
+
+
+## Post03C bounded analytical qualification and citation selections
+
+`pure_contract.qualify_transition` separates ineligible scope, eligible-unresolved mapping and exact qualified mapping. Applicable direct pure-result obligations require complete source, unchanged parameter binding and an exact supported invocation/transition; unresolved/disagreeing expectations cannot bypass into generic supported promotion. Existing neutral ContractAnswer/PureContractCheck qualifies expected outcomes; earlier discovery is never a veto. Multi-symbol/signature/effectful scopes retain generic investigation. Current record/result replay reapplies qualification; old protocol records remain historical.
+
+`citation_catalog` supplies bounded request-specific physical statement IDs to the final native schema. Identity binds claim/snapshot/source/side/range/hashes, evidence context/hints and attempt. Live selected observations reauthenticate through EvidenceView before exact SourceCitation construction; all existing decision/promotion gates still run. Canonical raw-response replay reconstructs the same catalog. Legacy invalid quotes still fail; complete ambiguous owner resolution fails closed. Existing semantic six-line proofs, schema2.6, model/context/budgets/retrieval/policy remain. Authentication is not entailment; token admission remains unqualified. [Implementation and limitations](tasks/post03C-20261219-analytical-reliability-implementation.md).
+
+
+## Targeted original04A and verification-interface corrections,2026-12-20
+
+Private v8citation selections retain only ID/relevance; authenticated catalog identity owns side/range/revision, withv7replay unchanged. `compare_invocation` binds a concrete literal positional/keyword input to existing pureAST syntax/evaluation; physical sourceoperation and authoritative neutral expectation remain independent. Tuple inputs and unsupported effects abstain. `call_binding.binding_facts` derives bounded argument-shape leads from supplied authenticated fullcaptures/verified completewindows, includingunchangedcallers, and feeds semantic/requirement/finalverification packets withoutnewsearch. No runtime reachability/semanticproof.
+
+Conclusive current assessments enforce scoped applicableBASE/HEAD operationcoverage; header-onlyunrelatedevidence cannot substitute. Existing activeHEADprotection remainsdirectional. EvidenceView caches onlysuccessful exactprovider/snapshot/observationauthentication afterfieldrevalidation andrememberscompletecoverage withoutupgradingwindowproofroles. Missinglimits/uncertainty remainunresolved; originalmodel/context/policy/schema2.6andsemanticdefault stay. [Implementation, boundaries, tests andlimits](tasks/04A-20261220-targeted-analytical-corrections.md).
+
+
+## Original Phase 05 — investigation integrated with semantic proof (2026-12-20)
+
+`semantic.run_semantic` retains each ChangeAssessment alongside its stable ReviewHypothesis. `investigation.prepare` derives applicable obligations and scoped authenticated facts. Existing complete source is reused within original capture caps. The existing packed proof request carries the investigation packet; no new provider call or query budget is added. Exact authenticated requirement criteria survive Candidate construction. `conclude` cannot turn missing source, incomplete relationship delivery or a contradictory supplied-invocation proof into support.
+
+Directional binding facts preserve BASE/HEAD. Explicit uniquely resolved caller(None) paths reuse existing None-trigger reachability checks across admitted callsites; other, dynamic or deferred calls block absence inference. An unreachable operation citation leaves the broader hypothesis unresolved. Supported means source-supported, not confirmed execution or semantic correctness. Independent final verification and promotion retain existing authority.
+
+Records live inside existing proof_runs: snapshot/hypothesis/root identity, original discovery assessment, authority, obligations, evidence propositions, model proof, typed disposition, budget snapshot and history. `context_health.context_obligations` exposes required omissions; replay requires authenticated recapture. Runtime `investigation.finalize` joins candidate drops, verifier IDs and publication, retaining the producer evidence. False rejection remains not_adjudicated until external labeled evaluation. No public schema migration or separate observation platform.
+
+Host validation1263passed/21unchangedskips;focused178passed. Scripted gate ablation is distinct from unqualified native quality. Details and unsupported domains: [Phase05 record](tasks/05-20261220-investigation.md).
+
+
+## Original Phase 06 — authority-bound isolated invocation (2026-12-20)
+
+`behavioral_execution.CheckSpec` binds review/hypothesis/claim, snapshot and BASE/HEAD revisions, exact target/source hashes and physical operations, canonical supported inputs, original requirement reference/owner-qualified outcome, immutable resource profile and runner environment identity. `BehavioralExecutor.admit` uses existing invocation parsing, snapshot reads and conservative AST eligibility; it does not import targets on host or synthesize authority from model prose. No executor is configured by default.
+
+`BubblewrapCheckRunner.qualify` probes the real boundary before fixture target execution. Each side uses the identical fixed wrapper/input/profile with a target-only read-only mount, new namespace/process/scratch, no credentials/network, nonroot/caps/no-new-privileges and bounded resources. Exact entry/operation tracing, declared repetitions and per-pair deadline distinguish scoped target behavior from infrastructure errors. Binary/runner/procedure/profile identity is checked; full OS/stdlib image identity is not yet qualified. Docker remains unavailable and legacy execute.py is not a sandbox.
+
+`SourceFindingVerifier` consumes the optional owner service after existing authenticated context resolution; unavailable admitted checks remain unresolved and unsupported scope retains the prior source method. An applicable independent expectation plus stable BASE-complies/HEAD-violates and exact claim/operation matching can support the specific input; a raw difference cannot. Exact function citations and existing validators still run. A downstream gate can withhold even a supported observation without erasing its receipt. Method-specific FindingVerificationRecord and ReviewResult joins preserve hypothesis/review/requirement/source authority and publication safeguards. Same-process receipt attestation rejects fabricated bytes; cold artifacts require reexecution, without an automatic replay execution path. No public schema bump.
+
+[Execution flow, algorithms, controlled examples, tests, unsupported domains and Phase 07 entry](tasks/06-20261220-executable-verification.md).
+
+
+## Original Phase 07 — canonical policy and reports (2026-12-20)
+
+`contract.finding_assessment` projects canonical method-specific provenance into disposition, attribution, authority and blocking eligibility; it creates no evidence. `evaluate_policy` remains the single live deterministic verdict function. Model/heuristic/model-interpreted expectation support is source-supported and nonblocking; independently established introduced medium+ static or authorized isolated defects may block despite other failed discovery. Applicable unqualified original requirements prevent intrinsic rules from claiming independently qualified requirement semantics. Deferred/invalid/orphaned records are material even if no finding survives. Failed/unavailable required execution is inconclusive; empty partial work cannot approve.
+
+ReviewResult derives policy/finding assessments for JSON without a schema bump. Legacy recommendation/status fields remain readable; publication rejects inconsistent stored recommendation/approval, and report consumers display current policy separately. Source byte authentication, requirement applicability, canonical record validation and semantic entailment are distinct. Published source observations are checked against Git via existing EvidenceView; cold execution receipts cannot regain proof. Duplicate finding fingerprints cannot produce duplicate comments or final-kept trace counts.
+
+Shared report rendering exposes method/strength, attribution, exact requirement/trigger, supporting/opposing source, final dispositions, scoped execution inputs/outcomes and unresolved health/budget work. New read-only report/explain/reproduce-description commands map policy to exits0/1/2/3; legacy review/job artifact-generation exit compatibility is retained. Stored source is reauthenticated before reporting confirmation; cold or malformed observations exit3 and remain explicitly unqualified. Existing GitHub live HEAD+BASE/diff/reviewer/idempotency/dry-run safeguards remain; no auto merge.
+
+Exact clean qualification1345passes/21unchangedskips, focused219passes/7historicalskips. Eight controlled actual pairs/32 observations are distinct from scripted SDK responses; no native quality claim. [Truth table, changed paths, limitations and Phase08 entry](tasks/07-20261220-policy-and-reports.md).
+
+
+## Original Phase 08 — reliability and policy reconciliation (2026-12-20)
+
+Owner explicitly restored **high/critical blocking only**; the earlier Phase07 medium+ paragraph is historical, not current policy. Medium independently established defects remain visible/nonblocking; source-supported claims cannot block at any severity without independent provenance and introduced attribution. The17-member reconciled Phase07 checkpoint preserves all finding/source/recapture assertions.
+
+`ReviewBudget` and `SpendLedger` serialize compound admission/finalization with RLocks; issuer-owned lifecycle and estimator metadata prevent row mutation/repeated reconciliation. Malformed/missing usage conservatively holds charge and stops unsafe spending. Unqualified byte estimates are not upper bounds; native spending is denied by default. Prepared transport/model/input/output identity binds billing. Retries use explicit transient classes, actual attempts, monotonic checks, cancellable backoff and redacted errors; actual usage/cost remains separate from estimates.
+
+Existing SQLite JobStore applies atomic bounded admission and idempotency before cap, retains max-running/fencing and exposes counts-only metrics. Worker checks cancellation before launch, reauthenticates local and remote recovery against exact queued Git input, retains partial artifact paths and kills/reaps owned groups in finally, including descendants of exited leaders. Existing checkpoint reads are bounded regular/no-follow and structurally limited; invalid cache becomes a miss. Revision-bound snapshot caches remain unchanged. Sandbox receives the existing review cancellation callback without a new execution operation.
+
+Explicit publication uses a private same-host advisory lock plus existing remote marker/live SHA checks; no real publication is performed by qualification. A reported worker completion is not evidence of complete analytical coverage. Unknown/deferred/failed work remains visible to the existing canonical policy.
+
+Limits: synchronous direct SDK transport is not absolutely preemptible in flight; worker supervisor is a separate boundary. Spend synchronization is process-local, not durable account authority. Disk history retention, wall-clock durable leases, multi-host publication, Docker/Windows and full OS-image/resource guarantees remain unqualified. Exact clean1380passes/21skips and193focusedpasses establish deterministic functionality only. [Flow, complexity, validation and report-only evaluation](tasks/08-20261220-runtime-hardening.md).
+
+
+## Original Phase 09 — developer preview facade (2026-12-21)
+
+`review.preview` adapts existing Git snapshots and ReviewRuntime into static-default local/report operations. Explicit downward call/wall limits reach per-run budget construction; profiles restore single-user settings afterward. Pinned GitHub preview uses existing API inventory/source preparation and disables publication, implicit indexing/config overrides, memory/telemetry. Preview ignores source-directory .env and automatic repo YAML. Canonical source/requirement/verification/high-critical policy are unchanged; legacy artifact-generation exits remain documented separately.
+
+`preview_mcp` is stdio-only with explicit workspace and authoritative Git-root confinement, new JSON artifacts, backpressure and four static/read tools. It grants no shell, model/config or execution authority. `preview_evaluation` freezes source/reviewer/config/requirement identity, validates plan structure independently from hashes, serializes static cases, retains failure/unattempted denominators and scores separately supplied adjudication against bound final artifacts. It is not a new analysis or semantic-scoring engine.
+
+Secure masked/private config, offline doctor, consistent preview/report exits, actualSDK2.1.1 stdio, corrected read-only pinned-tool CI and shipped skill/guide form the preview journey. Wheel333members/326matchedsourceentries and installed static review qualified with existing dependencies. Exact clean1399passes/21skips;170focusedpasses. External/cold/live/multiplatform/native quality gates remain open; Phase08 partial and Phase06 isolation limits remain. [Flow, APIs, commands, matrix and receipts](tasks/09-20261221-developer-preview.md).
+
+
+## 2026-12-21: OpenAI usage partition correction and Metaflow context audit
+`openai_provider._usage` normalizes nested cache-write lifetimes with legacy flat compatibility. Explicit malformed/null/unpriced write metadata is unavailable usage; existing ledger retains reservation and halts. `pricing.quote_nano` partitions ordinary input, cached reads and cache writes rather than charging write tokens twice. Provider response/diagnostics carry lifetimes; existing telemetry summaries do not yet expose them. Estimated input admission remains unqualified and fail-closed without explicit uncertainty authorization. No token-bound or durable billing qualification is added.
+Actual Metaflow Graphify outputs were rejected by source-path authentication and bounded projection omitted admitted changed source; graph-assisted retrieval is unqualified for this run. Source capture failed before packing: all question refs were empty. No retrieval behavior changed; bounded source projection/quarantine/admission/packing corrections remain proposals. See [comparison and accounting record](tasks/20261221-metaflow-repository-intelligence.md).
+
+
+## Bounded operation admission versus verification completeness (2026-12-22)
+
+`EvidenceResolution.complete` remains strict. New internal immutable `InvestigationAdmission` permits the existing semantic proof/investigation request from authenticated full-file or canonical complete-function observations even when dependency coverage is incomplete. It reuses EvidenceView/capture_excerpt and revalidates nested snapshot identity. Original truncated statuses/gaps remain. New required evidence:* obligations prevent support or bounded refutation until strict transport is complete; final verifier, expected-outcome qualification, replay and publication predicates are unchanged. Whole-operation coverage is not semantic closure or authority. Pre-call context failures with no proof attempts are context_unavailable/not_checked. Partial windows remain outside newly admitted scope. See [task record](tasks/20261222-investigation-evidence-contract.md).
+
+
+## Repository intelligence and semantic source tools — 2026-12-26
+
+Current owner-directed default profile is graph_assisted with complementary lexical retrieval; lexical is explicit control. ReviewRuntime uses authenticated configured artifacts or bounded EphemeralGraphStore. BASE/HEAD artifacts remain independent. Missing graphs and partial extraction emit degraded/coverage diagnostics, never negative dependency proof. Pinned Graphify remains contextual, not a verifier.
+
+Shared python_symbols definitions distinguish overload declarations from runtime implementations. Context questions rank/capture complete fitting operations and caller/import spans. SourceRequest exposes search_code/find_file/read_source/read_diff/graph_neighbors/resolve_symbol through the existing assessment/unresolved-proof contract; at most two distinct directed attempts share existing four-query/span/character/time admission. No independent agent or provider-call budget is added. Results are backend-registered context-only authenticated packets; pack_request_context places them after required operation/role evidence and before optional metadata, charging actual serialized field overhead. Delivery diagnostics follow actual submitted IDs; conservative replay recaptures directed history.
+
+EvidenceView, requirement qualification, proof-span selection, independent verifier and deterministic high/critical policy are unchanged. Graph absence, unknown dispatch, oversized operations and missing authority remain unresolved. Default graph checkpoint reuse is conservative and may require additional existing contrast calls. Exact token admission and native quality remain unqualified. Clean implementation21members/773entries/1498passes/21skips; see [task report](tasks/20261226-repository-intelligence-overhaul.md) and local integrity receipts. Proposed six-query experiment is not a production budget change.

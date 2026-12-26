@@ -1,0 +1,38 @@
+# Analytical engine overview — 2026-12-26
+
+The canonical semantic path groups pinned change units by operation and admits fitting batches. One review-scoped coordinator combines Graphify and lexical discovery with targeted Python syntax checks. Source snapshots and evidence identities govern every observation. Missing graph sides appear explicitly in the review and retain lexical eligibility. Navigation maps describe signatures, relationships and paths, while proof receives authenticated operation source and authority.
+
+Up to two independent bundles share cancellation, local lookup admission, provider-call and financial budgets. They each keep a separate hypothesis and evidence view. A typed source request can acquire missing context within existing discovery and proof turns. Evidence and candidates join before independent verification, deterministic policy and publication. Uncertainty survives the join. Exact native model/token qualification and whole-repository context coverage remain open.
+
+[Implementation and measurements](tasks/20261226-analytical-engine-overhaul.md).
+
+## Prior architecture records
+
+# High-level design
+Modular monolith with isolated verification workers. Retain current core/ and cli/ layout; logical boundaries are not a mandate to migrate files. CLI, eventual REST/MCP/CI all use one application service. No mandatory network databases or microservices.
+
+```mermaid
+flowchart TD
+  A[CLI / CI / MCP] --> B[Review service and orchestrator]
+  B --> C[Sealed BASE and HEAD / scope manifest]
+  C --> D[Change classifier and impact planner]
+  D --> E[Context service]
+  G[Snapshot-bound Graphify adapter] --> E
+  L[Exact / lexical source lookup] --> E
+  V[Optional semantic retrieval] --> E
+  E --> F[Rules and bounded defect discovery]
+  F --> I[Hypothesis investigation]
+  I --> E
+  I --> J[Verification planner]
+  J --> K[Static and bounded pure checks]
+  J --> M[Isolated BASE / HEAD runner]
+  K --> N[Evidence classification]
+  M --> N
+  N --> O[Pure policy and coverage]
+  O --> P[Canonical report and publication]
+```
+Shared infrastructure: model gateway, review/task scheduler, content-addressed artifacts, existing checkpoints/worker, eventually local SQLite where needed, structured events. Source of truth is snapshot; Graphify and other indexes are derived. Model output untrusted; only runtime can record validated observations and checks. Review execution status independent of decision. No external telemetry or inference in local-only mode.
+
+ADRs (retained from Notion): 001 modular monolith; 002 immutable snapshots; 003 typed contracts; 004 bounded custom agent runtime; 005 evidence-gated findings; 006 deterministic policy; 007 isolated workers; 008 pluggable providers (Graphify primary candidate); 009 local persistence; 010 evaluation-driven development. ADR-011 proposed: use Graphify rather than custom full graph extraction, conditional on qualification. ADR-012 proposed: first release committed Python changes and selective executable verification. Record alternative, consequences and measured justification before changes.
+
+Resource pools: bounded CPU/index work, model calls (initial local concurrency 1), sandbox jobs (initial 1). Enforce overall monotonic deadline plus per-call timeout and budget reservation; cancellation propagates to child processes. Do not hold database transaction while awaiting model. Persist partial records atomically. REST optional later; local CLI must not require server. Detailed interfaces in LLD.

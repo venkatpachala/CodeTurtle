@@ -50,7 +50,7 @@ Runtime captures the application identity at entry and completion. **`reviewer_p
 
 ## Changed-file inventory and compatibility
 
-Seven production files: `cli/commands/review.py`; `core/input/preparation.py`; `core/input/snapshot.py`; `core/review/checkpoints.py`; `core/runtime/review_runtime.py`; `core/review/worker.py`; `core/output/publication.py`.
+Seven production files: `cli/commands/review.py`; `core/input/preparation.py`; `core/input/snapshot.py`; `core/review/checkpoints.py`; `core<isolated-runtime>/review_runtime.py`; `core/review/worker.py`; `core/output/publication.py`.
 
 New tests/helpers: `tests/test_input_identity.py`, `test_remote_inventory.py`, `test_reviewer_identity.py`, `input_identity_helpers.py`. Existing replay/source-preparation/publication/sandbox fixtures are narrowly adapted in `test_00c_diagnostic_replay.py`, `test_pr_snapshot_investigation.py`, `test_production_contract.py`, `test_v4_sandbox.py`. Documentation: STATE, LLD, ROADMAP, original foundation closure note and this record. The final changed-file/source manifests are in the validation directory.
 

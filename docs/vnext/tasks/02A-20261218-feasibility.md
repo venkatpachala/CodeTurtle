@@ -18,7 +18,7 @@ core/input/snapshot.py
 core/output/publication.py
 core/review/checkpoints.py
 core/review/worker.py
-core/runtime/review_runtime.py
+core<isolated-runtime>/review_runtime.py
 docs/vnext/LLD.md
 docs/vnext/ROADMAP.md
 docs/vnext/STATE.md

@@ -1,0 +1,10 @@
+# Product specification — frozen direction
+Find real bugs. Show the evidence. CodeTurtle is a local-first, model-agnostic review engine for Python backend changes. Primary customer: developers using coding agents. Core value: reduce manual investigation of unsupported comments while retaining useful recall. It is not a coding agent, generic RAG chatbot, merge bot or enterprise platform.
+
+## Initial workflow
+Review committed BASE/HEAD first (current supported intake); extend staged/unstaged only once immutable capture is tested. Detect cross-file signature and return incompatibilities, boundary/validation regressions, selected exception and async lifecycle problems. Authorization and transactional behavior are investigation categories, not promises of universal static or executable proof. Return CLI and JSON findings with location, trigger, expected behavior/authority, observed behavior, supporting and opposing evidence, verification status and attribution. Report partial scope and failed checks. Developer or coding agent repairs; re-review a fresh snapshot. Do not auto-merge.
+
+P0: stable snapshots, changed symbols and dependencies, context bundles, rules/model discovery, counterevidence, source anchor validation, static/targeted runtime checks, differential execution, typed findings, deterministic policy, CLI/JSON, local/cloud adapters. P1: MCP/skill, incremental reuse, CI; P2: dashboard, additional languages, team features. Prioritize a narrow installable preview with 2–3 verified defect classes over breadth. Linux/WSL first. Quick/deep latency aspirations 30–90s / 2–5min on specified profiles, not promises.
+
+## Acceptance
+No stale source references, no silent partial success, deterministic policy on identical validated inputs. Demonstrate a real cross-file bug, a comparable clean case, reproduction where supported and repair. Publish precision/recall, false blocking, abstention, latency, cost and limitations. Historical zero-findings runs do not establish precision. No claim of superiority without comparative experiments.
