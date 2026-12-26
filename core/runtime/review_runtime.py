@@ -324,8 +324,11 @@ class ReviewRuntime:
             agent = BundleAgent(llm=self.llm)
         try:
             if hasattr(agent, "run_result"):
-                result = agent.run_result(bundle, tools)
+                result = tools.prepared_result if hasattr(tools,'prepared_result') else agent.run_result(bundle, tools)
                 record = result.to_dict() if hasattr(result, "to_dict") else dict(result)
+                if getattr(tools,'specialists',None):
+                    record['specialists'] = tools.specialists
+                    record['parallel'] = hasattr(tools,'prepared_result')
                 if getattr(tools,'impact_records',None):
                     record['operation_impacts']=list(tools.impact_records.values())
                 if getattr(tools,'submitted_context',None):
@@ -608,6 +611,8 @@ class ReviewRuntime:
         from core.review.evidence_transport import EvidenceView, resolve_evidence_context, merge_contexts
         evidence_view = (EvidenceView(investigation_inputs, investigation_snapshot, intent=intent)
                          if investigation_snapshot is not None else None)
+        jobs = []
+        from core.review.supervisor import roles_for, prepare_parallel, aggregate
         for bundle in bundles:
             bundle.symbols = [
                 s
@@ -621,6 +626,14 @@ class ReviewRuntime:
                 tools = SnapshotBundleTools(bundle, index=index, provider=investigation_inputs, snapshot=investigation_snapshot,
                                             impact=impact_index)
                 tools.evidence_view = evidence_view
+                if planned_native:
+                    tools.specialists = roles_for(bundle)
+            jobs.append((bundle,tools))
+        if (planned_native and not static_only and evidence_view is not None and checkpoints is None
+                and len(jobs)>1 and _settings.analysis_workers>1):
+            with timed(timing, "bundle_agent"):
+                prepare_parallel(self.agent, jobs, evidence_view, _settings.analysis_workers)
+        for bundle,tools in jobs:
             with timed(timing, "bundle_agent"):
                 if static_only:
                     bundle_candidates, agent_record = [], {"bundle_id": bundle.id, "status": "VALID_EMPTY",
@@ -719,6 +732,9 @@ class ReviewRuntime:
                 if c.evidence_context is None:
                     c.evidence_context = evidence_view.context((c.file,), bundle_id=c.bundle_id,
                         origin_id=c.hypothesis_id or c.source, kind='rule' if c.source == 'rule' else 'hypothesis')
+        if planned_native:
+            candidates = aggregate(candidates, agent_runs)
+
         def finding_context_paths(candidate: Candidate, bundle: Bundle | None) -> tuple[str, ...]:
             context_paths = []
             if intent is not None:

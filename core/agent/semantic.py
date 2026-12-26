@@ -466,6 +466,11 @@ def run_semantic(agent, bundle, tools):
                     and hasattr(tools.impact, "provider"))
     discovery_instruction = DISCOVER + (GUIDE if can_navigate else "")
     proof_instruction = PROVE + (GUIDE if can_navigate else "")
+    if adaptive:
+        from core.review.supervisor import FOCUS
+        discovery_instruction += '\n'.join(FOCUS[r] for r in getattr(tools,'specialists',()))
+        proof_instruction += ("\nInvestigate the trigger independently. Challenge it with applicable HEAD guards, "
+                              "corrected callers, pre-existing failure and intentional repairs before selecting support.")
 
     def navigate(row, origin, capacity):
         if not can_navigate or not row.source_request:

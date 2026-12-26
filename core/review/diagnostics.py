@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from threading import RLock
 import hashlib
 import json
 
@@ -64,9 +65,22 @@ class ReviewDiagnostics:
         self.max_events, self.max_bytes = max_events, max_bytes
         self._events, self._bytes = [], 0
         self.dropped_events = self.collection_errors = self._requests = 0
-        self._last_call = {}
+        self._lock = RLock()
+        self._local_call = ContextVar('ct_last_call', default={})
+
+    @property
+    def _last_call(self):
+        return self._local_call.get()
+
+    @_last_call.setter
+    def _last_call(self, value):
+        self._local_call.set(value)
 
     def record(self, event, **fields):
+        with self._lock:
+            self._append(event, **fields)
+
+    def _append(self, event, **fields):
         payload = {**fields, "event": event, "run_id": self.run_id, "case_id": self.case_id,
                    "sequence": len(self._events) + 1}
         if len(self._events) >= self.max_events:
@@ -246,8 +260,9 @@ def diagnostic_call(complete, prompt, stage, *, output_cap=None, schema=None, **
     collector = _active.get()
     if collector is None:
         return complete()
-    collector._requests += 1
-    scope = {"request_id": f"R-{collector._requests:05d}", "stage": stage, **ids}
+    with collector._lock:
+        collector._requests += 1
+        scope = {"request_id": f"R-{collector._requests:05d}", "stage": stage, **ids}
     collector._last_call = scope
     token = _request.set(scope)
     try:
