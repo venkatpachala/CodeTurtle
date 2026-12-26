@@ -573,6 +573,8 @@ class ReviewRuntime:
         impact_index = None
         if investigation_snapshot is not None:
             from core.input.impact import SnapshotImpactIndex
+            from core.repository_knowledge.retrieval_profile import development_budget
+            local_budget = development_budget(_settings)
             impact_index = SnapshotImpactIndex(investigation_inputs, investigation_snapshot, files)
             # Only sealed source reaches the graph. Configured stores are read-only.
             if optional_snapshot_graph:
@@ -582,17 +584,23 @@ class ReviewRuntime:
                 try:
                     store = SnapshotGraphStore(artifact_dir) if artifact_dir else EphemeralGraphStore()
                     graph = SnapshotGraphProvider(store, investigation_inputs, investigation_snapshot)
+                    if not static_only and isinstance(self.agent, BundleAgent) and self.agent.discovery_protocol == 'semantic':
+                        import time as review_clock
+                        graph.prepare(min(local_budget.started + local_budget.max_seconds / 2,
+                                          review_clock.monotonic() + self.budget.remaining()),
+                                      refresh=bool(artifact_dir and _settings.graphify_refresh_cache),
+                                      workers=_settings.analysis_workers)
                 except (ImportError, OSError, ValueError, RuntimeError):
                     graph = None
                     self.stage_errors.append(StageOutcome(stage="retrieval", status="degraded",
                                                          code="graph_artifact_unavailable"))
                 impact_index = SnapshotLeadRetrieval(investigation_inputs, investigation_snapshot,
-                                                    graph=graph, changed_paths=files)
+                                                    graph=graph, changed_paths=files, budget=local_budget)
         planned_native = (isinstance(self.agent,BundleAgent) and self.agent.discovery_protocol=='semantic'
                           and any('head_end_line' in c for b in bundles for c in b.change_context.get('changes',())))
         if investigation_snapshot is not None and planned_native and not hasattr(impact_index,'budget'):
             from core.repository_knowledge.snapshot_graph import SnapshotLeadRetrieval
-            impact_index=SnapshotLeadRetrieval(investigation_inputs,investigation_snapshot,changed_paths=files)
+            impact_index=SnapshotLeadRetrieval(investigation_inputs,investigation_snapshot,changed_paths=files,budget=local_budget)
         from core.review.evidence_transport import EvidenceView, resolve_evidence_context, merge_contexts
         evidence_view = (EvidenceView(investigation_inputs, investigation_snapshot, intent=intent)
                          if investigation_snapshot is not None else None)
@@ -1240,6 +1248,9 @@ class ReviewRuntime:
                                        'degraded' if impact_index.graph is None or any(
                                            a['status'] == 'degraded' for a in impact_index.graph.availability.values())
                                        else 'loaded' if impact_index.graph.availability else 'not_requested'),
+                            'adaptive': {'cache_hits':impact_index.cache_hits, 'expansions':impact_index.budget.expansions,
+                                         'limits':[impact_index.budget.max_queries, impact_index.budget.max_spans, impact_index.budget.max_chars],
+                                         'depth':impact_index.budget.graph_depth},
                             'retrieval': {key: getattr(impact_index.budget, key) for key in ('queries','spans','chars')}}}
                            if hasattr(impact_index, 'trace') else {}),
                         "context_obligations": required_context,

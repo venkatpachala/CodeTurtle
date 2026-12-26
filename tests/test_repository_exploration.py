@@ -165,7 +165,9 @@ def test_actual_provider_schema_offers_closed_navigation():
     tools = definitions["SourceRequest"]
     assert tools["additionalProperties"] is False
     assert set(tools["properties"]["tool"]["enum"]) == {
-        "find_file", "search_code", "read_source", "read_diff", "graph_neighbors", "resolve_symbol"}
+        "find_file", "search_code", "read_source", "read_diff", "graph_neighbors", "resolve_symbol",
+        "find_symbol", "find_callers", "find_callees", "resolve_import", "resolve_receiver",
+        "compare_signatures", "find_related_tests"}
 
 
 def test_literal_search_and_document_read_are_bounded(tmp_path):

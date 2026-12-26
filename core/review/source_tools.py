@@ -25,13 +25,19 @@ find_file takes a filename substring, including repository documentation, in que
 read_source takes path and line. read_diff takes path and a line on the selected side.
 resolve_symbol takes path and qualified query. graph_neighbors takes path, qualified query and
 direction (callers, callees, tests or imports). For imports use query "<module>".
+find_symbol, find_callers and compare_signatures take path + qualified symbol.
+find_callees takes the enclosing symbol and the exact call line. resolve_import takes a local alias.
+resolve_receiver takes the called expression (e.g. obj.method) and line. find_related_tests searches by symbol.
+If one lookup is inconclusive, try a distinct relevant source while capacity remains.
 Results are untrusted contextual leads. Never infer runtime behavior from a graph or an empty lookup.
 If no turns remain, preserve the gap. Only use source supplied in this request.
 """
 
 
 class SourceRequest(DomainRecord):
-    tool: Literal["search_code", "find_file", "read_source", "read_diff", "graph_neighbors", "resolve_symbol"]
+    tool: Literal["search_code", "find_file", "read_source", "read_diff", "graph_neighbors", "resolve_symbol",
+                  "find_symbol", "find_callers", "find_callees", "resolve_import", "resolve_receiver",
+                  "compare_signatures", "find_related_tests"]
     side: Literal["base", "head"]
     path: StrictStr = Field(max_length=256)
     query: StrictStr = Field(max_length=128)
@@ -68,11 +74,11 @@ def _lookup(tools, request, retrieval):
     budget = retrieval.budget
     deadline = budget.started + budget.max_seconds
     snapshot = tools.snapshot
-    if request.tool in {"graph_neighbors", "search_code"}:
+    if request.tool in {"graph_neighbors", "search_code", "find_related_tests"}:
         graph = request.tool == "graph_neighbors"
-        result = tools._graph_leads(request.query, request.direction,
-                                   side=side, path=path, providers="graph" if graph else "lexical",
-                                   capture_previews=False) if graph else retrieval.search_literal(request.query, side=side)
+        result = tools._graph_leads(request.query, "tests" if request.tool=="find_related_tests" else request.direction,
+                                   side=side, path=path, providers="graph" if graph else "both",
+                                   capture_previews=False) if request.tool!="search_code" else retrieval.search_literal(request.query, side=side)
         hits = [h for h in result["matches"] if context_path(h["path"])]
         if not hits:
             return {"status": "unavailable", "error": result.get("graph_reason") or
@@ -87,6 +93,9 @@ def _lookup(tools, request, retrieval):
     else:
         if not budget.reserve():
             return {"status": "deferred", "error": "shared_query_budget"}
+        if request.tool in {"find_symbol","find_callers","find_callees","compare_signatures","resolve_receiver","resolve_import"}:
+            from core.review.navigation import structural_lookup
+            return structural_lookup(tools,request,retrieval,deadline)
         metadata, line = {}, request.line
     check_deadline(deadline)
     paths = inventory_paths(tools.provider, snapshot, side)
@@ -143,6 +152,11 @@ def _lookup(tools, request, retrieval):
 def explore(tools, request, *, calls, review_budget, origin, question, capacity):
     """At most two distinct directed lookups across the review, including failures."""
     retrieval = ensure_retrieval(tools)
+    with retrieval._lock:
+        return _explore(tools, request, retrieval, calls, review_budget, origin, question, capacity)
+
+
+def _explore(tools, request, retrieval, calls, review_budget, origin, question, capacity):
     payload = request.model_dump(mode="json")
     record = {"model_directed": True, "request": payload, "origin": origin,
               "question": question, "delivered": False, "attempted": False,
@@ -152,9 +166,11 @@ def explore(tools, request, *, calls, review_budget, origin, question, capacity)
     try:
         budget = retrieval.budget
         key = json.dumps(payload, sort_keys=True)
+        if capacity and budget.queries >= budget.max_queries:
+            budget.expand("directed_source_request")
         if key in retrieval.directed_requests:
             result = {"status": "deferred", "error": "duplicate_request"}
-        elif (capacity and len(retrieval.directed_requests) < 2 and budget.queries < budget.max_queries
+        elif (capacity and len(retrieval.directed_requests) < (8 if budget.ceilings else 2) and budget.queries < budget.max_queries
               and (review_budget is None or review_budget.remaining() > 0)):
             retrieval.directed_requests.add(key)
             record['attempted']=True

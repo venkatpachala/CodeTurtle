@@ -9,6 +9,8 @@ import hashlib
 import json
 import re
 import time
+from threading import RLock
+from core.review.budget import synchronized
 
 from core.input.impact import SnapshotImpactIndex
 from core.input.snapshot import InputError
@@ -51,6 +53,29 @@ class SnapshotGraphProvider:
         self.store, self.provider, self.snapshot = store, provider, snapshot
         self._sides = {}
         self.availability = {}
+
+    def prepare(self, deadline, *, refresh=False, workers=2):
+        """Authenticate both immutable sides independently, even on an edge miss."""
+        from concurrent.futures import ThreadPoolExecutor
+        def load(side):
+            try:
+                self._index(side, deadline)
+            except (GraphUnavailable, InputError, OSError, ValueError, RecursionError) as error:
+                self.availability[side] = dict(status="degraded", reason="artifact_or_source_unavailable",
+                                               category=type(error).__name__)
+                if not refresh:
+                    return
+                try:
+                    check_deadline(deadline)
+                    self.store.build(self.provider, self.snapshot, side, deadline=deadline)
+                    self.availability.pop(side, None)
+                    self._index(side, deadline)
+                    self.availability[side]["refreshed"] = True
+                except (GraphUnavailable, InputError, ImportError, OSError, ValueError, RecursionError) as exc:
+                    self.availability[side] = dict(status="degraded", reason="refresh_failed",
+                                                   category=type(exc).__name__)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(load, ('base', 'head')))
 
     def _index(self, side, deadline=None):
         check_deadline(deadline)
@@ -137,6 +162,9 @@ class SnapshotGraphProvider:
             "status": "loaded", "artifact_id": artifact.id,
             "revision_sha": self.snapshot.revision(side), "files": len(sources),
             "omissions": len(artifact.manifest["omissions"]), "failed_sources": len(raw.get("failed_sources", [])),
+            "inventory_complete": not getattr(self.provider, "context_inventory_limited", False),
+            "coverage": "partial_or_unknown",
+            "omission_reasons": dict(__import__('collections').Counter(o['reason'] for o in artifact.manifest['omissions'])),
             "invalid_entries": invalid, "conflicts": len(conflicts),
         }
         self._sides[side] = result
@@ -218,15 +246,41 @@ class RetrievalBudget:
     started: float = field(default_factory=time.monotonic)
     seen: set = field(default_factory=set)
 
+    ceilings: tuple = ()
+    graph_depth: int = 1
+    expansions: list = field(default_factory=list)
+    _last_yield: int = 0
+    _lock: object = field(default_factory=RLock, repr=False, compare=False)
+
+    @synchronized
+    def expand(self, reason):
+        # Only unique admitted source can buy another round of local work.
+        if (not self.ceilings or self.spans <= self._last_yield or
+                time.monotonic() - self.started >= self.max_seconds):
+            return False
+        previous = (self.max_queries, self.max_spans, self.max_chars, self.graph_depth)
+        if previous == self.ceilings:
+            return False
+        current = tuple(min(cap, value * 2) for value, cap in zip(previous, self.ceilings))
+        self.max_queries, self.max_spans, self.max_chars, self.graph_depth = current
+        self.expansions.append(dict(reason=reason, new_spans=self.spans-self._last_yield,
+                                    limits=current))
+        self._last_yield = self.spans
+        return True
+
+    @synchronized
     def reserve(self):
         if self.queries >= self.max_queries or time.monotonic() - self.started >= self.max_seconds:
             return False
         self.queries += 1
         return True
 
+    @synchronized
     def admit(self, identity, chars, metadata_chars=0):
         new_span = identity not in self.seen
         chars = (chars if new_span else 0) + metadata_chars
+        if (new_span and self.spans >= self.max_spans) or self.chars + chars > self.max_chars:
+            self.expand('capture_pressure')
         if ((new_span and self.spans >= self.max_spans) or self.chars + chars > self.max_chars
                 or time.monotonic() - self.started >= self.max_seconds):
             return False
@@ -248,6 +302,12 @@ class SnapshotLeadRetrieval:
         self.context_queries = {}
         self.role_paths = {}
         self.directed_requests = set()
+        self._lock = self.budget._lock
+        self.cache_hits = 0
+        self.tool_cache = {}
+        self.navigation = {}
+        self.roles = {}
+        self.capture_cache = {}
 
     def search(self, symbol, *, tests_only=False):
         return self.query(symbol, kind='tests' if tests_only else 'callers')
@@ -275,16 +335,26 @@ class SnapshotLeadRetrieval:
             self._lexical[side] = SnapshotImpactIndex(SelectedSide(), self.snapshot, self.changed)
         return self._lexical[side]
 
+    @synchronized
     def search_literal(self, text, *, side="head"):
+        key = ("literal", self.snapshot.id, side, text)
+        if key in self._cache:
+            self.cache_hits += 1
+            return copy.deepcopy(self._cache[key])
         if side not in {"base","head"} or not self.budget.reserve():
             return {"status":"deferred","matches":[],"error":"shared_query_budget"}
-        return self._lexical_index(side).search_literal(text)
+        row = self._lexical_index(side).search_literal(text)
+        row.update(side=side, revision_sha=self.snapshot.revision(side))
+        self._cache[key] = copy.deepcopy(row)
+        return row
 
+    @synchronized
     def query(self, symbol, *, kind='callers', side='head', path='', lexical_symbol='', providers='both', capture_previews=True, selector=None, selection_id=''):
         if providers not in {'both','graph','lexical'}:
             raise ValueError('invalid retrieval provider selection')
         key = (symbol, kind, side, path, lexical_symbol, providers, capture_previews, selection_id)
         if key in self._cache:
+            self.cache_hits += 1
             return copy.deepcopy(self._cache[key])
         result = {'symbol': symbol, 'source': 'snapshot_graphify_lexical', 'side': side,
                   'snapshot_id': self.snapshot.id, 'revision_sha': self.snapshot.revision(side) if side in {'base','head'} else '',

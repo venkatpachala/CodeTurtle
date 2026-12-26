@@ -167,7 +167,7 @@ class SnapshotGraphStore:
             try:
                 source = provider.read(snapshot, path, side)
                 check_deadline(deadline)
-                if source.snapshot_id != snapshot.id or source.side != side or source.revision_sha != snapshot.revision(side):
+                if source.path != path or source.snapshot_id != snapshot.id or source.side != side or source.revision_sha != snapshot.revision(side):
                     raise GraphUnavailable('source_identity')
                 if hashlib.sha256(source.content).hexdigest() != source.content_sha256:
                     raise GraphUnavailable('source_hash')
@@ -195,11 +195,44 @@ class SnapshotGraphStore:
                         dependencies.update({name + '.py', name + '/__init__.py'} & paths)
             except (InputError, UnicodeError, SyntaxError, RecursionError):
                 continue
+        # Give reverse imports a chance even when alphabetical ordering would
+        # exclude every consumer. Only inspect a bounded extra prefix of candidates.
+        consumers = set()
+        stems = {PurePosixPath(p).stem for p in changed if p.endswith('.py')}
+        def affinity(path):
+            stem = PurePosixPath(path).stem
+            return (not any(s in stem.split('_') or s == stem.removeprefix('test_')
+                            for s in stems), path)
+        if len(paths) > self.limits.max_files:
+            from core.input.impact import context_path
+            scan = sorted((p for p in paths - changed - dependencies
+                           if p.endswith('.py') and context_path(p)), key=affinity)
+            scanned = 0
+            for path in scan[:min(64, self.limits.max_files)]:
+                check_deadline(deadline)
+                if scanned >= self.limits.max_source_bytes:
+                    break
+                try:
+                    source = provider.read(snapshot, path, side)
+                    scanned += len(source.content)
+                    if scanned > self.limits.max_source_bytes:
+                        break
+                    tree = ast.parse(source.content)
+                    if any(isinstance(n, ast.ImportFrom) and (n.module or '').split('.')[-1] in stems
+                           or isinstance(n, ast.Import) and any(a.name.split('.')[-1] in stems for a in n.names)
+                           for n in tree.body):
+                        consumers.add(path)
+                        cached[path] = source
+                except (InputError, UnicodeError, SyntaxError, RecursionError, ValueError):
+                    continue
+
         def priority(path):
             if path in changed:return (0, path)
             if path in dependencies:return (1, path)
-            if str(PurePosixPath(path).parent) in parents:return (2, path)
-            return (4 if {'vendor', '_vendor'}.intersection(PurePosixPath(path).parts) else 3, path)
+            if path in consumers:return (2, path)
+            if not affinity(path)[0]:return (3, path)
+            if str(PurePosixPath(path).parent) in parents:return (4, path)
+            return (6 if {'vendor', '_vendor'}.intersection(PurePosixPath(path).parts) else 5, path)
         for path in sorted(paths, key=priority):
             check_deadline(deadline)
             relative_path(path)
@@ -215,7 +248,7 @@ class SnapshotGraphStore:
                 source = cached.get(path) or provider.read(snapshot, path, side)
                 check_deadline(deadline)
                 source.content.decode('utf-8')
-                if source.snapshot_id != snapshot.id or source.side != side or source.revision_sha != snapshot.revision(side):
+                if source.path != path or source.snapshot_id != snapshot.id or source.side != side or source.revision_sha != snapshot.revision(side):
                     raise GraphUnavailable('source_identity')
                 actual = hashlib.sha256(source.content).hexdigest()
                 if actual != source.content_sha256:
@@ -235,7 +268,7 @@ class SnapshotGraphStore:
                     'side': side, 'revision': snapshot.revision(side), 'source_manifest_hash': digest(files),
                     'files': files, 'omissions': omissions, 'provider': self.identity,
                     'config': {'limits': asdict(self.limits), 'source_policy': 'python-regular-utf8-v1',
-                               'projection': 'changed-import-package-first-v1', 'normalization': 'quarantine-unanchored-v1',
+                               'projection': 'changed-import-consumer-first-v2', 'normalization': 'quarantine-unanchored-v1',
                                'parallel': False, 'max_workers': 1, 'extractor': 'raw-extract-v1', 'execution_profile': 'bwrap-2GiB-60cpu-120wall-v1'}}
         return identity, bodies
 

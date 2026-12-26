@@ -78,6 +78,11 @@ class GitSnapshotProvider:
 
     def __init__(self, root: str | Path, *, max_source_bytes: int = 1_000_000,
                  max_diff_bytes: int = 5_000_000, timeout_seconds: float = 15):
+        from threading import RLock
+        self._source_lock = RLock()
+        self._tree_entries = {}
+        self._blobs = {}
+        self._blob_bytes = 0
         self.root = Path(root).resolve()
         self.max_source_bytes = max_source_bytes
         self.max_diff_bytes = max_diff_bytes
@@ -213,7 +218,9 @@ class GitSnapshotProvider:
         self._assert_repository(snapshot)
         path = self._path(path)
         revision = snapshot.revision(side)
-        entry = self._git("ls-tree", "-z", revision, "--", f":(literal){path}", limit=16_384)
+        entry = self._tree_entries.get(revision, {}).get(path)
+        if entry is None:
+            entry = self._git("ls-tree", "-z", revision, "--", f":(literal){path}", limit=16_384)
         if not entry:
             raise SourceNotFound("source is absent from the specified revision")
         metadata, _, stored_path = entry.rstrip(b"\x00").partition(b"\t")
@@ -221,15 +228,40 @@ class GitSnapshotProvider:
         if len(parts) != 3 or parts[0] not in {b"100644", b"100755"} or stored_path.decode() != path:
             raise InputError("only regular committed source files can be read")
         blob_id = parts[2].decode()
-        size = int(self._git("cat-file", "-s", blob_id, limit=256))
-        if size > self.max_source_bytes:
+        # Reuse only immutable blob bytes. The tree entry and the returned
+        # SourceRead are still bound separately to each revision and side.
+        with self._source_lock:
+            content = self._blobs.get(blob_id)
+        if content is None:
+            content = self._read_blob(blob_id)
+            with self._source_lock:
+                if (blob_id not in self._blobs and len(self._blobs) < 1024
+                        and self._blob_bytes + len(content) <= 8_000_000):
+                    self._blobs[blob_id] = content
+                    self._blob_bytes += len(content)
+        if len(content) > self.max_source_bytes:
             raise InputError("source exceeded input byte budget")
-        content = self._git("cat-file", "blob", blob_id, limit=self.max_source_bytes)
         return SourceRead(snapshot_id=snapshot.id, revision_sha=revision, side=side,
                           path=path, content=content, content_sha256=hashlib.sha256(content).hexdigest())
 
+    def _read_blob(self, blob_id):
+        size = int(self._git("cat-file", "-s", blob_id, limit=256))
+        if size > self.max_source_bytes:
+            raise InputError("source exceeded input byte budget")
+        return self._git("cat-file", "blob", blob_id, limit=self.max_source_bytes)
+
     def paths(self, snapshot: ReviewSnapshot, side: RevisionSide = "head") -> tuple[str, ...]:
         self._assert_repository(snapshot)
-        data = self._git("ls-tree", "-r", "--name-only", "-z", snapshot.revision(side),
-                         limit=self.max_diff_bytes)
-        return tuple(path.decode("utf-8") for path in data.split(b"\x00") if path)
+        revision = snapshot.revision(side)
+        if revision in self._tree_entries:
+            return tuple(self._tree_entries[revision])
+        try:
+            data = self._git("ls-tree", "-r", "-z", revision, limit=self.max_diff_bytes)
+        except InputError:
+            data = self._git("ls-tree", "-r", "--name-only", "-z", revision, limit=self.max_diff_bytes)
+            return tuple(path.decode("utf-8") for path in data.split(b"\x00") if path)
+        entries = {row.partition(b"\t")[2].decode("utf-8"): row for row in data.split(b"\x00") if row}
+        with self._source_lock:
+            if len(self._tree_entries) < 2:
+                self._tree_entries[revision] = entries
+        return tuple(entries)

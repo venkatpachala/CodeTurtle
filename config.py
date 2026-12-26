@@ -30,7 +30,17 @@ class Settings(BaseSettings):
     openai_sol_graph_limit_nano: int = 100_000_000
     context_character_limit: int = Field(default=22000, ge=1000, le=200_000)
     # auto follows graphify_enabled. lexical and graph_assisted are explicit profiles.
-    retrieval_profile: str = "graph_assisted"
+    retrieval_profile: str = "graph_assisted"  # combined is an explicit alias
+    retrieval_initial_queries: int = Field(default=16, ge=1, le=64)
+    retrieval_max_queries: int = Field(default=64, ge=1, le=64)
+    retrieval_initial_spans: int = Field(default=80, ge=1, le=256)
+    retrieval_max_spans: int = Field(default=256, ge=1, le=256)
+    retrieval_initial_characters: int = Field(default=100000, ge=1000, le=500000)
+    retrieval_max_characters: int = Field(default=500000, ge=1000, le=500000)
+    retrieval_initial_graph_depth: int = Field(default=2, ge=1, le=4)
+    retrieval_max_graph_depth: int = Field(default=4, ge=1, le=4)
+    analysis_workers: int = Field(default=2, ge=1, le=2)
+    graphify_refresh_cache: bool = False
 
     @field_validator("ollama_model", "ollama_base_url", "llm_backend", mode="before")
     @classmethod

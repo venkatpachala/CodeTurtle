@@ -455,6 +455,9 @@ def _role_candidates(tools,q,result,owner_tree,retrieval,deadline):
                         scope=min(owners,key=lambda f:f.end_lineno-f.lineno) if owners else node
                         receiver=_same_class_receiver(_call_name(node.func),tree,scope,path,q.path,q.symbol)
                         constructor=_constructor_member(node,scope,tree,path,q.path,q.symbol)
+                        from core.review.navigation import inherited_call
+                        inherited = inherited_call(node,scope,tree,path,q.path,q.symbol)
+                        constructor = constructor or inherited
                         callback=False
                         callee=_call_name(node.func)
                         if node.args and isinstance(node.args[0],(ast.Name,ast.Attribute)) and _refers(callee,path,tree,'functools.py','partial',bindings):
@@ -470,9 +473,9 @@ def _role_candidates(tools,q,result,owner_tree,retrieval,deadline):
                                 for statement in owner_tree.body if not isinstance(statement,(ast.ClassDef,ast.FunctionDef,ast.AsyncFunctionDef)) for n in ast.walk(statement))
                             member_mutation=any(isinstance(n,ast.Attribute) and n.attr==method and isinstance(n.ctx,(ast.Store,ast.Del)) for n in ast.walk(classes[0]))
                             descriptor=any(_call_name(d)=='property' for d in target[0].decorator_list)
-                            if module_mutation or member_mutation or descriptor:continue
+                            if module_mutation or member_mutation or descriptor or target[0].decorator_list:continue
                         nav={'path':path,'side':q.side,'owner':next((name for name,first,last in definitions(source.content.decode('utf-8')) if first==scope.lineno and last==scope.end_lineno),getattr(scope,'name','')),
-                             'line':node.lineno,'relation':'callback_reference' if callback else 'constructor_member' if constructor else 'syntactic_call','runtime_dispatch':'unestablished'}
+                             'line':node.lineno,'relation':'callback_reference' if callback else 'inherited_member' if inherited else 'constructor_member' if constructor else 'syntactic_call','runtime_dispatch':'unestablished'}
                         rows=result.setdefault('source_navigation',[])
                         if nav not in rows and len(rows)<16:rows.append(nav)
                         first,last=_caller_span(tree,path,source.content.decode('utf-8'),scope,node)
@@ -521,6 +524,12 @@ def conditional_fallback(retrieval):
 
 
 def retrieve_context_questions(tools, questions):
+    from contextlib import nullcontext
+    with getattr(ensure_retrieval(tools), '_lock', nullcontext()):
+        return _retrieve_questions(tools, questions)
+
+
+def _retrieve_questions(tools, questions):
     retrieval=ensure_retrieval(tools)
     records=getattr(tools,'context_questions',None)
     if records is None:tools.context_questions=records={}
@@ -535,6 +544,8 @@ def retrieve_context_questions(tools, questions):
                 'analytical_context':'unestablished','semantic_correctness':'not_verified'}
         records[q.id]=record
         try:
+            if budget and budget.queries >= budget.max_queries-1 and getattr(budget, 'ceilings', ()):
+                budget.expand('pending_' + q.role)
             if getattr(tools,'reserve_context_exploration',False) and budget and budget.queries>=budget.max_queries-1:
                 record.update(role_status='deferred',reason='reserved_source_exploration');packets.append(record);continue
             if q.snapshot_id!=tools.snapshot.id or q.revision_sha!=tools.snapshot.revision(q.side):raise ValueError('foreign_question')

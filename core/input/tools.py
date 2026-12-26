@@ -124,10 +124,11 @@ class SnapshotBundleTools(BundleTools):
                 kwargs['providers'] = providers
                 kwargs.update(capture_previews=capture_previews,selector=selector,selection_id=selection_id)
             result = self.impact.query(symbol, **kwargs)
-            for obs in self.impact.observations.values():
-                self.source_observations[obs.id] = obs
+            selected = [self.impact.observations[h["observation_id"]] for h in result.get("matches", ())
+                        if h.get("observation_id") in self.impact.observations]
+            self.source_observations.update({obs.id: obs for obs in selected})
             if self.evidence_view is not None:
-                self.evidence_view.register(self.impact.observations.values())
+                self.evidence_view.register(selected)
             self.record_context(kind, result, symbol=symbol, side=side, path=path)
             return result
         result = self._search_repository(symbol, tests_only=kind == 'tests')

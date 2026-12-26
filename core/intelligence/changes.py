@@ -39,7 +39,7 @@ class ChangeContext(BaseModel):
     )
 
 
-def _symbols(content: bytes | None) -> dict[str, tuple[ast.AST, str, str, tuple]]:
+def _symbols(content: bytes | None, ambiguous=None) -> dict[str, tuple[ast.AST, str, str, tuple]]:
     if content is None:
         return {}
     tree = ast.parse(content)
@@ -48,6 +48,9 @@ def _symbols(content: bytes | None) -> dict[str, tuple[ast.AST, str, str, tuple]
     runtime, stubs = definitions_by_name(tree)
     for name in runtime.keys() | stubs.keys():
         nodes = runtime.get(name, [])
+        if len(nodes) > 1 and ambiguous is not None:
+            ambiguous.add(name)
+            continue
         if len(nodes) > 1:
             raise ValueError("duplicate symbol definitions require separate investigation")
         if not nodes:
@@ -92,10 +95,12 @@ def _calls(node):
     return found
 
 
-def compare_python(path: str, before: bytes | None, after: bytes | None) -> tuple[SymbolChange, ...]:
-    old, new = _symbols(before), _symbols(after)
+def compare_python(path: str, before: bytes | None, after: bytes | None, *, ambiguous=None) -> tuple[SymbolChange, ...]:
+    old, new = _symbols(before, ambiguous), _symbols(after, ambiguous)
     changes = []
     for name in sorted(old.keys() | new.keys()):
+        if ambiguous and any(name == a or name.startswith(a+'.') for a in ambiguous):
+            continue
         left, right = old.get(name), new.get(name)
         if left and right and left[1] == right[1]:
             continue
@@ -139,7 +144,12 @@ def build_change_context(provider: GitSnapshotProvider, snapshot: ReviewSnapshot
                     refs.append(f"{side}:{path}@{source.content_sha256}")
                 except SourceNotFound:
                     sources.append(None)
-            delta = compare_python(path, *sources)
+            # A property setter or unrelated duplicate must not erase every
+            # uniquely identified operation elsewhere in the same module.
+            ambiguous = set()
+            delta = compare_python(path, *sources, ambiguous=ambiguous)
+            if ambiguous:
+                missing.append(f"{path}: ambiguous definitions excluded: " + ", ".join(sorted(ambiguous)[:12]))
             remaining = max_symbols - len(changes)
             changes.extend(delta[:remaining])
             if len(delta) > remaining:
