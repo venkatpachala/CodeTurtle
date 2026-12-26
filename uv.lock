@@ -300,8 +300,8 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "gitpython", specifier = ">=3.1.50" },
-    { name = "graphifyy", extras = ["mcp"], specifier = ">=0.9.50" },
-    { name = "graphifyy", extras = ["mcp"], marker = "extra == 'graphify'", specifier = ">=0.9.50" },
+    { name = "graphifyy", extras = ["mcp"], specifier = "==0.9.50" },
+    { name = "graphifyy", extras = ["mcp"], marker = "extra == 'graphify'", specifier = "==0.9.50" },
     { name = "langchain-core", specifier = ">=0.3.0" },
     { name = "langchain-ollama", specifier = ">=1.1.0" },
     { name = "langchain-ollama", marker = "extra == 'ollama'", specifier = ">=1.1.0" },
