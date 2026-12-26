@@ -57,7 +57,7 @@ All six completed C01/C03 final responses said `refuted` while the rationale des
 
 Upstream’s filter prompt tries to reduce rationale/verdict drift by asking for analysis before IDs, and it prefers keeping a doubtful comment. That is a recall-leaning prompt, not a check that the verdict matches the source. Its behavior report’s `DeclaredCompletion` is a self-label, separate from whether the run finished. The first accepted report is frozen. It does not become a verified finding.
 
-Keep CodeTurtle’s typed unresolved disposition. Do not flip a contradictory refutation into support. Do not replace `core<isolated-runtime>/verify_loop.py` `verify_candidates`, `core/verification/source_verifier.py` `verify`, or `ReviewRuntime.run` promotion with keep-by-default filtering.
+Keep CodeTurtle’s typed unresolved disposition. Do not flip a contradictory refutation into support. Do not replace `core/runtime/verify_loop.py` `verify_candidates`, `core/verification/source_verifier.py` `verify`, or `ReviewRuntime.run` promotion with keep-by-default filtering.
 
 ### 5. Too many judgments, or the 7B model
 
@@ -77,7 +77,7 @@ Upstream behavior budgeting synthesizes token counts locally when the provider o
 | `core/verification/pure_contract.py` `qualify_transition` | Unaccepted expectation safeguard |
 | `core/verification/citation_catalog.py` `build_catalog`, `materialize` | Unaccepted backend citation selection |
 | `core/verification/source_verifier.py` `verify`, `validate_finding_decision` | Exact trigger, HEAD refutation, reachability, BASE attribution |
-| `core<isolated-runtime>/verify_loop.py` `verify_candidates` | Quotas and the rule that uncertain candidates are not comments |
+| `core/runtime/verify_loop.py` `verify_candidates` | Quotas and the rule that uncertain candidates are not comments |
 | `core/reflector.py` `reflect_candidate` | Changed-path scope with authenticated unchanged witnesses |
 | `ReviewRuntime.run` | Supported final record required before a product finding |
 

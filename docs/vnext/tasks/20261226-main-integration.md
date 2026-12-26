@@ -41,6 +41,10 @@ Skip reasons remain five gated Docker cases, three dedicated historical evaluati
 
 Outgoing-history hygiene scanned all blob versions in the original 31 commit trees. No new credential patterns were found. Two broad fixture matches are unchanged from remote main. Final integration history and tree are scanned again before publication. Public metrics summarize observations without publishing private provider transcripts or evaluator registries.
 
+## Publication follow-up
+
+The first published workflow run was rejected before jobs started because runner-specific paths were used in job-level environment expressions. The follow-up initializes these paths after runner startup. Local `actionlint` 1.7.12 validation then passed. Initial runs and subsequent CI results remain visible in GitHub Actions. A documentation portability pass also restored relative source pointers and marked the older intake audit as historical.
+
 ## Analytical limitations and acceptance boundary
 
 The development pilot reviewed four PRs. Two known annotated roots were discovered and one native proof supported a regression. There were zero independently verified findings and zero false defect allegations on the scoped controls. All four remained partial. Broad precision/recall and production readiness remain unqualified. Windows preview artifact loading and synchronous interruption/cross-process finance have documented limits.

@@ -23,7 +23,7 @@ Existing native `semantic.contract_context` consumes `tools.graph_callers(...).m
 | `core/repository_knowledge/snapshot_graph.py` — SnapshotGraphProvider.query | Side-specific artifact loading, source-scope validation, conflicting-ID quarantine and directional raw relationship leads |
 | same — RetrievalBudget,SnapshotLeadRetrieval.search/query | Review-shared graph+lexical admission, stable cached path selection, authenticated source windows and contextual trace |
 | `core/input/tools.py` — SnapshotBundleTools graph methods | Direct typed snapshot queries, canonical source-observation registration; original disabled symbol guards/lexical behavior preserved |
-| `core<isolated-runtime>/review_runtime.py` — ReviewRuntime.run | Optional facade wiring, shared witness allowlists, no legacy snapshot graph initialization, explicit trace/incomplete-context accounting; conservative health retained |
+| `core/runtime/review_runtime.py` — ReviewRuntime.run | Optional facade wiring, shared witness allowlists, no legacy snapshot graph initialization, explicit trace/incomplete-context accounting; conservative health retained |
 | `cli/commands/review.py` — ReviewPipeline.run | Snapshot artifact profile never calls legacy mutable-checkout `ensure_index` |
 | `core/review/worker.py` — review_config | Enabled retrieval profile and hashed cache-root configuration enter existing job/recovery identity; disabled projection unchanged |
 | `config.py` — Settings | Existing false default plus explicit `graphify_snapshot_artifact_dir`, empty by default |

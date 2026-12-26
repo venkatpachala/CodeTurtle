@@ -49,8 +49,8 @@ Consider a renamed service whose changed function returns a flag instead of its 
 ## Changed files and compatibility
 
 - `core/review/budget.py`: independent work limits/counters, admission/completion methods and provider admission.
-- `core<isolated-runtime>/verify_loop.py`: shared budget wiring, pre-work quota admission, graph failure charging, typed outcomes and completion events.
-- `core<isolated-runtime>/review_runtime.py`: gateway/shared-budget propagation and exact verifier-drop correlation.
+- `core/runtime/verify_loop.py`: shared budget wiring, pre-work quota admission, graph failure charging, typed outcomes and completion events.
+- `core/runtime/review_runtime.py`: gateway/shared-budget propagation and exact verifier-drop correlation.
 - `core/agent/bundle_agent.py`, `core/gateway/gateway.py`: native provider admission and existing retry accounting.
 - `core/verification/source_verifier.py`, `core/domain/finding_verification.py`: truthful deferred attempt capture at the provider boundary.
 - `tests/test_verification_quotas.py`: generalized quotas, successful controls, zero/exact boundaries, cross-batch limits, deterministic/graph/provider failures, typed exhaustion and clock-expiry tests.

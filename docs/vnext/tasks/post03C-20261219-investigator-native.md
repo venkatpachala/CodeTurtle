@@ -16,7 +16,7 @@ Host HEAD remained `e2d559ca4f6ba90f083a880b364ce1bba249d2b1` with an empty inde
 |---|---|
 | `cli/commands/local_review.py` | Optional `--discovery-protocol`, default `semantic`. |
 | `core/agent/bundle_agent.py` | Investigator protocol, planning-off prompt version, existing investigation budget lane. |
-| `core<isolated-runtime>/review_runtime.py` | Opt-in lane. The requirement-investigator model loop is skipped only when that lane is selected. |
+| `core/runtime/review_runtime.py` | Opt-in lane. The requirement-investigator model loop is skipped only when that lane is selected. |
 | `core/agent/bounded_investigator.py` | New. Planning disabled. Tools are the existing source and call tools. |
 
 Citation materialization, expectation qualification, source verification, reflection, promotion, and the none-len rule file were byte-identical to the corrected runtime. C01, C02, and C03 corrections were not implemented. Receipt: implementation-authentication.json (private validation artifact retained locally).

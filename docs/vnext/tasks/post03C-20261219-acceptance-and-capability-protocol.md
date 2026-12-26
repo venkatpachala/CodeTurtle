@@ -26,8 +26,8 @@ Seven code and test paths differ from `e2d559ca`. Six production files were revi
 | `core/verification/citation_catalog.py` | new `build_catalog`, `selection_schema`, `materialize` |
 | `core/verification/source_verifier.py` | gates generic fallback; materializes selections; keeps `validate_finding_decision` |
 | `core/domain/finding_verification.py` | current-record reconstruction of selections and expectation obligations |
-| `core<isolated-runtime>/models.py` | `ReviewResult._validate_contract_links` rechecks expectation eligibility |
-| `core<isolated-runtime>/review_runtime.py` | final native call uses the request-specific selection schema |
+| `core/runtime/models.py` | `ReviewResult._validate_contract_links` rechecks expectation eligibility |
+| `core/runtime/review_runtime.py` | final native call uses the request-specific selection schema |
 
 Tests and fixtures that match the sealed inventory: `tests/test_analytical_reliability.py`, `tests/fixtures/analytical_reliability/eleven-quote-mismatches.json`, `tests/fixtures/analytical_reliability/c05-saved-record.json`, `tests/test_00c_diagnostic_replay.py`, `tests/test_gateway_http.py`. `docs/vnext/LLD.md` and `docs/vnext/ROADMAP.md` match the sealed inventory. `docs/vnext/STATE.md` has drifted since that seal because later lifecycle notes were appended. The six production files and the tests have not drifted.
 

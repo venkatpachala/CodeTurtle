@@ -18,8 +18,8 @@ Corrected flow: capture/authenticate → classify exact behavioral scope → kee
 | `core/verification/citation_catalog.py` (new) | `CitationSelection`, `CitationDecision`, `build_catalog`, `selection_schema`, `materialize`; private wire protocol `finding-source-v7-bound-selections` |
 | `core/verification/source_verifier.py` | `SourceFindingVerifier.verify` gates fallback, supplies neutral challenge only for exact mappings, builds attempt catalogs, reauthenticates selections and preserves explicit legacy parsing |
 | `core/domain/finding_verification.py` | `FindingVerificationRecord.validate_current` reconstructs selection replies before canonical equality checking and reapplies current expectation obligations |
-| `core<isolated-runtime>/models.py` | `ReviewResult._validate_contract_links` rechecks current expectation eligibility using original scoped requirements, so dropped behavior refs cannot bypass it |
-| `core<isolated-runtime>/review_runtime.py` | Native final `structured_completion` uses request-specific `selection_schema(prompt)`; model identity/settings/output cap remain unchanged |
+| `core/runtime/models.py` | `ReviewResult._validate_contract_links` rechecks current expectation eligibility using original scoped requirements, so dropped behavior refs cannot bypass it |
+| `core/runtime/review_runtime.py` | Native final `structured_completion` uses request-specific `selection_schema(prompt)`; model identity/settings/output cap remain unchanged |
 | `tests/test_analytical_reliability.py` (new) | Generalized scope, budget, neutral expectation, citation selection, exact saved-error and checkpoint regressions |
 | `tests/fixtures/analytical_reliability/` (new) | Frozen eleven exact quote errors and saved C05 source-supported record; provenance retained, no labels changed |
 | `tests/test_gateway_http.py` | Actual serialized SDK format and source retention use scripted new-protocol response |

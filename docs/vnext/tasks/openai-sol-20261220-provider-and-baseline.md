@@ -74,7 +74,7 @@ Modified on top of already dirty trees. Only the OpenAI, spend, retrieval-profil
 - [config.py](../../../config.py)
 - [core/gateway/gateway.py](../../../core/gateway/gateway.py)
 - [core/gateway/providers/openai_provider.py](../../../core/gateway/providers/openai_provider.py)
-- [core<isolated-runtime>/review_runtime.py](../../../core<isolated-runtime>/review_runtime.py)
+- [core/runtime/review_runtime.py](../../../core/runtime/review_runtime.py)
 - [core/review/worker.py](../../../core/review/worker.py)
 - [core/agent/semantic.py](../../../core/agent/semantic.py) and [core/review/context_selection.py](../../../core/review/context_selection.py) also contain the unstaged 04A hunks
 - [cli/commands/local_review.py](../../../cli/commands/local_review.py) and [cli/commands/review.py](../../../cli/commands/review.py) now default the OpenAI model name to `settings.openai_model`

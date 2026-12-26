@@ -1,3 +1,11 @@
+# Current Graphify integration
+
+The accepted R0–R7 engine combines snapshot-authenticated Graphify and lexical retrieval by default. Lexical-only remains an explicit experimental control. Pinned Graphify 0.9.50 extraction and source observations preserve revision identity and bounded omissions. Unsupported or unavailable graph data produces degraded-mode diagnostics. AST navigation and source verification retain uncertainty about incoming callers, receiver binding, decorated dispatch and subprocess boundaries. No graph relationship establishes behavioral proof.
+
+Current architecture is documented in [HLD](HLD.md), [LLD](LLD.md), and the [analytical engine record](tasks/20261226-analytical-engine-overhaul.md). Historical preferred-profile failures and limited graph evidence yield remain preserved. Broader native recall improvement remains unqualified.
+
+## Earlier proposed architecture
+
 # Graphify integration specification (ADR-011 proposed)
 Use Graphify as primary candidate for graph construction and navigation, not an authority for correctness. Existing Graphify path was disabled because graph facts were not bound to sealed snapshots. Do not re-enable before qualification. Reference candidate from discussion: https://github.com/Graphify-Labs/graphify ; confirm exact upstream identity against existing adapter, installed package, version, license and supported structured interfaces. No assumption that all advertised CLI commands or schema fields exist in the selected release.
 
