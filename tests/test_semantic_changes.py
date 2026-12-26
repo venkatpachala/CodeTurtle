@@ -53,3 +53,24 @@ def test_module_level_behavior_is_not_lost_outside_functions():
 def test_duplicate_definitions_require_explicit_investigation():
     with pytest.raises(ValueError, match="duplicate symbol"):
         compare_python("app.py", None, b"def f():\n pass\ndef f():\n return 1\n")
+
+
+def test_typing_overloads_keep_runtime_identity_and_declaration_changes():
+    before=('from typing import overload as declaration\n'
+            '@declaration\ndef choose(x: int): ...\n'
+            '@declaration\ndef choose(x: str): ...\n'
+            'def choose(x):\n    return x\n')
+    rows=compare_python('app.py',before.encode(),before.replace('x: int','x: bytes').encode())
+    changed=next(r for r in rows if r.symbol=='choose')
+    assert changed.base_line==changed.head_line==6
+    assert changed.base_declarations==changed.head_declarations==((2,3),(4,5))
+    assert changed.status=='modified'
+
+
+def test_typing_declarations_do_not_become_runtime_source():
+    from core.input.excerpts import capture_excerpt
+    text=('from typing import overload\n@overload\ndef choose(x: int): ...\n'
+          'def choose(x):\n    return x\n'+'# unrelated\n'*130)
+    capture=capture_excerpt(text,'app.py',symbol='choose',anchor=2)
+    assert capture.complete and capture.scope=='python_function' and capture.start_line==4
+    assert capture.text=='def choose(x):\n    return x'

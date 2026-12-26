@@ -88,15 +88,10 @@ def capture_excerpt(content: str, path: str, *, symbol: str = "", anchor: int = 
     if path.endswith(".py"):
         try:
             tree = ast.parse(content)
-            functions = []
-            def visit(body, parents=()):
-                for item in body:
-                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                        name = ".".join((*parents, item.name))
-                        if not isinstance(item, ast.ClassDef):
-                            functions.append((name, item))
-                        visit(item.body, (*parents, item.name))
-            visit(tree.body)
+            from core.intelligence.python_symbols import definitions_by_name, FUNCTION
+            runtime, _ = definitions_by_name(tree)
+            functions = [(name, node) for name, nodes in runtime.items()
+                         for node in nodes if isinstance(node, FUNCTION)]
             matches = [(name, node) for name, node in functions
                        if name == symbol or (not symbol and node.lineno <= anchor <= node.end_lineno)]
             if len(matches) == 1:

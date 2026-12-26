@@ -20,6 +20,8 @@ class SymbolChange(BaseModel):
     base_line: int | None = None
     head_line: int | None = None
     signature_changed: bool = False
+    base_declarations: tuple[tuple[int, int], ...] = ()
+    head_declarations: tuple[tuple[int, int], ...] = ()
     base_end_line: int | None = None
     head_end_line: int | None = None
     changed_calls: tuple[tuple[str, int, int, str], ...] = ()
@@ -37,34 +39,36 @@ class ChangeContext(BaseModel):
     )
 
 
-def _symbols(content: bytes | None) -> dict[str, tuple[ast.AST, str, str]]:
+def _symbols(content: bytes | None) -> dict[str, tuple[ast.AST, str, str, tuple]]:
     if content is None:
         return {}
     tree = ast.parse(content)
     symbols = {}
-    class Visitor(ast.NodeVisitor):
-        def __init__(self):
-            self.parents = []
-        def visit_symbol(self, node):
-            name = ".".join([*self.parents, node.name])
-            if name in symbols:
-                raise ValueError("duplicate symbol definitions require separate investigation")
-            fingerprint = hashlib.sha256(ast.dump(node, include_attributes=False).encode()).hexdigest()
-            signature = ast.dump(node.args, include_attributes=False) if hasattr(node, "args") else ""
-            symbols[name] = (node, fingerprint, signature)
-            self.parents.append(node.name)
-            self.generic_visit(node)
-            self.parents.pop()
-        visit_FunctionDef = visit_symbol
-        visit_AsyncFunctionDef = visit_symbol
-        visit_ClassDef = visit_symbol
-    Visitor().visit(tree)
+    from core.intelligence.python_symbols import definitions_by_name, first_line
+    runtime, stubs = definitions_by_name(tree)
+    for name in runtime.keys() | stubs.keys():
+        nodes = runtime.get(name, [])
+        if len(nodes) > 1:
+            raise ValueError("duplicate symbol definitions require separate investigation")
+        if not nodes:
+            # Declaration-only groups must never supply an implementation.
+            for index, declaration in enumerate(stubs[name]):
+                symbols[f"{name}@overload{index}"] = (
+                    declaration, ast.dump(declaration), "", ())
+            continue
+        node = nodes[0]
+        declarations = stubs.get(name, ())
+        fingerprint = hashlib.sha256(ast.dump(ast.Module(body=[*declarations, node],
+                                     type_ignores=[])).encode()).hexdigest()
+        signature = ast.dump(node.args) if hasattr(node, "args") else ""
+        symbols[name] = (node, fingerprint, signature,
+                         tuple((first_line(d), d.end_lineno) for d in declarations))
     statements = [node for node in tree.body if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
     if statements:
         module = ast.Module(body=statements, type_ignores=[])
         module.lineno = statements[0].lineno
         module.end_lineno = max(getattr(n, "end_lineno", n.lineno) for n in statements)
-        symbols["<module>"] = (module, hashlib.sha256(ast.dump(module, include_attributes=False).encode()).hexdigest(), "")
+        symbols["<module>"] = (module, hashlib.sha256(ast.dump(module, include_attributes=False).encode()).hexdigest(), "", ())
     return symbols
 
 
@@ -113,6 +117,7 @@ def compare_python(path: str, before: bytes | None, after: bytes | None) -> tupl
             base_line=left[0].lineno if left else None, head_line=right[0].lineno if right else None,
             signature_changed=bool(left and right and left[2] != right[2]),
             base_end_line=left[0].end_lineno if left else None, head_end_line=right[0].end_lineno if right else None,
+            base_declarations=left[3] if left else (), head_declarations=right[3] if right else (),
             changed_calls=tuple(changed_calls),
         ))
     return tuple(changes)
