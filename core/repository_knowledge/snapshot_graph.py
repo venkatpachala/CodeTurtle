@@ -305,6 +305,7 @@ class SnapshotLeadRetrieval:
         self._lock = self.budget._lock
         self.cache_hits = 0
         self.tool_cache = {}
+        self.graph_navigation_leads = {}
         self.navigation = {}
         self.roles = {}
         self.capture_cache = {}
@@ -417,7 +418,10 @@ class SnapshotLeadRetrieval:
                 if type(line) is not int or line <= 0:
                     raise ValueError('invalid_anchor')
                 if not capture_previews:
-                    grouped[(name,line)] = {'path':name,'line':line,'relationships':[relation] if relation else [],'preview_only':True}
+                    hit = grouped.setdefault((name, line), {'path': name, 'line': line,
+                                                           'relationships': [], 'preview_only': True})
+                    if relation is not None and relation not in hit['relationships']:
+                        hit['relationships'].append(relation)
                     continue
                 source = self.provider.read(self.snapshot, name, side)
                 if source.snapshot_id != self.snapshot.id or source.side != side or source.revision_sha != self.snapshot.revision(side):

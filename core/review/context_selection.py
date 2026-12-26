@@ -834,6 +834,7 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             for name in ('path','side','revision_sha','snapshot_id','unit_id'):
                 if name in value:identity[name]=value[name]
             if 'question' in value:identity['question']=value['question']
+            if field == 'source_results' and 'id' in value:identity['id']=value['id']
         omissions.append(dict(identity,reason=reason,required=required))
         package['context_omissions']['present']=True
     if tools is not None and package.get('changed_source'):
@@ -912,13 +913,20 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             row.update(role_status='clipped',reason='required_question_request_omission')
     # Directed lookups are useful evidence, but cannot evict already fitting
     # changed operations or required relationship witnesses.
-    for index,entry in enumerate(navigation):
+    # Give newly requested feedback first claim on remaining room, then
+    # present the accepted history in chronological order.
+    accepted_navigation = []
+    for index, entry in reversed(list(enumerate(navigation))):
         if tools is not None and getattr(tools,'navigation_packets',{}).get(entry.get('id'))!=json.dumps(entry,sort_keys=True):
             omit('source_results',index,entry,'unauthenticated_navigation_result',True)
             continue
         trial=copy.deepcopy(package);trial.setdefault('source_results',[]).append(entry)
-        if size(trial)<=limit:package=trial
+        if size(trial)<=limit:
+            package=trial
+            accepted_navigation.append((index, entry))
         else:omit('source_results',index,entry,'navigation_request_omission',True)
+    if accepted_navigation:
+        package['source_results'] = [entry for _, entry in reversed(accepted_navigation)]
     for index, observation in supplementary:
         if observation['id'] in seen:
             continue
@@ -957,6 +965,7 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
                     continue
                 by_id[qid].update(role_status=row['role_status'],reason=row['reason'])
         tools.context_packing=getattr(tools,'context_packing',[])+[dict(stage=stage,omissions=omissions,
+            packed_navigation=[entry['id'] for entry in package.get('source_results', ())],
             prompt_characters=size(package),status='clipped' if package['context_omissions']['present'] else 'prepared')]
         if omissions and hasattr(tools,'record_context'):
             tools.record_context('request_packing',{'truncated':True},stage=stage,
