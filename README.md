@@ -1,287 +1,103 @@
 # CodeTurtle
 
-**0.5.0a1 preview:** production contracts, fail/partial semantics, explicit
-approval, atomic artifacts, and grouped GitHub delivery. Quality remains under
-evaluation; this is not a high-recall or automatic-merge claim.
+CodeTurtle is an experimental developer preview for evidence-driven Python code review. It reviews immutable BASE and HEAD revisions, gathers repository context, investigates suspected introduced defects, and produces a report with explicit evidence and unresolved obligations.
 
-Current references: [architecture](docs/CURRENT_ARCHITECTURE.md),
-[limitations](docs/LIMITATIONS.md), [release checklist](docs/RELEASE_CHECKLIST.md),
-and [implementation validation](docs/IMPLEMENTATION_VALIDATION.md).
-See the [current project status](docs/PROJECT_STATUS.md) and
-[efficient reviewer report](docs/EFFICIENT_REVIEWER_PHASE.md) for implemented
-behavior, runtime controls, and benchmark evidence.
+The main workflow is report-only. Static review makes no model requests and does not execute target code. Model-assisted review requires an explicit opt-in and configured provider admission. Publication and behavioral execution remain separate, guarded operations.
 
-Local committed review now supports requirement-first investigation with exact
-source citations. See the [implementation and learning walkthrough](docs/REQUIREMENT_FIRST_PHASE.md)
-for scoped requirements, ablation modes, and the development experiment protocol.
-The default final model gate now also requires structured source support or
-counterevidence; see the [verification learning guide](docs/SOURCE_FINDING_VERIFICATION.md).
+## Install
 
-The preview is installed from this checkout or a locally built wheel. The
-historical v0.4.0 tag does not contain these changes.
+Use Python 3.11 or later and Git. The qualified Graphify extraction profile uses Python 3.12 on Linux with Bubblewrap.
 
-Local-first GitHub PR review CLI. **Decision is Policy**. Comments are verified defects only.
-
-```text
-Install
-  uv tool install .  # from this checked-out preview
-
-Needs
-  GITHUB_TOKEN
-  Ollama (OLLAMA_MODEL) or OPENAI_API_KEY
-  Graphify indexing is optional (GRAPHIFY_ENABLED=true)
-
-Review
-  codeturtle review https://github.com/org/repo/pull/123 --dry-run -v
-
-Post (your repo only)
-  codeturtle review YOU/REPO 12 --comment
-```
-
-`codeturtle` with no arguments opens a wizard (token → model → paste URL → always dry-run first). Default is **dry-run**. Nothing is posted unless you pass `--comment`.
-
----
-
-## What is CodeTurtle?
-
-CodeTurtle is a local-first CLI that fetches a GitHub PR, builds a code-only Graphify knowledge graph of the repository, and reviews **change units** (hunks) in impl+test bundles through the **v4 ReviewRuntime** — a deterministic pipeline with no LangGraph dependency on the default path.
-
-**Decision is Policy.** `MERGE`, `COMMENT`, or `REQUEST_CHANGES` is set by deterministic code from facts, not by LLM confidence. The model only writes comment text on `KEEP`-passing, fully verified findings.
-
-Config lives in `%USERPROFILE%\.codeturtle\config.toml` (or `~/.codeturtle/config.toml`).
-
-### What gets filtered out
-
-- A finding that only cites `.github/wordlist.txt`, lockfiles, or trivial files is dropped.
-- Lockfile-only PRs never open investigation and never receive `APPROVE` or `REQUEST_CHANGES`.
-- `KEEP` is not proof — a claim must be token-supported by the actual diff hunk.
-- Low change-unit coverage cannot `MERGE` on an empty finding set.
-- Draft PRs are skipped by default (`skip_drafts: true` in `.codeturtle.yaml`).
-
-There is no required backend. Optional Langfuse traces LLM calls if you set keys.
-
----
-
-## Architecture
-
-### v4 ReviewRuntime pipeline
-
-The review runtime runs a linear pipeline:
-
-```text
-PR Facts & Change Units
-  ↓
-BundleBuilder       group source + test hunks into impl/test bundles (max 4)
-  ↓
-Rule Engine         deterministic rules fire first, no LLM
-  ↓
-BundleAgent         per-bundle LLM agent with Graphify + DiffIndex tools (max 4 steps)
-  ↓
-Proof Gate          incomplete_proof candidates dropped before position lookup
-  ↓
-Positioner          resolve exact diff line for each candidate
-  ↓
-Reflector           path-jail, hunk-support, and lockfile guards
-  ↓
-Verify Loop         deterministic checks or structured source-bound model decisions
-  ↓
-Sandbox (opt-in)    jailed pytest on PR worktree; evidence only, never disproves a finding
-  ↓
-Policy / decide()   MERGE | COMMENT | REQUEST_CHANGES from facts, coverage, tests
-```
-
-Existing configurations that set `runtime: legacy` should remove that setting.
-
-### Deterministic layers
-
-| Layer | Who decides | Examples |
-|-------|-------------|----------|
-| Facts | code | `files_changed`, lockfile vs source, `DiffIndex` |
-| Structure | Graphify MCP | callers, neighbors, `graph.json` |
-| Candidates | `BundleAgent` + rule engine | per-bundle findings with proof fields |
-| Gates | code | path jail, hunk support, proof completeness, coverage clamp |
-| Voice | LLM | comment text on `KEEP` + verified findings only |
-
-The model does not own file selection, line identity, or the final GitHub event type.
-
-### Candidate lifecycle
-
-Each candidate raised by the agent or rule engine passes through these gates in order:
-
-1. **Classify** — non-defect kinds (`note`) are dropped immediately.
-2. **Proof Gate** — `proof_complete()` checks all required structured fields; incomplete candidates are dropped with reason `incomplete_proof`.
-3. **Positioner** — resolves a `+`-side diff line number; no line → dropped.
-4. **Reflector** — checks path-jail (file in PR), hunk token support, bundle path alignment.
-5. **Verify Loop** — stamps each candidate `verified` / `uncertain` / `disproved`; Graphify MCP hops used for uncertain claims (bounded: max 6 calls, 30 s).
-6. **Sandbox** — optional pytest run; failure sets `tests_failed` policy reason; pass does not disprove a finding.
-7. **Policy** — `decide()` maps coverage + findings + execution into the final decision.
-
-### Graphify MCP integration
-
-Graphify is included in the default install, but indexing is disabled by default.
-With `GRAPHIFY_ENABLED=true`, CodeTurtle builds a revision-bound graph. Missing
-or stale graph context is reported as degraded context. The current pipeline
-and delivery semantics are documented in CURRENT_ARCHITECTURE.md.
-
----
-
-## How to use
-
-### Prerequisites
-
-- Python >= 3.11
-- git
-- GitHub token with `public_repo` (or fine-grained PR read), or `gh auth login`
-- An LLM: [Ollama](https://ollama.com/download) (`ollama pull qwen2.5:7b`) or `OPENAI_API_KEY`
-
-### Install
-
-```bash
-uv tool install .  # from the CodeTurtle checkout
-codeturtle
-```
-
-From a clone:
-
-```bash
+```sh
 git clone https://github.com/venkatpachala/CodeTurtle.git
 cd CodeTurtle
-pip install -e .
+python -m pip install .
 codeturtle --help
+codeturtle preview doctor
 ```
 
-Graphify is included in the default install — no separate step needed.
+For locked development, install `uv` and run `uv sync --frozen`. Graphify 0.9.50 is pinned. No graph database, embedding service, GPU or vector database is required for the default architecture. Graph extraction can degrade explicitly when its restricted execution profile is unavailable.
 
-### Commands
+## Review a local repository
 
-```bash
-# Interactive wizard (first-run setup)
-codeturtle
+Commit the revisions to review, then select the BASE and HEAD you intend to compare.
 
-# Review a PR (all three URL forms are accepted)
-codeturtle review owner/repo 123 --dry-run
-codeturtle review owner/repo#123 --dry-run
-codeturtle review https://github.com/owner/repo/pull/123 --dry-run -v
-
-# Post a review to GitHub (requires write access or PR ownership)
-codeturtle review owner/repo 123 --comment
-
-# Explicit GitHub CLI keyring authentication
-codeturtle review owner/repo 123 --github-auth gh --dry-run --json-output review.json
-
-# Approval is a separate, eligible opt-in; MERGE normally posts COMMENT
-codeturtle review owner/repo 123 --github-auth gh --comment --approve
-
-# Compare a trusted probe command on pinned BASE and HEAD in Docker
-codeturtle sandbox-check --repo /path/to/clone --base BASE --head HEAD --image IMAGE_AT_DIGEST -- python -m unittest
-
-# Submit and work one durable local review
-codeturtle jobs submit --repo /path/to/clone --base BASE --head HEAD
-codeturtle jobs work --max-jobs 1
-
-# Verify Graphify is reachable for a repo
-codeturtle graphify-test owner/repo --stats
-
-# Register a local clone manually
-codeturtle add-repo owner/repo /path/to/local/clone
-
-# Session management
-codeturtle new-session
-codeturtle list-sessions
+```sh
+codeturtle preview local --repo /path/to/repository --base BASE_SHA --head HEAD_SHA --output review.json
+codeturtle report review.json --output review.md
+codeturtle explain review.json FINDING_ID
 ```
 
-Default is **dry-run**. `--comment` on a repo without write access fails closed and prints the review body.
+Dirty and untracked source files are outside the review snapshot. Keep output artifacts outside reviewed source. The default review is static. A static result can be incomplete and return `NEEDS_REVIEW`.
 
-### CLI flags
+For a GitHub PR, supply its current full revision hashes. CodeTurtle verifies those pins during ingestion.
 
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--dry-run` | `true` | Print the review body without posting to GitHub |
-| `--comment` | `false` | Post the review to GitHub |
-| `--execute-tests` / `--execute-install` | `false` | Legacy flags rejected by `review`. Use `sandbox-check` with a prepared image |
-| `--config PATH` | auto | Path to a `.codeturtle.yaml` policy file |
-| `-v / --verbose` | `false` | Emit debug-level logs |
-
-### Environment variables
-
-| Variable | Description |
-|----------|-------------|
-| `GITHUB_TOKEN` | GitHub personal access token (`public_repo` scope minimum) |
-| `OLLAMA_MODEL` | Ollama model name (default: `qwen2.5:7b`) |
-| `OLLAMA_BASE_URL` | Ollama server URL (default: `http://localhost:11434`) |
-| `LLM_BACKEND` | `ollama` (default) or `openai` |
-| `GRAPHIFY_GRAPH_PATH` | Path to `graphify-out/graph.json` for the target repo |
-| `CODETURTLE_CONFIG` | Path to a `.codeturtle.yaml` repo policy file |
-
-### Repo policy (`.codeturtle.yaml`)
-
-Drop a `.codeturtle.yaml` at your repo root (see [`examples/codeturtle.yaml`](examples/codeturtle.yaml) and [`docs/codeturtle-yaml.md`](docs/codeturtle-yaml.md) for the full reference). Key fields:
-
-| Field | Effect |
-|-------|--------|
-| `skip_drafts` | Skip draft PRs |
-| `skip_authors` | Skip bot accounts (e.g. `dependabot[bot]`) |
-| `ignore_paths` | Drop paths from `files_changed` and the rebuilt diff |
-| `inline_max` | Cap on inline comments posted (default 8) |
-| `execute_tests` / `execute_install` | Legacy execution settings. Keep these false and use `sandbox-check` explicitly |
-| `model` | Override the Ollama model for this repo |
-| `coverage_merge_min` | Min packed/total ratio required to `MERGE` on empty finding set (default 0.5) |
-| `bundle_max` | Max review bundles (default 4) |
-| `agent_max_steps` | Semantic discovery and repair steps per bundle (default 4). Investigation uses the shared review budget |
-
-Config merge order (later wins): `Settings / .env` → `environment variables` → `.codeturtle.yaml` → **CLI flags**.
-
-### Sandbox (optional)
-
-Use `sandbox-check` with a digest-pinned image to run the same command against BASE and HEAD in isolated containers.
-
-### GitHub Action
-
-Copy [`examples/github-action.yml`](examples/github-action.yml) to `.github/workflows/codeturtle-review.yml`. The Action installs CodeTurtle from a pinned reviewer revision. Automatic PR runs produce a dry-run artifact. Use manual dispatch to publish. See [`docs/github-action.md`](docs/github-action.md) for full setup.
-
-### Dev eval
-
-```bash
-uv run python -m pytest tests/test_real_pilot.py -q
+```sh
+codeturtle preview pr owner/repository#123 --base FULL_BASE_SHA --head FULL_HEAD_SHA --output review.json
 ```
 
----
+These commands do not post GitHub reviews, approve or merge PRs. The [developer guide](docs/DEVELOPER_PREVIEW.md) covers authentication and report-only CI.
 
-## Repository layout
+## Repository intelligence and model-assisted review
 
-```text
-cli/            Typer entry point (codeturtle)
-  commands/     review, add-repo, graphify-test, inspect-kb, session, wizard
-core/
-  runtime/      ReviewRuntime (v4), verify_loop, qualify, pipeline models
-  agent/        BundleAgent, BundleTools, contract (proof_complete, classify_kind)
-  bundling/     BundleBuilder — groups change units into impl+test bundles
-  review/       ReviewFinding, PipelineTrace, TimingRecord
-  verification/ DiffIndex, policy (decide), execute (sandbox pytest)
-  rules/        deterministic rule engine (no LLM)
-  graphctx/     symbol helpers for Graphify context
-  repository_knowledge/  GraphifyMCPProvider, RepositoryKnowledgeProvider
-  graphify_retriever.py  Graphify-by-identifier retrieval
-  reflector.py  path-jail + hunk-support reflector gate
-  positioner.py diff line resolver
-  pr_facts.py   PR classification and facts builder
-  change_units.py  hunk → change unit extraction
-docs/           architecture, CLI reference, .codeturtle.yaml, GitHub Action
-examples/       .codeturtle.yaml template, GitHub Action workflow
-tests/          unit tests and golden offline eval
-scripts/        maintainer helpers
+The canonical retrieval profile combines authenticated Graphify artifacts with lexical search. AST analysis distinguishes overload declarations from runtime implementations, groups related changed operations, and conservatively navigates imports, callers, callees, constructor/member bindings and callback references. BASE and HEAD observations retain their revision, path, source spans and hashes.
+
+Use `--profile lexical` for an explicit lexical-only experimental control. Graph-assisted retrieval reports unavailable or incomplete artifacts and preserves lexical lookup. Graph relationships supply contextual leads. They cannot establish runtime dispatch, behavioral correctness or the absence of callers.
+
+An opted-in semantic review can request bounded, read-only repository tools, including `search_code`, `find_file`, `read_source`, `read_diff`, `graph_neighbors`, `resolve_symbol` and targeted navigation helpers. Missing evidence can trigger a follow-up within shared review budgets. Packing prioritizes authenticated operations and records omissions. Up to two independent review groups can run concurrently while sharing cancellation and financial/provider reservations.
+
+The development retrieval profile starts with 16 local queries and can expand to 64 after novel evidence. Span, source-character, prompt, provider-call and wall-time limits remain separate. Local retrieval capacity does not authorize paid requests. Unsupported receiver bindings, dynamic dispatch and subprocess boundaries remain explicit.
+
+### Providers
+
+CodeTurtle supports Ollama and OpenAI. Configure provider values in the owner-controlled environment or private CodeTurtle user configuration. `codeturtle init` masks credential input and writes private configuration. Never place credentials in source or commit them.
+
+```sh
+# Use an already available local Ollama model.
+export LLM_BACKEND=ollama
+export OLLAMA_MODEL=YOUR_INSTALLED_MODEL
+export OLLAMA_BASE_URL=http://localhost:11434
+
+# Alternatively select the supported OpenAI configuration.
+export LLM_BACKEND=openai
+export OPENAI_MODEL=gpt-6.2-sol
+# Supply OPENAI_API_KEY through your private credential mechanism.
 ```
 
----
+`--model` opts a preview into semantic inference. OpenAI requests still require valid credentials, available credit and explicit financial admission. Cost estimates are admission estimates and do not guarantee an exact bill. Provider failures and budget exhaustion remain incomplete review outcomes. `doctor` checks local configuration without contacting either provider.
 
-## Documentation
+## Investigation, verification and decisions
 
-- [Architecture](docs/architecture.md)
-- [CLI reference](docs/cli.md)
-- [`.codeturtle.yaml` policy](docs/codeturtle-yaml.md)
-- [GitHub Action](docs/github-action.md)
-- [Ship validation](docs/SHIP_VALIDATION.md)
+Discovery produces hypotheses. Investigation gathers supporting and opposing source evidence and preserves unresolved dependencies and requirement authority. Independent verification and deterministic policy govern promoted findings. A citation or model agreement cannot establish a verified defect.
 
-## Contributing
+Canonical dispositions include `NO_BLOCKERS_FOUND`, `BLOCK`, `NEEDS_REVIEW` and `INCONCLUSIVE`. Their CLI exits are 0, 1, 2 and 3. High/critical blocking requires the established evidence policy. Incomplete work prevents an eligible clean conclusion. `NO_BLOCKERS_FOUND` describes the inspected scope and does not prove correctness.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+Behavioral execution is disabled by default. The preview and MCP tools provide no target execution switch. Eligible behavioral checks use the separately authorized restricted verifier with pinned source, qualified expectations and explicit execution provenance. Legacy publishing commands have their own safeguards and are outside the report-only examples.
+
+## MCP and coding agents
+
+```sh
+codeturtle preview mcp --workspace /path/to/owner-selected/workspace
+```
+
+The stdio server exposes `review_local`, `report`, `status` and `explain`. Reviews are static and confined to the selected workspace. The packaged [CodeTurtle preview skill](skills/codeturtle-preview/SKILL.md) describes the same report-only workflow. Preview artifact handling is qualified on Linux. Windows support remains limited.
+
+## Evaluation and current limitations
+
+The latest exposed development pilot reviewed four PRs. Discovery recovered two known annotated defect roots. One native proof response supported a regression. The pipeline produced **zero independently verified findings** and **zero false defect allegations on the two scoped controls**. All four reviews remained analytically partial. Broader analytical precision and recall remain unqualified.
+
+Offline fixtures test extraction, relationship validity, authenticated capture, serialized context retention, recovery, verification policy and financial accounting separately. Scripted model responses demonstrate protocol mechanics. They do not measure native reasoning or analytical precision and recall. Frozen evaluator labels and future fixes stay outside reviewer inputs.
+
+Known limits include bounded indexing coverage, unresolved dynamic and decorated dispatch, incomplete external contracts, development-only model qualification and platform-dependent isolation. See [evaluation methodology](docs/EVALUATION.md), [architecture](docs/vnext/HLD.md), [security](docs/vnext/SECURITY.md), [current state](docs/vnext/STATE.md) and the [native development evaluation](docs/vnext/tasks/20261226-post-overhaul-native-results.md).
+
+## Development
+
+```sh
+uv sync --frozen
+uv run python -m pytest -q -ra
+uv build --wheel
+```
+
+The main CI workflow validates contracts across supported Python versions and runs the complete Linux suite with actual restricted Graphify extraction. Docker-dependent and preserved historical-mount diagnostics have explicit qualification gates. No paid inference is part of CI.
+
+[Contributing](CONTRIBUTING.md) · [License](LICENSE) · [Developer guide](docs/DEVELOPER_PREVIEW.md)

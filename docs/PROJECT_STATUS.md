@@ -1,3 +1,5 @@
+> Historical engineering record. For the current developer preview, see the [README](../README.md), [architecture](vnext/HLD.md), [evaluation](EVALUATION.md), and [current state](vnext/STATE.md).
+
 # CodeTurtle project status and portfolio evidence
 
 Status date: 2026-11-23. CodeTurtle is a local-first review CLI and worker with

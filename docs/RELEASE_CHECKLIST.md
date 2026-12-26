@@ -1,3 +1,5 @@
+> Historical engineering record. For the current developer preview, see the [README](../README.md), [architecture](vnext/HLD.md), [evaluation](EVALUATION.md), and [current state](vnext/STATE.md).
+
 # Preview release checklist
 
 ## Local verification

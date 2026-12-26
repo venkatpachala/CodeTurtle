@@ -1,3 +1,5 @@
+> Historical engineering record. For the current developer preview, see the [README](../README.md), [architecture](vnext/HLD.md), [evaluation](EVALUATION.md), and [current state](vnext/STATE.md).
+
 # Limitations and release eligibility
 
 This is a production-contract preview, not a demonstrated high-recall reviewer.
