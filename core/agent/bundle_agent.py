@@ -48,6 +48,7 @@ class AgentRunResult:
     context_questions: List[dict] = field(default_factory=list)
     context_packing: List[dict] = field(default_factory=list)
     admission: List[dict[str, Any]] = field(default_factory=list)
+    stage_schedule: List[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -74,6 +75,7 @@ class AgentRunResult:
             "semantic_rejections": list(self.semantic_rejections),
             "request_attempts": self.request_attempts,
             "admission": list(self.admission),
+            **({"stage_schedule": list(self.stage_schedule)} if self.stage_schedule else {}),
             **({'context_questions':list(self.context_questions)} if self.context_questions else {}),
             **({'context_packing':list(self.context_packing)} if self.context_packing else {}),
             "estimated_completion_tokens": sum(max(1, len(x) // 4) for x in self.raw_outputs),

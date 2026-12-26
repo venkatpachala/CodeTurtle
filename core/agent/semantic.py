@@ -19,7 +19,10 @@ from core.domain.review_contracts import DomainRecord
 from core.domain.finding_verification import Outcome, DispositionAssessment, VerificationAttempt, disposition_for, response_conclusion
 from core.review.admission import touches_persistence, touches_synchronization
 from core.review.budget import BudgetExceeded
-from core.review.source_tools import GUIDE, SourceRequest, explore
+from core.review.source_tools import (
+    GUIDE, SourceRequest, explore, finalize_navigation, mark_navigation_delivery,
+    navigation_feedback_in_prompt,
+)
 from core.review.diagnostics import clear_request, diagnostic_call, emit, observe_context, rejection
 from core.runtime.models import Candidate
 
@@ -386,6 +389,8 @@ def run_semantic(agent, bundle, tools):
                                      prompt, stage, schema=schema, output_cap=cap, bundle_id=bundle.id)
         except Exception as exc:
             call_failure = "budget" if isinstance(exc,BudgetExceeded) else "provider"
+            mark_navigation_delivery(tools, calls, prompt, stage, delivered=False,
+                                     reason=f"{call_failure}_failure_delivery_unconfirmed")
             if active_proof is not None and stage.startswith("semantic_proof") and call_failure == "provider":
                 active_proof["attempts"].append(VerificationAttempt.capture(prompt,None,len(active_proof["attempts"])+1,stage,
                     disposition_for("provider_error",category="provider")).model_dump(mode="json"))
@@ -401,10 +406,7 @@ def run_semantic(agent, bundle, tools):
         if getattr(tools,'context_questions',None):
             from core.review.context_selection import mark_request_delivery
             mark_request_delivery(tools,prompt,stage)
-        delivered_ids={row['id'] for row in json.loads(prompt.split('\nPACKAGE\n',1)[1]).get('source_results',())}
-        for entry in calls:
-            if entry.get('model_directed') and entry['id'] in delivered_ids:
-                entry['delivered']=True
+        mark_navigation_delivery(tools, calls, prompt, stage)
         reported_conclusion = response_conclusion(result)
         if active_proof is not None and stage.startswith("semantic_proof"):
             active_proof["attempts"].append(VerificationAttempt.capture(prompt,result,len(active_proof["attempts"])+1,stage,
@@ -426,6 +428,7 @@ def run_semantic(agent, bundle, tools):
     selected_questions = []
     recovery_unit = None
     recovery_attempt = None
+    directed_followup = None
     planned_context = bool(getattr(tools,'supports_scoped_source',False) and bundle.change_context.get('changes')
                            and any('head_end_line' in c for c in bundle.change_context['changes']))
     if planned_context:
@@ -472,11 +475,12 @@ def run_semantic(agent, bundle, tools):
         proof_instruction += ("\nInvestigate the trigger independently. Challenge it with applicable HEAD guards, "
                               "corrected callers, pre-existing failure and intentional repairs before selecting support.")
 
-    def navigate(row, origin, capacity):
-        if not can_navigate or not row.source_request:
+    def navigate(row, origin, capacity, *, stage, defer_reason="exploration_budget"):
+        if not row.source_request:
             return None
         entry = explore(tools, row.source_request, calls=calls, review_budget=agent.budget,
-                        origin=origin, question=row.missing_evidence[0], capacity=capacity)
+                        origin=origin, question=row.missing_evidence[0], capacity=capacity,
+                        stage=stage, defer_reason=defer_reason)
         if entry["result"]["status"] not in {"captured", "located"} and not (
                 entry['attempted'] and entry['result']['status'] in {'unavailable','empty','denied'}):
             return None
@@ -486,6 +490,276 @@ def run_semantic(agent, bundle, tools):
     def history(origin):
         return [{k: entry[k] for k in ("id", "question", "request", "result")}
                 for entry in directed.get(origin, ())]
+
+    considered = set()
+
+    def register_hypothesis(uid, row):
+        if row.hypothesis is None:
+            return
+        unit = by_id[uid]
+        h = row.hypothesis
+        cause = hashlib.sha256(json.dumps([str(_unit(unit,"path")), h.symbol, h.trigger, h.expected.identity, h.suspected.identity], sort_keys=True).encode()).hexdigest()[:24]
+        if (uid, cause) in considered:
+            return False
+        considered.add((uid, cause))
+        if any(existing.root_cause_id == cause for existing in hypotheses):
+            rejections.append({"unit_id": uid, "reason": "duplicate_root_cause", "root_cause_id":cause, "file": str(_unit(unit, "path"))})
+        elif len(hypotheses)>=2:
+            rejections.append({"unit_id":uid,"reason":"regression_investigation_budget","root_cause_id":cause,"file":str(_unit(unit,"path"))})
+        else:
+            hypotheses.append(ReviewHypothesis(id=f"H-{len(hypotheses)+1:03d}",bundle_id=bundle.id,file=str(_unit(unit,"path")),symbol=h.symbol,
+                observation=row.behavioral_delta,hypothesis=f"For {h.trigger}, HEAD may {h.suspected.describe()}, violating {row.contract}",
+                why_investigate="Typed suspected violation, not confirmation that an edit occurred",root_cause_id=cause,required_evidence=["source"]))
+            leads_by_id[hypotheses[-1].id] = h
+            units_by_lead[hypotheses[-1].id] = unit
+            assessments_by_lead[hypotheses[-1].id] = row
+            return True
+        return False
+
+    from core.review import investigation
+    evidence = []
+    proof_repair_available = True
+    investigated = set()
+    schedule = []
+
+    def investigate(hyp, *, priority):
+        nonlocal active_proof, call_failure, reported_conclusion, call_protocol
+        nonlocal proof_repair_available, selected_questions
+        investigated.add(hyp.id)
+        clear_request()
+        lead = leads_by_id[hyp.id]
+        record={"hypothesis_ids":[hyp.id],"status":"unresolved","attempts":[]}
+        record["scheduling"] = priority
+        active_proof = record
+        call_failure,reported_conclusion,call_protocol=None,None,"not_checked"
+        proof_runs.append(record)
+        relevant, spans = [], []
+        unit = units_by_lead[hyp.id]
+        unit_id = str(_unit(unit, 'id'))
+        selected_questions = [q for q in question_plan if q.unit_id == str(_unit(unit,'id'))]
+        if getattr(tools, "supports_scoped_source", False):
+            for side, key in (("base", "old_start_line"), ("head", "start_line")):
+                anchor = _unit(unit, key, 0) or _unit(unit, "start_line", 1)
+                result = investigation.source_window(tools,hyp.file,hyp.symbol,side,anchor)
+                observe_context("context.retrieved", [result], bundle_id=bundle.id,
+                                hypothesis_id=hyp.id, path=hyp.file, side=side, query_kind="read_source")
+                item = {"id": f"EV-{bundle.id}-{len(calls)+1:03d}", "hypothesis_id": hyp.id,
+                        "request": {"tool": "read_source", "path": hyp.file, "symbol": hyp.symbol,
+                                    "side": side, "anchor": anchor}, "result": result}
+                calls.append(item)
+                if not result.get("error"):
+                    relevant.append(item)
+                    spans.extend(evidence_spans(item, anchor, hyp.symbol))
+        view = getattr(tools, 'evidence_view', None)
+        resolved = None
+        source_resolution = ()
+        if view is not None:
+            from core.review.evidence_transport import resolve_evidence_context
+            selected_questions = [q for q in question_plan if q.unit_id == str(_unit(unit,'id'))]
+            selected_context = contract_context([lead.symbol])
+            lexical_paths = [m['path'] for group in selected_context for m in group.get('matches', ()) if m.get('path') and m['path'] != hyp.file][:2]
+            if planned_context:
+                # Role windows are contextual leads, not new complete-file
+                # verification requirements. They travel in contract_context.
+                lexical_paths = []
+            allowed = tuple(dict.fromkeys((hyp.file, *[p for r in bundle.requirements if hyp.file in r.get('paths', ()) for p in (*r.get('paths', ()), *r.get('context_paths', ()))], *lexical_paths)))
+            from core.intent.observations import collect_observations
+            additional, additional_gaps = collect_observations(view.provider, view.snapshot,
+                tuple(p for p in allowed if p != hyp.file and not all(any(o.revision_side==side and view.complete_capture(o,(p,)) for o in investigation.authenticated_sources(tools,p)) for side in ('base','head'))), max_chars=6000)
+            view.register(additional)
+            tools.source_observations.update({o.id:o for o in additional})
+            hyp.evidence_context = view.context(allowed, bundle_id=bundle.id, origin_id=hyp.id, requirement_paths=(hyp.file,),
+                observations=tuple(o for o in tools.source_observations.values() if o.path in allowed and (not planned_context or o.scope!='window')),
+                facts=[g for g in bundle.change_context.get('behavioral_examples', ()) if g['path'] == hyp.file])
+            hyp.evidence_context, source_resolution = investigation.reconcile_source_references(
+                hyp.evidence_context, view, paths=allowed, path=hyp.file, symbol=hyp.symbol)
+            resolved = resolve_evidence_context(hyp.evidence_context, view, paths=allowed, candidate_path=hyp.file)
+            record["evidence_gaps"] = [g.model_dump(mode="json") for g in resolved.gaps]
+        evidence.extend(relevant)
+        record["spans"] = [{key: value for key, value in span.items() if key != "text"} for span in spans]
+        has_both_sides = {span["side"] for span in spans} == {"base", "head"}
+        proof_admission = None
+        if resolved is not None:
+            from core.review.evidence_transport import admit_investigation
+            proof_admission = admit_investigation(hyp.evidence_context, resolved, view,
+                paths=allowed, path=hyp.file, symbol=hyp.symbol)
+            record['evidence_admission'] = proof_admission.packet()
+        ledger=investigation.prepare(hyp,lead,assessments_by_lead[hyp.id],tools,bundle,selected_questions,resolved,admission=proof_admission,source_resolution=source_resolution)
+        record['investigation']=ledger
+        proof_protocol = "not_checked"
+
+        def complete_proof(prompt, schema, stage):
+            if adaptive:
+                if agent.llm is None:
+                    from core.gateway.gateway import AIGateway
+
+                    advice = AIGateway().assess_budget(prompt, response_schema=schema, budget=agent.budget)
+                elif agent.budget is not None:
+                    advice = agent.budget.assess(prompt, lane="investigation")
+                else:
+                    advice = None
+                if advice is not None:
+                    from dataclasses import asdict
+
+                    record.setdefault("admission_advice", []).append({"stage": stage, **asdict(advice)})
+                    if advice.admissible is False:
+                        mark_navigation_delivery(tools, calls, prompt, stage, delivered=False,
+                                                 reason=advice.reason)
+                        raise BudgetExceeded(advice.reason)
+            return complete(prompt, schema, stage)
+
+        try:
+            if proof_admission is not None and not proof_admission.admitted:
+                raise ValueError(proof_admission.reason)
+            if any(o['role']=='expectation_authority' and o['required'] and o['status']=='unavailable' for o in ledger['obligations']):
+                raise ValueError("original requirement authority unavailable")
+            # Use a balanced, anchor-ranked subset of *existing* selectable
+            # spans for large operations. Never widen the six-line proof scope.
+            if adaptive and sum(len(json.dumps(s)) for s in spans)>4000:
+                original=len(spans)
+                spans=[s for side in ('base','head') for s in [x for x in spans if x['side']==side][:5]]
+                record['omitted_span_count']=original-len(spans)
+            schema = span_proof_schema(spans)
+            package={"hypothesis_id":hyp.id,"path":hyp.file,"trigger":lead.trigger,"expected":lead.expected.model_dump(),
+                     "suspected":lead.suspected.model_dump(),"source_spans":spans}
+            package["investigation"] = investigation.packet(ledger)
+            if unit_id in directed or hyp.id in directed:
+                package["source_results"] = history(unit_id) + history(hyp.id)
+            package["behavioral_examples"] = [item for item in bundle.change_context.get("behavioral_examples", []) if item["path"] == hyp.file]
+            package["contract_context"] = contract_context([lead.symbol])
+            if resolved is not None:
+                package['evidence_context'] = resolved.packet()
+                package['context_observations'] = [o.model_dump(mode='json') for o in resolved.observations]
+            from core.review.context_selection import pack_request_context
+            package=pack_request_context(package,instruction=proof_instruction,tools=tools,stage="semantic_proof")
+            try:
+                answer = schema.model_validate(complete_proof(proof_instruction + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof"))
+            except ValueError as exc:
+                if record["attempts"] and call_failure != "provider":
+                    record["attempts"][-1]["assessment"] = disposition_for("invalid_response",reported=reported_conclusion,
+                        protocol=call_protocol,category="parse" if call_protocol == "parse_invalid" else "schema").model_dump(mode="json")
+                rejection("semantic_proof", exc, bundle_id=bundle.id, hypothesis_id=hyp.id)
+                if not proof_repair_available:
+                    raise
+                proof_repair_available = False
+                package["validation_feedback"] = str(exc)[:500]
+                package=pack_request_context(package,instruction=proof_instruction,tools=tools,stage="semantic_proof_repair")
+                record["repair_attempted"] = True
+                answer = schema.model_validate(complete_proof(proof_instruction + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof_repair"))
+            # Reuse the second proof slot. Schema repair and exploration cannot
+            # both spend it. The original evidence and selectable spans stay fixed.
+            if answer.source_request:
+                followup = navigate(answer, hyp.id, len(record["attempts"]) == 1,
+                                    stage="semantic_proof", defer_reason="proof_turn_limit")
+                if followup:
+                    package["source_results"] = history(unit_id) + history(hyp.id)
+                    package["source_turns_remaining"] = 0
+                    package = pack_request_context(package, instruction=proof_instruction,
+                                                   tools=tools, stage="semantic_proof")
+                    prompt = proof_instruction + "\nPACKAGE\n" + json.dumps(package)
+                    if navigation_feedback_in_prompt(prompt, followup):
+                        answer = schema.model_validate(complete_proof(prompt, schema, "semantic_proof"))
+                        if answer.source_request:
+                            navigate(answer, hyp.id, False, stage="semantic_proof",
+                                     defer_reason="proof_turn_limit")
+            proof = resolve_span_proof(answer, spans)
+            proof_protocol = "valid"
+            head_code = validate_transition(proof, lead, hyp.file, relevant)
+            investigation.inspect_guard(ledger,hyp,lead,tools,head_code)
+            typed=DispositionAssessment(work_status="completed",reported_conclusion=proof.conclusion,
+                protocol_status="valid",evidence_status="valid" if head_code else "not_checked",
+                disposition="source_supported" if head_code else "unresolved")
+            investigation.delivered_roles(ledger,tools)
+            disposition=investigation.conclude(ledger,proof,typed,spans=spans,validated_support=head_code is not None)
+            if disposition!='supported':head_code=None
+            if head_code is not None:
+                candidates.append(Candidate(bundle_id=bundle.id,file=hyp.file,symbol=hyp.symbol,
+                    start_line=proof.head.source.start_line,title=f"{hyp.symbol}: {lead.expected.property} contract violated",
+                    claim=f"For {lead.trigger}, HEAD {proof.head.describe()}; BASE {proof.base.describe()}; required {lead.expected.describe()}.",
+                    existing_code=head_code,invariant=ledger['requirement']['requirement']['acceptance_criterion'] if ledger['requirement'] else lead.expected.describe(),violating_condition=lead.trigger,
+                    expected=lead.expected.value,actual=proof.head.value,execution_path=[hyp.symbol],
+                    evidence=[hyp.file],evidence_paths=[hyp.file],hypothesis_id=hyp.id,source="agent",kind="defect",confidence=0.5, evidence_context=hyp.evidence_context))
+            record.update(status="completed",conclusion=proof.conclusion)
+            record['assessment']=ledger['assessment']
+            if record["attempts"]:
+                record["attempts"][-1]["assessment"] = record["assessment"]
+            emit("proof.completed", bundle_id=bundle.id, unit_id=str(_unit(unit,"id")), hypothesis_id=hyp.id,
+                 model_conclusion=proof.conclusion, candidate_created=head_code is not None,
+                 runtime_disposition="substantiated" if head_code else "unresolved", semantic_consistency="unknown")
+            withheld = ledger.get("candidate_withheld")
+            outcomes.append({"hypothesis_id":hyp.id,"status":"substantiated" if head_code else disposition,
+                             "reason":withheld["reason"] if withheld else ledger["reason"],
+                             "unresolved_obligation_ids":withheld["obligation_ids"] if withheld else [],
+                             "evidence_refs":[proof.head.source.evidence_id] if proof.head else []})
+        except (ValueError,RuntimeError) as error:
+            rejection("semantic_proof", error, bundle_id=bundle.id, hypothesis_id=hyp.id)
+            reason=str(error)[:900]
+            failure = ("budget_exhausted" if isinstance(error, BudgetExceeded)
+                       else "context_unavailable" if not record["attempts"]
+                       else "invalid_response" if has_both_sides else "context_unavailable")
+            record.update(reason=reason, status=failure)
+            typed_status = "provider_error" if call_failure == "provider" else failure
+            record["assessment"] = disposition_for(typed_status,reported=reported_conclusion,
+                protocol=(proof_protocol if proof_protocol == "valid" else call_protocol) if call_failure != "provider" else "not_checked",
+                evidence="invalid" if proof_protocol == "valid" else "incomplete" if failure == "context_unavailable" else "not_checked",
+                category="provider" if call_failure == "provider" else "budget" if failure == "budget_exhausted" else "context" if failure == "context_unavailable" else "claim" if proof_protocol == "valid" else "schema").model_dump(mode="json")
+            if record["attempts"] and failure != "budget_exhausted":
+                record["attempts"][-1]["assessment"] = record["assessment"]
+            investigation.conclude(ledger,None,DispositionAssessment.model_validate(record['assessment']),reason=reason)
+            rejections.append({"hypothesis_id":hyp.id,"reason":reason})
+            outcomes.append({"hypothesis_id":hyp.id,"status":"unresolved","reason":reason,"evidence_refs":[]})
+        finally:
+            active_proof = None
+
+    def early_proof():
+        """Try one evidence-ready lead before spending on another discovery batch."""
+        if not adaptive or not pending or schedule:
+            return
+        view = getattr(tools, "evidence_view", None)
+        if view is None:
+            return
+        from core.input.excerpts import capture_excerpt
+        from core.intelligence.python_symbols import FUNCTION, definitions_by_name
+        from core.review.evidence_transport import operation_capture
+
+        for hyp in hypotheses:
+            if hyp.id in investigated:
+                continue
+            available = set()
+            for obs in investigation.authenticated_sources(tools, hyp.file):
+                side = obs.revision_side
+                if side in available:
+                    continue
+                capture = operation_capture(view, obs, paths=(hyp.file,), path=hyp.file, symbol=hyp.symbol)
+                if capture is None or capture["coverage"] == "authenticated_absence":
+                    continue
+                if capture["coverage"] == "complete_file":
+                    unit = units_by_lead[hyp.id]
+                    key = "old_start_line" if side == "base" else "start_line"
+                    anchor = _unit(unit, key, 0) or _unit(unit, "start_line", 1)
+                    excerpt = capture_excerpt(obs.text, hyp.file, symbol=hyp.symbol, anchor=anchor,
+                                              max_lines=300, max_chars=8500, prefer_symbol=True)
+                    if not excerpt.complete:
+                        continue
+                    if excerpt.scope == "file":
+                        import ast
+
+                        try:
+                            runtime, _ = definitions_by_name(ast.parse(excerpt.text))
+                        except (SyntaxError, ValueError, RecursionError):
+                            continue
+                        definitions = runtime.get(hyp.symbol, ())
+                        if len(definitions) != 1 or not isinstance(definitions[0], FUNCTION):
+                            continue
+                    elif excerpt.scope != "python_function" or excerpt.symbol != hyp.symbol:
+                        continue
+                available.add(side)
+            if available != {"base", "head"}:
+                continue
+            schedule.append({"hypothesis_id": hyp.id, "reason": "directional_source_available",
+                             "remaining_discovery_units": list(pending)})
+            investigate(hyp, priority="before_remaining_discovery")
+            break
 
     # A dry packing split does not consume a model turn. Every retry either
     # shrinks a batch, advances pending units, or is charged by complete().
@@ -554,7 +828,16 @@ def run_semantic(agent, bundle, tools):
                 if not set(recovery_attempt['new_observation_refs'])<=retained:
                     recovery_attempt.update(status='unresolved',reason='new_source_request_omission')
                     pending=[uid for uid in pending if uid!=recovery_unit];recovery_unit=None;continue
-            doc = complete(discovery_instruction+"\nPACKAGE\n"+json.dumps(package),schema,next_stage,1100)
+            prompt = discovery_instruction + "\nPACKAGE\n" + json.dumps(package)
+            if directed_followup is not None:
+                followup_unit, entry = directed_followup
+                directed_followup = None
+                if not navigation_feedback_in_prompt(prompt, entry):
+                    # The previous assessment still stands. Do not buy an
+                    # unchanged reassessment when the new evidence was clipped.
+                    pending = [uid for uid in pending if uid != followup_unit]
+                    continue
+            doc = complete(prompt,schema,next_stage,1100)
             rows = doc.get("assessments") if isinstance(doc,dict) and set(doc)=={"assessments"} else None
             if not isinstance(rows,list):
                 raise ValueError("discovery must contain only assessments")
@@ -563,6 +846,7 @@ def run_semantic(agent, bundle, tools):
                 raise ValueError("foreign or duplicate unit identity")
             accepted_ids=set()
             for row in rows:
+                parsed = None
                 try:
                     if isinstance(row, dict) and row.get("contract_basis") == "explicit_requirement":
                         bound = canonical_requirement_reference(row.get("contract_reference"), bundle.requirements)
@@ -579,27 +863,48 @@ def run_semantic(agent, bundle, tools):
                     emit("validation.accepted", stage="assessment", bundle_id=bundle.id,
                          unit_id=parsed.unit_id, model_outcome=parsed.outcome, semantic_consistency="unknown")
                 except ValueError as error:
+                    if parsed is not None and parsed.source_request is not None:
+                        navigate(parsed, parsed.unit_id, False, stage=next_stage,
+                                 defer_reason="invalid_parent_assessment")
                     rejection("assessment", error, bundle_id=bundle.id, unit_id=row.get("unit_id"))
                     errors.append({"stage":"assessment","unit_id":row.get("unit_id"),"error":str(error)[:700]})
             pending = [uid for uid in pending if uid not in valid]
-            if recovery_unit is not None:
-                recovery_attempt.update(status='reassessed' if recovery_unit in accepted_ids else 'unresolved',reason='script_or_model_reassessment' if recovery_unit in accepted_ids else 'invalid_reassessment')
-                recovery_unit=None
-                next_stage='semantic_discovery'
-                continue
+            was_recovery = recovery_unit is not None
+            if was_recovery:
+                recovery_attempt.update(status='reassessed' if recovery_unit in accepted_ids else 'unresolved',
+                                        reason='script_or_model_reassessment' if recovery_unit in accepted_ids else 'invalid_reassessment')
+                recovery_unit = None
+                next_stage = "semantic_discovery"
+
             missing = [uid for uid in selected if uid not in valid]
-            if not missing:
-                for uid in selected:
-                    row = valid[uid]
-                    if row.hypothesis is not None or not row.source_request:
-                        continue
-                    if navigate(row, uid, discovery_attempts < agent.max_steps):
-                        pending = [uid] + pending
-                        retry_ids = [uid]
-                        next_stage = "semantic_discovery"
-                        break
-                if retry_ids:
+            for uid in selected:
+                if uid not in accepted_ids:
                     continue
+                row = valid[uid]
+                if row.hypothesis is not None:
+                    eligible = not adaptive or register_hypothesis(uid, row)
+                    # Local work may still be useful after paid admission is
+                    # exhausted. The shared local budget independently applies.
+                    navigate(row, uid, eligible, stage="semantic_discovery",
+                             defer_reason="duplicate_or_unadmitted_hypothesis")
+                    continue
+                can_follow = (directed_followup is None and not missing
+                              and discovery_attempts < agent.max_steps)
+                reason = ("competing_request" if directed_followup else
+                          "assessment_repair_pending" if missing else "discovery_turn_limit")
+                entry = navigate(row, uid, can_follow, stage="semantic_discovery", defer_reason=reason)
+                if entry and can_follow:
+                    directed_followup = (uid, entry)
+
+            early_proof()
+            if directed_followup is not None:
+                uid, _entry = directed_followup
+                pending = [uid] + pending
+                retry_ids = [uid]
+                next_stage = "semantic_discovery"
+                continue
+            if was_recovery and not missing:
+                continue
             if planned_context and not missing:
                 from core.review.context_selection import explore_missing_context
                 for uid in list(valid):
@@ -693,176 +998,12 @@ def run_semantic(agent, bundle, tools):
         assessments.append({"unit_id":uid,"status":"unknown" if row.outcome=="unassessed" or gaps else "inspected",
                             "behavioral_delta":row.behavioral_delta,"hypothesis_outcome":row.outcome,
                             "evidence_refs":list(row.evidence_refs),"reason":"; ".join(gaps)})
-        if row.hypothesis is not None:
-            h = row.hypothesis
-            cause = hashlib.sha256(json.dumps([str(_unit(unit,"path")), h.symbol, h.trigger, h.expected.identity, h.suspected.identity], sort_keys=True).encode()).hexdigest()[:24]
-            if any(existing.root_cause_id == cause for existing in hypotheses):
-                rejections.append({"unit_id": uid, "reason": "duplicate_root_cause", "root_cause_id":cause, "file": str(_unit(unit, "path"))})
-            elif len(hypotheses)>=2:
-                rejections.append({"unit_id":uid,"reason":"regression_investigation_budget","root_cause_id":cause,"file":str(_unit(unit,"path"))})
-            else:
-                hypotheses.append(ReviewHypothesis(id=f"H-{len(hypotheses)+1:03d}",bundle_id=bundle.id,file=str(_unit(unit,"path")),symbol=h.symbol,
-                    observation=row.behavioral_delta,hypothesis=f"For {h.trigger}, HEAD may {h.suspected.describe()}, violating {row.contract}",
-                    why_investigate="Typed suspected violation, not confirmation that an edit occurred",root_cause_id=cause,required_evidence=["source"]))
-                leads_by_id[hypotheses[-1].id] = h
-                units_by_lead[hypotheses[-1].id] = unit
-                assessments_by_lead[hypotheses[-1].id] = row
+        register_hypothesis(uid, row)
 
-    from core.review import investigation
-    evidence = []
-    proof_repair_available = True
     for hyp in hypotheses:
-        clear_request()
-        lead = leads_by_id[hyp.id]
-        record={"hypothesis_ids":[hyp.id],"status":"unresolved","attempts":[]}
-        active_proof = record
-        call_failure,reported_conclusion,call_protocol=None,None,"not_checked"
-        proof_runs.append(record)
-        relevant, spans = [], []
-        unit = units_by_lead[hyp.id]
-        unit_id = str(_unit(unit, 'id'))
-        # A discovery lead survives even when the requested context is unavailable.
-        navigate(assessments_by_lead[hyp.id], hyp.id, True)
-        selected_questions = [q for q in question_plan if q.unit_id == str(_unit(unit,'id'))]
-        if getattr(tools, "supports_scoped_source", False):
-            for side, key in (("base", "old_start_line"), ("head", "start_line")):
-                anchor = _unit(unit, key, 0) or _unit(unit, "start_line", 1)
-                result = investigation.source_window(tools,hyp.file,hyp.symbol,side,anchor)
-                observe_context("context.retrieved", [result], bundle_id=bundle.id,
-                                hypothesis_id=hyp.id, path=hyp.file, side=side, query_kind="read_source")
-                item = {"id": f"EV-{bundle.id}-{len(calls)+1:03d}", "hypothesis_id": hyp.id,
-                        "request": {"tool": "read_source", "path": hyp.file, "symbol": hyp.symbol,
-                                    "side": side, "anchor": anchor}, "result": result}
-                calls.append(item)
-                if not result.get("error"):
-                    relevant.append(item)
-                    spans.extend(evidence_spans(item, anchor, hyp.symbol))
-        view = getattr(tools, 'evidence_view', None)
-        resolved = None
-        if view is not None:
-            from core.review.evidence_transport import resolve_evidence_context
-            selected_questions = [q for q in question_plan if q.unit_id == str(_unit(unit,'id'))]
-            selected_context = contract_context([lead.symbol])
-            lexical_paths = [m['path'] for group in selected_context for m in group.get('matches', ()) if m.get('path') and m['path'] != hyp.file][:2]
-            if planned_context:
-                # Role windows are contextual leads, not new complete-file
-                # verification requirements. They travel in contract_context.
-                lexical_paths = []
-            allowed = tuple(dict.fromkeys((hyp.file, *[p for r in bundle.requirements if hyp.file in r.get('paths', ()) for p in (*r.get('paths', ()), *r.get('context_paths', ()))], *lexical_paths)))
-            from core.intent.observations import collect_observations
-            additional, additional_gaps = collect_observations(view.provider, view.snapshot,
-                tuple(p for p in allowed if p != hyp.file and not all(any(o.revision_side==side and view.complete_capture(o,(p,)) for o in investigation.authenticated_sources(tools,p)) for side in ('base','head'))), max_chars=6000)
-            view.register(additional)
-            tools.source_observations.update({o.id:o for o in additional})
-            hyp.evidence_context = view.context(allowed, bundle_id=bundle.id, origin_id=hyp.id, requirement_paths=(hyp.file,),
-                observations=tuple(o for o in tools.source_observations.values() if o.path in allowed and (not planned_context or o.scope!='window')),
-                facts=[g for g in bundle.change_context.get('behavioral_examples', ()) if g['path'] == hyp.file])
-            resolved = resolve_evidence_context(hyp.evidence_context, view, paths=allowed, candidate_path=hyp.file)
-            record["evidence_gaps"] = [g.model_dump(mode="json") for g in resolved.gaps]
-        evidence.extend(relevant)
-        record["spans"] = [{key: value for key, value in span.items() if key != "text"} for span in spans]
-        has_both_sides = {span["side"] for span in spans} == {"base", "head"}
-        proof_admission = None
-        if resolved is not None:
-            from core.review.evidence_transport import admit_investigation
-            proof_admission = admit_investigation(hyp.evidence_context, resolved, view,
-                paths=allowed, path=hyp.file, symbol=hyp.symbol)
-            record['evidence_admission'] = proof_admission.packet()
-        ledger=investigation.prepare(hyp,lead,assessments_by_lead[hyp.id],tools,bundle,selected_questions,resolved,admission=proof_admission)
-        record['investigation']=ledger
-        proof_protocol = "not_checked"
-        try:
-            if proof_admission is not None and not proof_admission.admitted:
-                raise ValueError(proof_admission.reason)
-            if any(o['role']=='expectation_authority' and o['required'] and o['status']=='unavailable' for o in ledger['obligations']):
-                raise ValueError("original requirement authority unavailable")
-            # Use a balanced, anchor-ranked subset of *existing* selectable
-            # spans for large operations. Never widen the six-line proof scope.
-            if adaptive and sum(len(json.dumps(s)) for s in spans)>4000:
-                original=len(spans)
-                spans=[s for side in ('base','head') for s in [x for x in spans if x['side']==side][:5]]
-                record['omitted_span_count']=original-len(spans)
-            schema = span_proof_schema(spans)
-            package={"hypothesis_id":hyp.id,"path":hyp.file,"trigger":lead.trigger,"expected":lead.expected.model_dump(),
-                     "suspected":lead.suspected.model_dump(),"source_spans":spans}
-            package["investigation"] = investigation.packet(ledger)
-            if unit_id in directed or hyp.id in directed:
-                package["source_results"] = history(unit_id) + history(hyp.id)
-            package["behavioral_examples"] = [item for item in bundle.change_context.get("behavioral_examples", []) if item["path"] == hyp.file]
-            package["contract_context"] = contract_context([lead.symbol])
-            if resolved is not None:
-                package['evidence_context'] = resolved.packet()
-                package['context_observations'] = [o.model_dump(mode='json') for o in resolved.observations]
-            from core.review.context_selection import pack_request_context
-            package=pack_request_context(package,instruction=proof_instruction,tools=tools,stage="semantic_proof")
-            try:
-                answer = schema.model_validate(complete(proof_instruction + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof"))
-            except ValueError as exc:
-                if record["attempts"] and call_failure != "provider":
-                    record["attempts"][-1]["assessment"] = disposition_for("invalid_response",reported=reported_conclusion,
-                        protocol=call_protocol,category="parse" if call_protocol == "parse_invalid" else "schema").model_dump(mode="json")
-                rejection("semantic_proof", exc, bundle_id=bundle.id, hypothesis_id=hyp.id)
-                if not proof_repair_available:
-                    raise
-                proof_repair_available = False
-                package["validation_feedback"] = str(exc)[:500]
-                package=pack_request_context(package,instruction=proof_instruction,tools=tools,stage="semantic_proof_repair")
-                record["repair_attempted"] = True
-                answer = schema.model_validate(complete(proof_instruction + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof_repair"))
-            # Reuse the second proof slot. Schema repair and exploration cannot
-            # both spend it. The original evidence and selectable spans stay fixed.
-            if answer.source_request and navigate(answer, hyp.id, len(record["attempts"]) == 1):
-                package["source_results"] = history(unit_id) + history(hyp.id)
-                package["source_turns_remaining"] = 0
-                package = pack_request_context(package, instruction=proof_instruction,
-                                               tools=tools, stage="semantic_proof")
-                answer = schema.model_validate(complete(proof_instruction + "\nPACKAGE\n" +
-                                                         json.dumps(package), schema, "semantic_proof"))
-                if answer.source_request:
-                    navigate(answer, hyp.id, False)
-            proof = resolve_span_proof(answer, spans)
-            proof_protocol = "valid"
-            head_code = validate_transition(proof, lead, hyp.file, relevant)
-            investigation.inspect_guard(ledger,hyp,lead,tools,head_code)
-            typed=DispositionAssessment(work_status="completed",reported_conclusion=proof.conclusion,
-                protocol_status="valid",evidence_status="valid" if head_code else "not_checked",
-                disposition="source_supported" if head_code else "unresolved")
-            investigation.delivered_roles(ledger,tools)
-            disposition=investigation.conclude(ledger,proof,typed,spans=spans,validated_support=head_code is not None)
-            if disposition!='supported':head_code=None
-            if head_code is not None:
-                candidates.append(Candidate(bundle_id=bundle.id,file=hyp.file,symbol=hyp.symbol,
-                    start_line=proof.head.source.start_line,title=f"{hyp.symbol}: {lead.expected.property} contract violated",
-                    claim=f"For {lead.trigger}, HEAD {proof.head.describe()}; BASE {proof.base.describe()}; required {lead.expected.describe()}.",
-                    existing_code=head_code,invariant=ledger['requirement']['requirement']['acceptance_criterion'] if ledger['requirement'] else lead.expected.describe(),violating_condition=lead.trigger,
-                    expected=lead.expected.value,actual=proof.head.value,execution_path=[hyp.symbol],
-                    evidence=[hyp.file],evidence_paths=[hyp.file],hypothesis_id=hyp.id,source="agent",kind="defect",confidence=0.5, evidence_context=hyp.evidence_context))
-            record.update(status="completed",conclusion=proof.conclusion)
-            record['assessment']=ledger['assessment']
-            if record["attempts"]:
-                record["attempts"][-1]["assessment"] = record["assessment"]
-            emit("proof.completed", bundle_id=bundle.id, unit_id=str(_unit(unit,"id")), hypothesis_id=hyp.id,
-                 model_conclusion=proof.conclusion, candidate_created=head_code is not None,
-                 runtime_disposition="substantiated" if head_code else "unresolved", semantic_consistency="unknown")
-            outcomes.append({"hypothesis_id":hyp.id,"status":"substantiated" if head_code else disposition,
-                             "reason":ledger["reason"],"evidence_refs":[proof.head.source.evidence_id] if proof.head else []})
-        except (ValueError,RuntimeError) as error:
-            rejection("semantic_proof", error, bundle_id=bundle.id, hypothesis_id=hyp.id)
-            reason=str(error)[:900]
-            failure = ("budget_exhausted" if isinstance(error, BudgetExceeded)
-                       else "context_unavailable" if not record["attempts"]
-                       else "invalid_response" if has_both_sides else "context_unavailable")
-            record.update(reason=reason, status=failure)
-            typed_status = "provider_error" if call_failure == "provider" else failure
-            record["assessment"] = disposition_for(typed_status,reported=reported_conclusion,
-                protocol=(proof_protocol if proof_protocol == "valid" else call_protocol) if call_failure != "provider" else "not_checked",
-                evidence="invalid" if proof_protocol == "valid" else "incomplete" if failure == "context_unavailable" else "not_checked",
-                category="provider" if call_failure == "provider" else "budget" if failure == "budget_exhausted" else "context" if failure == "context_unavailable" else "claim" if proof_protocol == "valid" else "schema").model_dump(mode="json")
-            if record["attempts"] and failure != "budget_exhausted":
-                record["attempts"][-1]["assessment"] = record["assessment"]
-            investigation.conclude(ledger,None,DispositionAssessment.model_validate(record['assessment']),reason=reason)
-            rejections.append({"hypothesis_id":hyp.id,"reason":reason})
-            outcomes.append({"hypothesis_id":hyp.id,"status":"unresolved","reason":reason,"evidence_refs":[]})
+        if hyp.id not in investigated:
+            investigate(hyp, priority="after_discovery")
+    finalize_navigation(tools, calls)
     incomplete = bool(rejections) or any(a['status']=='unknown' for a in assessments) or any(r['status']!='completed' or r.get('investigation',{}).get('disposition') in {'unresolved','deferred'} for r in proof_runs)
     status = ("BUDGET_EXHAUSTED" if not valid and any("budget exhausted" in e.get("error", "") for e in errors)
               else "INVALID_SCHEMA" if admitted and not valid
@@ -873,4 +1014,4 @@ def run_semantic(agent, bundle, tools):
         latency_ms=(time.monotonic()-started)*1000,
         discovery_protocol="semantic-v1",contract_assessments=contracts,semantic_rejections=rejections,request_attempts=attempts,
         admission=admission,context_questions=question_records(tools) if planned_context else [],
-        context_packing=getattr(tools,'context_packing',[]))
+        context_packing=getattr(tools,'context_packing',[]), stage_schedule=schedule)

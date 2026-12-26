@@ -4,9 +4,14 @@ Only backend-authenticated facts have mechanical force. Model judgments remain
 source-supported leads; final verification and publication own their decisions.
 """
 from __future__ import annotations
+import ast
+from dataclasses import dataclass
 import hashlib
 import json
-from core.domain.finding_verification import DispositionAssessment
+from typing import Literal
+
+from core.domain.finding_verification import DispositionAssessment, EvidenceContext, SourceReference
+from core.review.evidence_transport import operation_capture
 
 
 def _id(value):return hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()[:24]
@@ -23,22 +28,126 @@ def source_window(tools,path,symbol,side,anchor):
     """Reuse already authenticated complete bytes within the ORIGINAL read caps."""
     view=getattr(tools,'evidence_view',None)
     if view is not None:
-        for obs in authenticated_sources(tools,path):
-            if obs.revision_side!=side or not view.complete_capture(obs,(path,)):continue
-            from core.input.excerpts import capture_excerpt
-            excerpt=capture_excerpt(obs.text,path,symbol=symbol,anchor=anchor,max_lines=100,max_chars=4000)
-            if not excerpt.complete or excerpt.unresolved_dependencies or excerpt.fragments:continue
-            text='\n'.join(f'{n}: {line}' for n,line in enumerate(excerpt.text.splitlines(),excerpt.start_line))
-            if len(text)>5000:continue
+        from core.input.excerpts import capture_excerpt
+
+        adaptive = bool(symbol and getattr(getattr(getattr(tools, 'impact', None), 'budget', None), 'ceilings', ()))
+        max_lines, max_chars, max_rendered = (300, 8500, 12000) if adaptive else (100, 4000, 5000)
+        for obs in authenticated_sources(tools, path):
+            if obs.revision_side != side:
+                continue
+            capture = operation_capture(view, obs, paths=(path,), path=path, symbol=symbol, anchor=anchor)
+            if capture is None:
+                continue
+            if capture['coverage'] == 'complete_file':
+                excerpt = capture_excerpt(obs.text, path, symbol=symbol, anchor=anchor,
+                    max_lines=max_lines, max_chars=max_chars, prefer_symbol=adaptive)
+                if not excerpt.complete or excerpt.fragments:
+                    continue
+                body, first, scope, scope_symbol = excerpt.text, excerpt.start_line, excerpt.scope, excerpt.symbol
+                dependencies = list(excerpt.unresolved_dependencies)
+                status = 'truncated' if dependencies or obs.status == 'truncated' else 'success'
+            else:
+                body, first, scope, scope_symbol = obs.text, obs.start_line, obs.scope, obs.scope_symbol
+                dependencies = capture['dependencies']
+                status = obs.status
+            lines = body.splitlines()
+            text = '\n'.join(f'{n}: {line}' for n, line in enumerate(lines, first))
+            if len(lines) > max_lines or len(body) > max_chars or len(text) > max_rendered:
+                continue
             return {'path':path,'text':text,'source':'git_snapshot','side':side,'snapshot_id':obs.snapshot_id,
-                    'revision_sha':obs.revision_sha,'content_sha256':obs.file_sha256,'truncated':False,
-                    'scope':excerpt.scope,'scope_symbol':excerpt.symbol,'start_line':excerpt.start_line,
-                    'end_line':excerpt.start_line+len(excerpt.text.splitlines())-1,'unresolved_dependencies':[],
-                    'status':'success','reused_observation_id':obs.id}
+                    'revision_sha':obs.revision_sha,'content_sha256':obs.file_sha256,'truncated':status=='truncated',
+                    'scope':scope,'scope_symbol':scope_symbol,'start_line':first,
+                    'end_line':first+len(lines)-1,'unresolved_dependencies':dependencies,
+                    'status':status,'reused_observation_id':obs.id}
     return tools.read_source(path,symbol=symbol,side=side,anchor=anchor)
 
 
-def prepare(hyp,lead,assessment,tools,bundle,questions,resolved,*,admission=None):
+def _operation_bounds(full, symbol):
+    from core.input.excerpts import lexical_dependencies
+    from core.intelligence.python_symbols import FUNCTION, definitions_by_name, first_line
+
+    if len(full.text) > 64_000 or not full.path.endswith('.py'):
+        return None
+    try:
+        tree = ast.parse(full.text)
+        runtime, _ = definitions_by_name(tree)
+        matches = runtime.get(symbol, ())
+        if len(matches) != 1 or not isinstance(matches[0], FUNCTION):
+            return None
+        node = matches[0]
+        if lexical_dependencies(tree, node, symbol):
+            return None
+        return first_line(node), node.end_lineno
+    except (SyntaxError, RecursionError, ValueError):
+        return None
+
+
+def reconcile_source_references(context, view, *, paths, path, symbol):
+    """Prefer a separately authenticated full file over the same partial window.
+
+    The partial producer record remains intact. Invalid references remain in
+    the context so the existing resolver rejects them. Incomplete windows are
+    never combined and other paths retain their own required evidence.
+    """
+    try:
+        context = EvidenceContext.model_validate(context.model_dump(mode='json'))
+    except (AttributeError, TypeError, ValueError):
+        return context, ()
+    if context.snapshot_id != view.snapshot.id or path not in context.required_paths or path not in paths:
+        return context, ()
+    complete = {}
+    for obs in view.observations.values():
+        if obs.path == path and obs.status == 'success' and view.complete_capture(obs, paths):
+            complete.setdefault((obs.revision_side, obs.revision_sha, obs.file_sha256), obs)
+    selected, attempts, bounds = {}, [], {}
+    for ref in context.sources:
+        obs = view.observations.get(ref.observation_id)
+        if (obs is not None and obs.path == path and obs.status == 'truncated'
+                and obs.scope == 'python_function' and obs.scope_symbol == symbol
+                and not obs.unresolved_dependencies and view.authenticate(obs, paths)):
+            replacement = complete.get((obs.revision_side, obs.revision_sha, obs.file_sha256))
+            if replacement is not None and replacement.id not in bounds:
+                bounds[replacement.id] = _operation_bounds(replacement, symbol)
+            operation = bounds.get(replacement.id) if replacement else None
+            if operation and operation[0] <= obs.start_line <= obs.end_line <= operation[1]:
+                attempts.append({'action': 'reuse_complete_source', 'status': 'resolved',
+                    'from_observation': obs.id, 'to_observation': replacement.id, 'path': path,
+                    'side': obs.revision_side, 'revision_sha': obs.revision_sha,
+                    'start_line': obs.start_line, 'end_line': obs.end_line,
+                    'reason': 'authenticated_full_file_covers_same_operation_range'})
+                ref = SourceReference(snapshot_id=context.snapshot_id, observation_id=replacement.id,
+                    required=ref.required)
+        # Preserve requiredness when replaced references converge.
+        prior = selected.get(ref.observation_id)
+        if prior is None or ref.required:
+            selected[ref.observation_id] = ref
+    if not attempts:
+        return context, ()
+    return context.model_copy(update={'sources': tuple(selected.values())}), tuple(attempts)
+
+
+Phase = Literal['candidate', 'verification']
+ObligationStatus = Literal['satisfied', 'available_uninspected', 'unavailable', 'ambiguous',
+                           'clipped', 'deferred', 'unresolved', 'unsupported', 'conflicting']
+
+
+@dataclass(frozen=True)
+class ObligationScope:
+    role: str
+    side: str
+    path: str
+    revision_sha: str
+    operation: str
+    source_range: tuple[int, int] | None
+    reference: str
+    expected_scope: str
+
+    def identity(self):
+        return [self.role, self.side, self.path, self.revision_sha, self.operation,
+                self.source_range, self.reference, self.expected_scope]
+
+
+def prepare(hyp,lead,assessment,tools,bundle,questions,resolved,*,admission=None,source_resolution=()):
     """Build only allegation-applicable obligations and replay mechanical facts."""
     snapshot=getattr(tools,'snapshot',None);sid=snapshot.id if snapshot else ''
     row={'id':'INV-'+_id([sid,hyp.bundle_id,hyp.id,hyp.root_cause_id]),'snapshot_id':sid,
@@ -47,16 +156,60 @@ def prepare(hyp,lead,assessment,tools,bundle,questions,resolved,*,admission=None
          'contract_reference':assessment.contract_reference,'requirement':None,
          'obligations':[],'evidence':[],'history':[],'disposition':'unresolved',
          'false_rejection':'not_adjudicated','mechanical_conflict':False,'bounded_refutation':False,
-         'semantic_correctness':'not_verified','resources':{}}
-    def obligation(role,status,required=True,refs=(),side='comparison',reason=''):
-        row['obligations'].append({'id':'IO-'+_id([row['id'],role,side]),'role':role,'side':side,
-            'status':status,'required':required,'observation_refs':list(refs),'reason':reason})
+         'semantic_correctness':'not_verified','resources':{},
+         'source_resolution':list(source_resolution)}
+    obligations_by_id = {}
+
+    def obligation(role, status: ObligationStatus, required=True, refs=(), side='comparison',
+                   reason='', *, path=hyp.file, reference='', scope='', source_range=None,
+                   validation_stage: Phase = 'candidate', attempts=()):
+        revision = snapshot.revision(side) if snapshot is not None and side in {'base', 'head'} else ''
+        identity = ObligationScope(role, side, path, revision, hyp.symbol, source_range, reference, scope)
+        identity_key = 'IO-' + _id([row['id'], identity.identity()])
+        if identity_key in obligations_by_id:
+            existing = obligations_by_id[identity_key]
+            existing['observation_refs'] = list(dict.fromkeys([*existing['observation_refs'], *refs]))
+            return
+        value = {'id': identity_key, 'role': role, 'side': side, 'status': status, 'required': required,
+            'observation_refs': list(refs), 'reason': reason, 'snapshot_id': sid,
+            'hypothesis_id': hyp.id, 'root_cause_id': hyp.root_cause_id,
+            'repository_identity': snapshot.repository_identity if snapshot else '',
+            'revision_sha': revision, 'path': path, 'operation': hyp.symbol,
+            'source_range': list(source_range) if source_range else None,
+            'expected_scope': scope, 'reference': reference, 'validation_stage': validation_stage,
+            'resolution_attempts': list(attempts)}
+        obligations_by_id[identity_key] = value
+        row['obligations'].append(value)
+
+    operations = {}
     if admission is not None:
         row['evidence_admission']=admission.packet()
-        # Model agreement cannot discharge unresolved verification transport.
-        for index,gap in enumerate(resolved.gaps):
-            if gap.required:
-                obligation('evidence:'+str(index),'unresolved',reason=gap.cause)
+        operations = {o['side']: o for o in row['evidence_admission'].get('operations', ())}
+        view = getattr(tools, 'evidence_view', None)
+        for gap in resolved.gaps:
+            if not gap.required:
+                continue
+            obs = view.observations.get(gap.reference) if view and gap.cause == 'incomplete source scope' else None
+            path, side = hyp.file, 'comparison'
+            source_range, refs = None, ()
+            if obs is not None and view.authenticate(obs, (obs.path,)):
+                path, side = obs.path, obs.revision_side
+                source_range, refs = (obs.start_line, obs.end_line), (obs.id,)
+            elif gap.cause == 'required source path unavailable or incomplete':
+                side, _, path = gap.reference.partition(':')
+            operation = operations.get(side, {})
+            local_scope = (
+                path == hyp.file and bool(operation)
+                and operation['coverage'] != 'authenticated_absence'
+                and (gap.cause == 'required source path unavailable or incomplete'
+                    or (obs is not None and operation['observation_id'] == obs.id))
+            )
+            attempts = [{'action': 'inspect_authenticated_operation', 'status': 'partially_resolved',
+                         'observation_id': operation['observation_id'],
+                         'reason': 'whole_operation_available_dependency_coverage_unresolved'}] if local_scope else ()
+            obligation('evidence:'+gap.cause, 'unresolved', side=side, refs=refs,
+                reason=gap.cause, path=path, reference=gap.reference, source_range=source_range,
+                scope='dependency_coverage' if local_scope else 'strict_evidence_context', attempts=attempts)
     allowed_refs={o.id for o in resolved.observations} if resolved else set()
     for q in questions:
         allowed_refs.update(getattr(tools,'context_questions',{}).get(q.id,{}).get('observation_refs',()))
@@ -65,7 +218,15 @@ def prepare(hyp,lead,assessment,tools,bundle,questions,resolved,*,admission=None
     observations=authenticated_sources(tools,ids=allowed_refs)
     for side in ('base','head'):
         selected=[o for o in observations if o.path==hyp.file and o.revision_side==side]
-        obligation(side+'_operation','available_uninspected' if selected else 'unavailable',refs=[o.id for o in selected],side=side)
+        admitted_operation = operations.get(side, {})
+        source_range = (admitted_operation['start_line'], admitted_operation['end_line']) if admitted_operation else None
+        attempts = [a for a in source_resolution if a['side'] == side]
+        if admitted_operation:
+            attempts.append({'action': 'authenticate_operation_scope', 'status': 'resolved',
+                'observation_id': admitted_operation['observation_id'], 'reason': admitted_operation['coverage']})
+        obligation(side+'_operation','available_uninspected' if selected else 'unavailable',
+            refs=[o.id for o in selected], side=side, scope='complete_operation', source_range=source_range,
+            attempts=attempts)
         for o in selected:row['evidence'].append({'proposition':'operation_source','direction':'contextual','side':side,'observation_refs':[o.id],
                                                 'authenticity':'authenticated','semantic_entailment':'not_established'})
     original=resolved.packet().get('original_requirements',[]) if resolved else []
@@ -93,6 +254,7 @@ def prepare(hyp,lead,assessment,tools,bundle,questions,resolved,*,admission=None
     caller=re.match(r'([A-Za-z_]\w*)\(',lead.trigger)
     material=(hyp.symbol.startswith('_') or (caller is not None and caller.group(1)!=hyp.symbol)
               or (lead.suspected.kind=='raises' and any(f['side']=='head' and f['binding']=='incompatible' for f in relevant)))
+    row['claim_scope'] = 'caller_or_precondition' if material else 'direct_operation'
     # Only a directly named supplied caller may narrow execution scope. A
     # partial caller inventory can never refute all ways to reach a helper.
     from core.verification.reachability import none_trigger_reaches_anchor
@@ -130,7 +292,8 @@ def prepare(hyp,lead,assessment,tools,bundle,questions,resolved,*,admission=None
             state=record.get('role_status','unresolved')
             obligation('relationship:'+q.id,'available_uninspected' if record.get('observation_refs') else
                        state if state in {'unavailable','ambiguous','clipped','deferred'} else 'unresolved',
-                       refs=record.get('observation_refs',()),side=q.side,reason=record.get('reason','relationship_unknown'))
+                       refs=record.get('observation_refs',()),side=q.side,reason=record.get('reason','relationship_unknown'),
+                       reference=q.id,scope=q.relation)
             row['context_question_ids'].append(q.id)
     # Reuse existing supplied-call evaluator, NEVER sample a model's expectation.
     complete={}
@@ -160,12 +323,23 @@ def prepare(hyp,lead,assessment,tools,bundle,questions,resolved,*,admission=None
 def packet(row):
     value = {k:row[k] for k in ('id','hypothesis_id','root_cause_id','contract_basis','contract_reference',
         'requirement','obligations','evidence','mechanical_facts','unsupported_relationships','invocation_status')}
+    # Identity and replay diagnostics live in the trace. The proof request
+    # already carries the directional operation and original gap identities.
+    value['obligations'] = [{key: obligation[key] for key in ('id', 'role', 'side', 'status',
+        'required', 'observation_refs', 'reason')} for obligation in row['obligations']]
     if 'evidence_admission' in row:value['evidence_admission']=row['evidence_admission']
     return value
 
 
+def _candidate_blockers(row):
+    return [o for o in row['obligations'] if o['required'] and o.get('validation_stage', 'candidate') == 'candidate'
+        and (o['status'] in {'unavailable', 'ambiguous', 'clipped', 'deferred', 'unsupported', 'conflicting'}
+             or (o['role'].startswith(('relationship:', 'evidence:')) and o['status'] != 'satisfied'))
+    ]
+
+
 def blocked(row):
-    return any(o['required'] and (o['status'] in {'unavailable','ambiguous','clipped','deferred'} or (o['role'].startswith(('relationship:','evidence:')) and o['status']!='satisfied')) for o in row['obligations'])
+    return bool(_candidate_blockers(row))
 
 
 def delivered_roles(row,tools):
@@ -178,6 +352,9 @@ def delivered_roles(row,tools):
         elif q.get('role_status') in {'clipped','deferred','unavailable','ambiguous'}:
             ob['status']=q['role_status']
             ob['reason']=q.get('reason','relationship_unresolved')
+        if q:
+            ob.setdefault('resolution_attempts', []).append({'action':'inspect_role_delivery',
+                'status':ob['status'], 'reason':ob.get('reason', ''), 'question_id':q.get('id', ob['role'].split(':', 1)[1])})
 
 
 def inspect_guard(row,hyp,lead,tools,head_code):
@@ -196,6 +373,26 @@ def inspect_guard(row,hyp,lead,tools,head_code):
             'reason':'existing_bounded_HEAD_guard_check','semantic_entailment':'bounded_operation_unreachable'})
 
 
+def _defer_local_coverage(row, proof, fact):
+    """Only an independently evaluated direct claim can proceed across a coverage gap."""
+    if (row.get('claim_scope') != 'direct_operation' or row.get('mechanical_conflict')
+            or proof.conclusion != 'violation_supported' or proof.missing_evidence
+            or not proof.base or not proof.head):
+        return
+    expected = row['expected']
+    if fact['base'] == fact['head']:
+        return
+    if (fact['base']['kind'], fact['base']['value']) != (expected['kind'], expected['value']):
+        return
+    for obligation in row['obligations']:
+        if obligation.get('expected_scope') != 'dependency_coverage':
+            continue
+        obligation['validation_stage'] = 'verification'
+        obligation['status'] = 'deferred'
+        obligation['resolution_attempts'].append({'action':'evaluate_authenticated_direct_invocation',
+            'status':'candidate_scope_resolved', 'reason':'bounded_BASE_HEAD_outcomes_match_proposed_transition'})
+
+
 def conclude(row,proof,assessment,*,spans=(),reason='',validated_support=False):
     """Resolve bounded propositions; a citation or model verdict alone is insufficient."""
     row['assessment']=assessment.model_dump(mode='json')
@@ -211,6 +408,8 @@ def conclude(row,proof,assessment,*,spans=(),reason='',validated_support=False):
             row['mechanical_conflict']=any(
                 (getattr(proof,side).kind,getattr(proof,side).value)!=(fact[side]['kind'],fact[side]['value'])
                 for side in ('base','head'))
+            if validated_support:
+                _defer_local_coverage(row, proof, fact)
         for ob in row['obligations']:
             # Validated transition checks both side-specific citations. Other
             # available observations remain uninspected unless their role was
@@ -246,7 +445,8 @@ def conclude(row,proof,assessment,*,spans=(),reason='',validated_support=False):
         reason='authenticated_HEAD_guard_blocks_supplied_trigger'
         for ob in row['obligations']:
             if ob['role'] in {'base_operation','head_operation','trigger_and_expected_outcome','introduced_behavior'}:ob['status']='satisfied'
-    if row['disposition']=='unresolved' and any(o['required'] and o['status']=='deferred' for o in row['obligations']):
+    if row['disposition']=='unresolved' and any(o['required'] and o['status']=='deferred'
+            and o.get('validation_stage', 'candidate') == 'candidate' for o in row['obligations']):
         row['disposition']='deferred'
     if row['mechanical_conflict']:reason='model_judgment_conflicts_with_authenticated_invocation'
     row['assessment']=DispositionAssessment(work_status='deferred' if row['disposition']=='deferred' else assessment.work_status,
@@ -256,6 +456,29 @@ def conclude(row,proof,assessment,*,spans=(),reason='',validated_support=False):
         semantic_check='bounded_refuted' if row['bounded_refutation'] else 'not_established',
         reason_category=assessment.reason_category,reason_code=reason or assessment.reason_code).model_dump(mode='json')
     row['reason']=reason or (proof.reason if proof else assessment.reason_code)
+    row['pending_verification_obligations'] = [o['id'] for o in row['obligations']
+        if o.get('validation_stage') == 'verification' and o['required'] and o['status'] != 'satisfied']
+    row['investigation_termination'] = ('candidate_scope_resolved' if row['disposition'] == 'supported'
+        else 'bounded_refutation' if row['disposition'] == 'refuted'
+        else 'mechanical_conflict' if row['mechanical_conflict']
+        else 'deferred' if row['disposition'] == 'deferred'
+        else 'unsupported_invocation' if transport_pending and row.get('invocation_status') != 'evaluated'
+        else assessment.reason_code or 'no_progress')
+    if row['disposition'] != 'supported':
+        blockers = _candidate_blockers(row)
+        withheld = 'insufficient_validated_transition'
+        if row['disposition'] == 'refuted':
+            withheld = 'bounded_refutation'
+        elif row['mechanical_conflict']:
+            withheld = 'mechanical_conflict'
+        elif not proof:
+            withheld = assessment.reason_code or 'proof_not_available'
+        elif blockers and validated_support:
+            withheld = blockers[0].get('reason') or blockers[0]['status']
+        row['candidate_withheld'] = {'stage': 'investigation', 'reason': withheld,
+            'obligation_ids': [ob['id'] for ob in blockers if 'id' in ob]}
+    else:
+        row.pop('candidate_withheld', None)
     row['history'].append({'stage':'investigation','disposition':row['disposition'],'reason':row['reason'],
                            'protocol_status':assessment.protocol_status,'evidence_status':assessment.evidence_status})
     return row['disposition']

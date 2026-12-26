@@ -9,7 +9,7 @@ import subprocess
 from core.review.contract import ReviewTarget, ReviewHealth, StageOutcome, evaluate_policy
 from core.review.admission import touches_persistence, touches_synchronization
 from core.review.inspection import collect_inspection, unresolved_hypotheses
-from core.review.budget import ReviewBudget
+from core.review.budget import BudgetExceeded, ReviewBudget
 from core.review.diagnostics import emit, identify, record_result
 
 from core.agent.contract import classify_kind, proof_complete
@@ -883,6 +883,26 @@ class ReviewRuntime:
                 self.stage_errors.append(StageOutcome(stage="verification_context", status="degraded", code="snapshot_unavailable"))
 
         finding_generation_metadata: dict = {}
+
+        def native_verification(prompt: str, schema, *, kind: str, max_tokens: int) -> str:
+            from core.gateway.gateway import AIGateway
+
+            gateway = AIGateway()
+            # The source verifier already reserves local verification work.
+            advice = gateway.assess_budget(prompt, response_schema=schema, max_tokens=max_tokens)
+            emit("verification.admission_advice", kind=kind, admissible=advice.admissible,
+                 reason=advice.reason, estimated_nano=advice.estimated_nano,
+                 headroom_nano=advice.headroom_nano, request_id=advice.request_id)
+            if advice.admissible is False:
+                raise BudgetExceeded(advice.reason)
+            response = gateway.generate(prompt=prompt, capability="correctness_review",
+                agent_name=f"FindingVerifier:{kind}", temperature=0.0, max_tokens=max_tokens, retries=0,
+                response_schema=schema, budget=self.budget, budget_lane="verification")
+            telemetry = response.telemetry.model_dump(mode="json")
+            finding_generation_metadata.update(telemetry)
+            self.verification_usage.append(telemetry)
+            return str(response.content or "")
+
         def structured_completion(prompt: str) -> str:
             finding_generation_metadata.clear()
             if static_only:
@@ -890,24 +910,13 @@ class ReviewRuntime:
             injected = self.finding_verification_llm or self.verification_llm or self.llm
             if injected is not None:
                 return str(injected(prompt))
-            from core.gateway.gateway import AIGateway
             from core.verification.citation_catalog import selection_schema
-            response = AIGateway().generate(prompt=prompt, capability="correctness_review",
-                agent_name="FindingVerifier:structured", temperature=0.0, max_tokens=1400, retries=0,
-                response_schema=selection_schema(prompt), budget=self.budget, budget_lane="verification")
-            finding_generation_metadata.update(response.telemetry.model_dump(mode="json"))
-            self.verification_usage.append(response.telemetry.model_dump(mode="json"))
-            return str(response.content or "")
+            return native_verification(prompt, selection_schema(prompt), kind="structured", max_tokens=1400)
 
         def contract_completion(prompt: str) -> str:
             finding_generation_metadata.clear()
-            from core.gateway.gateway import AIGateway
             from core.intelligence.contract_question import ContractAnswer
-            response=AIGateway().generate(prompt=prompt,capability="correctness_review",agent_name="FindingVerifier:contract",
-                temperature=0.0,max_tokens=400,retries=0,response_schema=ContractAnswer, budget=self.budget, budget_lane="verification")
-            finding_generation_metadata.update(response.telemetry.model_dump(mode="json"))
-            self.verification_usage.append(response.telemetry.model_dump(mode="json"))
-            return str(response.content or "")
+            return native_verification(prompt, ContractAnswer, kind="contract", max_tokens=400)
 
         native_contract_check=(contract_completion if not static_only and self.finding_verification_llm is None
                                and self.verification_llm is None and self.llm is None else None)

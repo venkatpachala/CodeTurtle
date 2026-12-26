@@ -42,6 +42,40 @@ class InvestigationAdmission:
         return json.loads(self.packet_json)
 
 
+def operation_capture(view, obs, *, paths, path, symbol, anchor=None):
+    """Describe the exact authenticated operation window, separately from closure."""
+    if obs.path != path or not view.authenticate(obs, paths):
+        return None
+    dependencies = ()
+    if obs.status == 'absent':
+        coverage = 'authenticated_absence'
+    elif view.complete_capture(obs, paths):
+        coverage = 'complete_file'
+    elif obs.scope == 'python_function' and obs.scope_symbol == symbol:
+        if anchor is not None and not obs.start_line <= anchor <= obs.end_line:
+            return None
+        from core.input.excerpts import capture_excerpt
+
+        try:
+            raw = view.provider.read(view.snapshot, path, obs.revision_side).content.decode('utf-8')
+            canonical = capture_excerpt(raw, path, symbol=symbol, anchor=obs.start_line,
+                max_lines=max(1, len(obs.text.splitlines())), max_chars=max(1, len(obs.text)))
+        except (InputError, UnicodeError, ValueError, RecursionError):
+            return None
+        if (not canonical.complete or canonical.scope != 'python_function'
+                or canonical.symbol != symbol or canonical.start_line != obs.start_line
+                or canonical.text != obs.text):
+            return None
+        dependencies = canonical.unresolved_dependencies
+        coverage = 'complete_function'
+    else:
+        return None
+    return {'side': obs.revision_side, 'revision_sha': obs.revision_sha,
+            'observation_id': obs.id, 'start_line': obs.start_line, 'end_line': obs.end_line,
+            'coverage': coverage, 'capture_status': obs.status, 'dependencies': list(dependencies),
+            'dependency_completeness': 'unresolved' if dependencies else 'not_established'}
+
+
 def admit_investigation(context, resolved, view, *, paths, path, symbol, max_chars=16000):
     """Authenticate complete operation text independently of dependency closure.
 
@@ -86,35 +120,11 @@ def admit_investigation(context, resolved, view, *, paths, path, symbol, max_cha
     for side in ('base', 'head'):
         covered = None
         for obs in resolved.observations:
-            if obs.path != path or obs.revision_side != side or not view.authenticate(obs, paths):
+            if obs.revision_side != side:
                 continue
-            dependencies = ()
-            if obs.status == 'absent':
-                coverage = 'authenticated_absence'
-            elif view.complete_capture(obs, paths):
-                coverage = 'complete_file'
-            elif obs.scope == 'python_function' and obs.scope_symbol == symbol:
-                from core.input.excerpts import capture_excerpt
-                try:
-                    raw = view.provider.read(view.snapshot, path, side).content.decode('utf-8')
-                    canonical = capture_excerpt(raw, path, symbol=symbol, anchor=obs.start_line,
-                        max_lines=max(1, len(obs.text.splitlines())), max_chars=max(1, len(obs.text)))
-                except (InputError, UnicodeError, ValueError, RecursionError):
-                    continue
-                if (not canonical.complete or canonical.scope != 'python_function'
-                        or canonical.symbol != symbol or canonical.start_line != obs.start_line
-                        or canonical.text != obs.text):
-                    continue
-                dependencies = canonical.unresolved_dependencies
-                coverage = 'complete_function'
-            else:
-                continue
-            covered = {'side': side, 'revision_sha': obs.revision_sha, 'observation_id': obs.id,
-                       'start_line': obs.start_line, 'end_line': obs.end_line,
-                       'coverage': coverage, 'capture_status': obs.status,
-                       'dependencies': list(dependencies),
-                       'dependency_completeness': 'unresolved' if dependencies else 'not_established'}
-            break
+            covered = operation_capture(view, obs, paths=paths, path=path, symbol=symbol)
+            if covered is not None:
+                break
         if covered is None:
             return finish(False, 'complete authenticated operation unavailable on ' + side)
         packet['operations'].append(covered)
