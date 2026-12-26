@@ -19,6 +19,7 @@ from core.domain.review_contracts import DomainRecord
 from core.domain.finding_verification import Outcome, DispositionAssessment, VerificationAttempt, disposition_for, response_conclusion
 from core.review.admission import touches_persistence, touches_synchronization
 from core.review.budget import BudgetExceeded
+from core.review.source_tools import GUIDE, SourceRequest, explore
 from core.review.diagnostics import clear_request, diagnostic_call, emit, observe_context, rejection
 from core.runtime.models import Candidate
 
@@ -51,11 +52,14 @@ class ChangeAssessment(DomainRecord):
     evidence_refs: tuple[Text, ...] = Field(min_length=1, max_length=4)
     missing_evidence: tuple[Text, ...] = Field(max_length=4)
     hypothesis: RegressionLead | None
+    source_request: SourceRequest | None = None
 
     @model_validator(mode="after")
     def coherent(self):
         if (self.outcome == "potential_regression") != (self.hypothesis is not None):
             raise ValueError("only a potential regression has a regression lead")
+        if self.source_request and not self.missing_evidence:
+            raise ValueError("source request requires a material evidence question")
         if self.outcome == "unassessed" and not self.missing_evidence:
             raise ValueError("unassessed unit requires a specific missing fact")
         return self
@@ -80,9 +84,17 @@ class ObservedOutcome(Outcome):
 class RegressionProof(DomainRecord):
     conclusion: Literal["violation_supported", "violation_refuted", "unresolved"]
     reason: Text
+    source_request: SourceRequest | None = None
     base: ObservedOutcome | None
     head: ObservedOutcome | None
     missing_evidence: tuple[Text, ...] = Field(max_length=4)
+
+
+    @model_validator(mode="after")
+    def exploration_requires_gap(self):
+        if self.source_request and (self.conclusion != "unresolved" or not self.missing_evidence):
+            raise ValueError("proof exploration requires an unresolved evidence question")
+        return self
 
 
 class SpanOutcome(Outcome):
@@ -378,6 +390,10 @@ def run_semantic(agent, bundle, tools):
         if getattr(tools,'context_questions',None):
             from core.review.context_selection import mark_request_delivery
             mark_request_delivery(tools,prompt,stage)
+        delivered_ids={row['id'] for row in json.loads(prompt.split('\nPACKAGE\n',1)[1]).get('source_results',())}
+        for entry in calls:
+            if entry.get('model_directed') and entry['id'] in delivered_ids:
+                entry['delivered']=True
         reported_conclusion = response_conclusion(result)
         if active_proof is not None and stage.startswith("semantic_proof"):
             active_proof["attempts"].append(VerificationAttempt.capture(prompt,result,len(active_proof["attempts"])+1,stage,
@@ -429,7 +445,31 @@ def run_semantic(agent, bundle, tools):
             } | {"matches": observed.get("matches", [])[:3],
                  "package_clipped": len(observed.get("matches", [])) > 3}
         return [impact[symbol] for symbol in useful[:2]]
-    for attempt in range(agent.max_steps):
+    directed = {}
+    can_navigate = (getattr(tools, "supports_scoped_source", False)
+                    and getattr(tools, "evidence_view", None) is not None
+                    and hasattr(tools.impact, "provider"))
+    discovery_instruction = DISCOVER + (GUIDE if can_navigate else "")
+    proof_instruction = PROVE + (GUIDE if can_navigate else "")
+
+    def navigate(row, origin, capacity):
+        if not can_navigate or not row.source_request:
+            return None
+        entry = explore(tools, row.source_request, calls=calls, review_budget=agent.budget,
+                        origin=origin, question=row.missing_evidence[0], capacity=capacity)
+        if entry["result"]["status"] not in {"captured", "located"} and not (
+                entry['attempted'] and entry['result']['status'] in {'unavailable','empty','denied'}):
+            return None
+        directed.setdefault(origin, []).append(entry)
+        return entry
+
+    def history(origin):
+        return [{k: entry[k] for k in ("id", "question", "request", "result")}
+                for entry in directed.get(origin, ())]
+
+    # A dry packing split does not consume a model turn. Every retry either
+    # shrinks a batch, advances pending units, or is charged by complete().
+    for attempt in range(2 * agent.max_steps):
         clear_request()
         if not pending or discovery_attempts >= agent.max_steps:
             break
@@ -442,6 +482,8 @@ def run_semantic(agent, bundle, tools):
                                       "clipped":bool(_unit(u,"excerpt_truncated",False))}
                                      for u in (bundle.units or []) if _unit(u,"kind")=="test"],
                    "explicit_requirements":bundle.requirements,"validation_feedback":errors[-1:]}
+        if any(uid in directed for uid in selected):
+            package["source_results"] = [item for uid in selected for item in history(uid)]
         selected_questions = [q for q in question_plan if q.unit_id in selected]
         if planned_context:tools.reserve_context_exploration=True
         package['changed_source']=_authenticate_changed_files(tools,[by_id[uid] for uid in selected if _unit(by_id[uid],'kind')=='source']) if planned_context else []
@@ -467,7 +509,7 @@ def run_semantic(agent, bundle, tools):
                 # A dry run may shrink the existing unit batch. It cannot mark
                 # role ledgers clipped or spend another retrieval/model budget.
                 try:
-                    preview=pack_request_context(package,instruction=DISCOVER)
+                    preview=pack_request_context(package,instruction=discovery_instruction)
                     needed={o['id'] for row in package['impact_context'] for o in row.get('observations',())}
                     present={o['id'] for row in preview['impact_context'] for o in row.get('observations',())}
                     split=not needed.issubset(present)
@@ -476,13 +518,13 @@ def run_semantic(agent, bundle, tools):
                 if split:
                     retry_ids=selected[:1]
                     continue
-            package=pack_request_context(package,instruction=DISCOVER,tools=tools,stage=next_stage)
+            package=pack_request_context(package,instruction=discovery_instruction,tools=tools,stage=next_stage)
             if recovery_unit is not None:
                 retained={o['id'] for row in package['impact_context'] for o in row.get('observations',())}
                 if not set(recovery_attempt['new_observation_refs'])<=retained:
                     recovery_attempt.update(status='unresolved',reason='new_source_request_omission')
                     pending=[uid for uid in pending if uid!=recovery_unit];recovery_unit=None;continue
-            doc = complete(DISCOVER+"\nPACKAGE\n"+json.dumps(package),schema,next_stage,1100)
+            doc = complete(discovery_instruction+"\nPACKAGE\n"+json.dumps(package),schema,next_stage,1100)
             rows = doc.get("assessments") if isinstance(doc,dict) and set(doc)=={"assessments"} else None
             if not isinstance(rows,list):
                 raise ValueError("discovery must contain only assessments")
@@ -516,11 +558,23 @@ def run_semantic(agent, bundle, tools):
                 next_stage='semantic_discovery'
                 continue
             missing = [uid for uid in selected if uid not in valid]
+            if not missing:
+                for uid in selected:
+                    row = valid[uid]
+                    if row.hypothesis is not None or not row.source_request:
+                        continue
+                    if navigate(row, uid, discovery_attempts < agent.max_steps):
+                        pending = [uid] + pending
+                        retry_ids = [uid]
+                        next_stage = "semantic_discovery"
+                        break
+                if retry_ids:
+                    continue
             if planned_context and not missing:
                 from core.review.context_selection import explore_missing_context
                 for uid in list(valid):
                     assessed=valid.get(uid)
-                    if assessed is None or assessed.hypothesis is not None or not assessed.missing_evidence:continue
+                    if assessed is None or assessed.source_request or assessed.hypothesis is not None or not assessed.missing_evidence:continue
                     capacity=discovery_attempts<agent.max_steps
                     if agent.budget is not None:
                         try:agent.budget.remaining()
@@ -629,6 +683,9 @@ def run_semantic(agent, bundle, tools):
         proof_runs.append(record)
         relevant, spans = [], []
         unit = units_by_lead[hyp.id]
+        unit_id = str(_unit(unit, 'id'))
+        # A discovery lead survives even when the requested context is unavailable.
+        navigate(assessments_by_lead[hyp.id], hyp.id, True)
         selected_questions = [q for q in question_plan if q.unit_id == str(_unit(unit,'id'))]
         if getattr(tools, "supports_scoped_source", False):
             for side, key in (("base", "old_start_line"), ("head", "start_line")):
@@ -686,15 +743,17 @@ def run_semantic(agent, bundle, tools):
             package={"hypothesis_id":hyp.id,"path":hyp.file,"trigger":lead.trigger,"expected":lead.expected.model_dump(),
                      "suspected":lead.suspected.model_dump(),"source_spans":spans}
             package["investigation"] = investigation.packet(ledger)
+            if unit_id in directed or hyp.id in directed:
+                package["source_results"] = history(unit_id) + history(hyp.id)
             package["behavioral_examples"] = [item for item in bundle.change_context.get("behavioral_examples", []) if item["path"] == hyp.file]
             package["contract_context"] = contract_context([lead.symbol])
             if resolved is not None:
                 package['evidence_context'] = resolved.packet()
                 package['context_observations'] = [o.model_dump(mode='json') for o in resolved.observations]
             from core.review.context_selection import pack_request_context
-            package=pack_request_context(package,instruction=PROVE,tools=tools,stage="semantic_proof")
+            package=pack_request_context(package,instruction=proof_instruction,tools=tools,stage="semantic_proof")
             try:
-                answer = schema.model_validate(complete(PROVE + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof"))
+                answer = schema.model_validate(complete(proof_instruction + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof"))
             except ValueError as exc:
                 if record["attempts"] and call_failure != "provider":
                     record["attempts"][-1]["assessment"] = disposition_for("invalid_response",reported=reported_conclusion,
@@ -704,9 +763,20 @@ def run_semantic(agent, bundle, tools):
                     raise
                 proof_repair_available = False
                 package["validation_feedback"] = str(exc)[:500]
-                package=pack_request_context(package,instruction=PROVE,tools=tools,stage="semantic_proof_repair")
+                package=pack_request_context(package,instruction=proof_instruction,tools=tools,stage="semantic_proof_repair")
                 record["repair_attempted"] = True
-                answer = schema.model_validate(complete(PROVE + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof_repair"))
+                answer = schema.model_validate(complete(proof_instruction + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof_repair"))
+            # Reuse the second proof slot. Schema repair and exploration cannot
+            # both spend it. The original evidence and selectable spans stay fixed.
+            if answer.source_request and navigate(answer, hyp.id, len(record["attempts"]) == 1):
+                package["source_results"] = history(unit_id) + history(hyp.id)
+                package["source_turns_remaining"] = 0
+                package = pack_request_context(package, instruction=proof_instruction,
+                                               tools=tools, stage="semantic_proof")
+                answer = schema.model_validate(complete(proof_instruction + "\nPACKAGE\n" +
+                                                         json.dumps(package), schema, "semantic_proof"))
+                if answer.source_request:
+                    navigate(answer, hyp.id, False)
             proof = resolve_span_proof(answer, spans)
             proof_protocol = "valid"
             head_code = validate_transition(proof, lead, hyp.file, relevant)

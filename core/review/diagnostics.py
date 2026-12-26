@@ -195,9 +195,12 @@ def _package_view(prompt):
     package = json.loads(prompt.split("\nPACKAGE\n", 1)[1])
     if not isinstance(package, dict):
         return {"package_status": "unknown"}
-    sources = [item for key in ("observations", "head_observations", "base_observations", "source_spans")
+    sources = [item for key in ("observations", "head_observations", "base_observations", "source_spans", "changed_source", "context_observations")
                for item in package.get(key, []) if isinstance(item, dict)]
     impacts = package.get("impact_context", package.get("contract_context", []))
+    sources.extend(o for row in impacts for o in row.get("observations", []) if isinstance(o, dict))
+    sources.extend(row["result"]["observation"] for row in package.get("source_results", [])
+                   if isinstance(row.get("result", {}).get("observation"), dict))
     sources += [{**{k:item[k] for k in ("snapshot_id", "revision_sha", "revision_side", "side") if k in item}, **hit}
                 for item in impacts if isinstance(item, dict) for hit in item.get("matches", []) if isinstance(hit, dict)]
     return {"package_status": "parsed_not_validated", "package_keys": sorted(package),
