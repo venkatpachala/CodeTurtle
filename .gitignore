@@ -37,3 +37,21 @@ debug_*.txt
 
 # GitHub
 .github/copilot-instructions.md
+
+# Private owner configuration and local agent sessions
+.env.*
+!.env.example
+.codex/
+.agents/
+*.pem
+*.key
+
+# Exposed development/evaluator registries stay outside the public product
+benchmark/datasets/development_pilot_*/
+benchmark/datasets/public_python_candidates_*/
+
+# Local report and evaluation outputs
+/review.json
+/review.md
+/evaluation-plan.json
+/evaluation-results/
