@@ -24,11 +24,63 @@ def write_json_atomic(path: str | Path, payload: Any) -> None:
             os.unlink(temporary)
 
 
+def _windows_open_no_follow(path):
+    """Open the final component itself and validate that same Windows handle.
+
+    OPEN_REPARSE_POINT prevents following a symlink. FileAttributeTagInfo also
+    rejects junctions and other reparse types before the handle becomes a fd.
+    The CRT owns the handle only after open_osfhandle succeeds.
+    """
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    class AttributeTag(ctypes.Structure):
+        _fields_ = [('FileAttributes', wintypes.DWORD), ('ReparseTag', wintypes.DWORD)]
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                  ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.GetFileType.argtypes = [wintypes.HANDLE]
+    kernel.GetFileType.restype = wintypes.DWORD
+    kernel.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int,
+                                                   ctypes.c_void_p, wintypes.DWORD]
+    kernel.GetFileInformationByHandleEx.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    # Read-only, share reads/deletes, OPEN_EXISTING, OPEN_REPARSE_POINT and
+    # BACKUP_SEMANTICS (directories can be opened and explicitly rejected).
+    handle = kernel.CreateFileW(os.fsdecode(path), 0x80000000, 0x1 | 0x4, None,
+                                3, 0x00200000 | 0x02000000, None)
+    if handle is None or handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if kernel.GetFileType(handle) != 1:
+            raise ValueError('artifact is not a disk file')
+        attrs = AttributeTag()
+        if not kernel.GetFileInformationByHandleEx(handle, 9, ctypes.byref(attrs), ctypes.sizeof(attrs)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if attrs.FileAttributes & (0x400 | 0x10):
+            raise ValueError('artifact is a reparse point or directory')
+        descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT)
+    except BaseException:
+        kernel.CloseHandle(handle)
+        raise
+    return descriptor
+
+
 def read_bytes_bounded(path: str | Path, *, limit=16_000_000):
     """Fail closed on oversized/nonregular/symlinked persisted inputs."""
     import stat
-    if not hasattr(os,'O_NOFOLLOW'):raise ValueError('no-follow artifact reads unavailable')
-    descriptor=os.open(path,os.O_RDONLY|getattr(os,'O_NOFOLLOW',0)|getattr(os,'O_NONBLOCK',0))
+    if type(limit) is not int or limit < 0:
+        raise ValueError('nonnegative artifact read limit required')
+    if hasattr(os, 'O_NOFOLLOW'):
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0))
+    elif os.name == 'nt':
+        descriptor = _windows_open_no_follow(path)
+    else:
+        raise ValueError('no-follow artifact reads unavailable')
     with os.fdopen(descriptor,'rb') as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):raise ValueError('artifact is not regular')
         raw=stream.read(limit+1)
