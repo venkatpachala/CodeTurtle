@@ -51,7 +51,10 @@ def test_parallel_runtime(tmp_path,monkeypatch,bad):
     assert len({i for i,p in seen})==2
     assert len(result.agent_runs)==2 and result.provenance['budget']['calls']==2
     assert all(r['specialists']==['api_compatibility','behavior'] for r in result.agent_runs)
-    assert all(len({o['path'] for o in r.get('source_observations',[])})<=1 for r in result.agent_runs)
+    sources = {o.id: o.path for o in result.source_observations}
+    assert [{sources[ref] for ref in r['source_observation_refs']} for r in result.agent_runs] == [
+        {'alpha.py'}, {'omega.py'},
+    ]
     assert len({e['request_id'] for e in diag.to_dict()['events'] if e.get('request_id')})==2
     if bad:
         assert not result.approval_eligible

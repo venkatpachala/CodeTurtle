@@ -153,10 +153,31 @@ def _lookup(tools, request, retrieval):
 
 
 def explore(tools, request, *, calls, review_budget, origin, question, capacity):
-    """At most two distinct directed lookups across the review, including failures."""
+    """Bound distinct lookups per review and reuse authenticated answers across bundles."""
     retrieval = ensure_retrieval(tools)
     with retrieval._lock:
         return _explore(tools, request, retrieval, calls, review_budget, origin, question, capacity)
+
+
+def _query_identity(request):
+    fields = ['tool', 'side', 'path', 'query']
+    if request.tool in {'read_source', 'read_diff', 'find_callees', 'resolve_receiver'}:
+        fields.append('line')
+    if request.tool == 'graph_neighbors':
+        fields.append('direction')
+    return tuple(getattr(request, field) for field in fields)
+
+
+def _reuse_result(tools, retrieval, cached):
+    result = json.loads(cached)
+    if 'observation' in result:
+        observation = retrieval.observations.get(result['observation']['id'])
+        if (observation is None or observation.model_dump(mode='json') != result['observation']
+                or not tools.evidence_view.authenticate(observation, (observation.path,))):
+            return {'status': 'unavailable', 'error': 'cached_source_unavailable'}
+        tools.evidence_view.register((observation,))
+        tools.source_observations[observation.id] = observation
+    return result
 
 
 def _explore(tools, request, retrieval, calls, review_budget, origin, question, capacity):
@@ -168,19 +189,34 @@ def _explore(tools, request, retrieval, calls, review_budget, origin, question, 
     result = {"status": "deferred", "error": "exploration_budget"}
     try:
         budget = retrieval.budget
-        key = json.dumps(payload, sort_keys=True)
-        if capacity and budget.queries >= budget.max_queries:
-            budget.expand("directed_source_request")
-        if key in retrieval.directed_requests:
+        key = _query_identity(request)
+        seen = getattr(tools, 'directed_requests', None)
+        if seen is None:
+            tools.directed_requests = seen = set()
+        if capacity and review_budget is not None:
+            review_budget.remaining()
+        if key in seen:
             result = {"status": "deferred", "error": "duplicate_request"}
-        elif (capacity and len(retrieval.directed_requests) < (8 if budget.ceilings else 2) and budget.queries < budget.max_queries
-              and (review_budget is None or review_budget.remaining() > 0)):
-            retrieval.directed_requests.add(key)
-            record['attempted']=True
-            result = _lookup(tools, request, retrieval)
+        elif capacity and key in retrieval.tool_cache:
             check_deadline(budget.started + budget.max_seconds)
-            if review_budget is not None:
-                review_budget.remaining()
+            result = _reuse_result(tools, retrieval, retrieval.tool_cache[key])
+            seen.add(key)
+            record['reused'] = result['status'] in {'captured', 'located'}
+        elif capacity and key not in retrieval.directed_requests:
+            if budget.queries >= budget.max_queries:
+                budget.expand("directed_source_request")
+            if len(retrieval.directed_requests) < (8 if budget.ceilings else 2) and budget.queries < budget.max_queries:
+                retrieval.directed_requests.add(key)
+                seen.add(key)
+                record['attempted'] = True
+                result = _lookup(tools, request, retrieval)
+                check_deadline(budget.started + budget.max_seconds)
+                if review_budget is not None:
+                    review_budget.remaining()
+                if result['status'] in {'captured', 'located'}:
+                    retrieval.tool_cache[key] = json.dumps(result, sort_keys=True)
+        elif key in retrieval.directed_requests:
+            result = {"status": "deferred", "error": "duplicate_request"}
     except BudgetExceeded:
         result = {"status": "deferred", "error": "review_cancelled_or_exhausted"}
     except (InputError, OSError, ValueError, UnicodeError, RecursionError, SyntaxError):

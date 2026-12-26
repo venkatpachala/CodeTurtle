@@ -464,6 +464,7 @@ def _role_candidates(tools,q,result,owner_tree,retrieval,deadline):
                             callback=_refers(_call_name(node.args[0]),path,tree,q.path,q.symbol,bindings) and not _shadowed(scope,_call_name(node.args[0]).split('.')[0]) and not _shadowed(scope,callee.split('.')[0])
                         if not (receiver or constructor or callback or _refers(callee,path,tree,q.path,q.symbol,bindings)):continue
                         if not (receiver or constructor or callback) and any(_shadowed(f,callee.split('.')[0]) for f in owners):continue
+                        uncertain_decorator = False
                         if constructor:
                             target=_function(owner_tree,q.symbol);classes=_function(owner_tree,q.symbol.rsplit('.',1)[0])
                             cls=q.symbol.rsplit('.',1)[0]
@@ -473,9 +474,12 @@ def _role_candidates(tools,q,result,owner_tree,retrieval,deadline):
                                 for statement in owner_tree.body if not isinstance(statement,(ast.ClassDef,ast.FunctionDef,ast.AsyncFunctionDef)) for n in ast.walk(statement))
                             member_mutation=any(isinstance(n,ast.Attribute) and n.attr==method and isinstance(n.ctx,(ast.Store,ast.Del)) for n in ast.walk(classes[0]))
                             descriptor=any(_call_name(d)=='property' for d in target[0].decorator_list)
-                            if module_mutation or member_mutation or descriptor or target[0].decorator_list:continue
+                            if module_mutation or member_mutation or descriptor:continue
+                            uncertain_decorator = bool(target[0].decorator_list)
                         nav={'path':path,'side':q.side,'owner':next((name for name,first,last in definitions(source.content.decode('utf-8')) if first==scope.lineno and last==scope.end_lineno),getattr(scope,'name','')),
                              'line':node.lineno,'relation':'callback_reference' if callback else 'inherited_member' if inherited else 'constructor_member' if constructor else 'syntactic_call','runtime_dispatch':'unestablished'}
+                        if uncertain_decorator:
+                            nav['binding_uncertainty'] = 'decorated_member'
                         rows=result.setdefault('source_navigation',[])
                         if nav not in rows and len(rows)<16:rows.append(nav)
                         first,last=_caller_span(tree,path,source.content.decode('utf-8'),scope,node)
@@ -620,6 +624,12 @@ def _retrieve_questions(tools, questions):
                 record['capture_status']=status
                 record.update(role_status='retrieved' if obs else status,witness_status='relevant' if obs else 'unavailable',reason='required_syntactic_source_captured' if obs else 'required_source_'+status)
                 if obs:
+                    # Calls to decorated members provide a useful source path,
+                    # while the decorator can replace dispatch or behavior.
+                    navigation = [lead for lead in record['source_navigation']
+                                  if lead['path'] == path and first <= lead['line'] <= last]
+                    if navigation and all(lead.get('binding_uncertainty') == 'decorated_member' for lead in navigation):
+                        record.update(role_status='ambiguous', reason='decorated_member_dispatch_unresolved')
                     record['observation_refs']=[obs.id];record['observations']=[obs.model_dump(mode='json')]
                     if hasattr(retrieval,'role_paths'):
                         retrieval.role_paths.setdefault((q.path,q.symbol),set()).add(obs.path)
@@ -641,7 +651,8 @@ def packet_for_request(records, *, stage, remaining):
         packet['delivery_boundary']='prepared_for_completion'
         size=len(json.dumps(packet))+2
         if size>remaining:
-            row.update(role_status='clipped',reason='required_question_request_omission')
+            if row['role_status'] != 'ambiguous':
+                row.update(role_status='clipped',reason='required_question_request_omission')
             packet={'question':{'id':row['question']['id']},'observations':[],
                     'role_status':'clipped','reason':'required_question_request_omission'}
             size=len(json.dumps(packet))+2
@@ -662,6 +673,14 @@ def question_records(tools):
 
 def explore_missing_context(tools, questions, unit_id, *, allowed=True, review_budget=None):
     """One source-derived evidence question; no model text becomes a tool argument."""
+    from contextlib import nullcontext
+
+    retrieval = ensure_retrieval(tools)
+    with getattr(retrieval, '_lock', nullcontext()):
+        return _explore_missing_context(tools, questions, unit_id, retrieval, allowed, review_budget)
+
+
+def _explore_missing_context(tools, questions, unit_id, retrieval, allowed, review_budget):
     if getattr(tools,'context_exploration_used',False):return None
     candidates=[q for q in schedule_questions(questions) if q.unit_id==unit_id and q.relation=='callers'
                 and not any(p in {'test','tests'} for p in q.path.split('/'))]
@@ -675,7 +694,7 @@ def explore_missing_context(tools, questions, unit_id, *, allowed=True, review_b
     attempt={'question':question.record(),'parent_question_id':q.id,'status':'deferred','reason':'existing_capacity_unavailable','new_observation_refs':[],
              'runtime_dispatch':'unestablished'}
     row['exploration']=attempt;tools.context_exploration_used=True
-    retrieval=ensure_retrieval(tools);budget=retrieval.budget
+    budget = retrieval.budget
     if not allowed or budget.queries>=budget.max_queries or time_expired(budget):return attempt
     if review_budget is not None:
         from core.review.budget import BudgetExceeded
@@ -698,7 +717,8 @@ def explore_missing_context(tools, questions, unit_id, *, allowed=True, review_b
             path,first,last=cs[0];obs,status=_capture(tools,path,q.side,first,last,retrieval,source=sources[path])
             if obs and obs.id not in before:
                 row['observations'].append(obs.model_dump(mode='json'));row['observation_refs'].append(obs.id)
-                row['role_status']='retrieved'
+                if row['role_status'] != 'ambiguous':
+                    row['role_status']='retrieved'
                 attempt.update(status='captured',reason='new_authenticated_source',new_observation_refs=[obs.id]);return attempt
         attempt.update(status='unresolved',reason='no_new_authenticated_source')
     except (InputError,ValueError,KeyError,TypeError,UnicodeError,SyntaxError,RecursionError):
@@ -726,6 +746,7 @@ def mark_request_delivery(tools, prompt, stage):
         return
     packets=package.get('impact_context',[]) if stage in {'semantic_discovery','assessment_repair'} else package.get('contract_context',[])
     present={o['id']:o for packet in packets for o in packet.get('observations',())}
+    present.update((o['id'], o) for o in package.get('context_observations', ()))
     for packet in packets:
         row=getattr(tools,'context_questions',{}).get(packet.get('question',{}).get('id'))
         if row is None or not row['observation_refs']:
@@ -763,6 +784,26 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
     package=copy.deepcopy(package)
     optional=[]
     omissions=[]
+    # The admitted operation pair and original authority remain mandatory.
+    # Other resolved observations are useful only if they fit after the
+    # active relationship evidence. The full investigation ledger is kept.
+    adaptive = bool(getattr(getattr(getattr(tools, 'impact', None), 'budget', None), 'ceilings', ()))
+    admission = package.get('investigation', {}).get('evidence_admission', {})
+    supplementary = []
+    if adaptive and stage.startswith('semantic_proof') and admission.get('admitted'):
+        operation_ids = {operation['observation_id'] for operation in admission['operations']}
+        observations = package.get('context_observations', [])
+        package['context_observations'] = [obs for obs in observations if obs['id'] in operation_ids]
+        supplementary = [(index, obs) for index, obs in enumerate(observations)
+                         if obs['id'] not in operation_ids]
+        # Gaps already appear in the evidence context and obligation ledger.
+        admission.pop('unresolved_proof_obligations', None)
+        evidence = package.get('evidence_context', {})
+        unique_refs = {}
+        for ref in evidence.get('source_observation_refs', []):
+            unique_refs[ref['id']] = ref
+        if 'source_observation_refs' in evidence:
+            evidence['source_observation_refs'] = list(unique_refs.values())
     for field in ('call_binding_facts','behavioral_examples','related_tests','review_focus','repository_map'):
         if field=='repository_map' and field not in package:continue
         if field=='call_binding_facts' and field not in package:continue
@@ -811,7 +852,7 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             tools.context_packing=getattr(tools,'context_packing',[])+[dict(stage=stage,omissions=omissions,status='unavailable')]
             if hasattr(tools,'record_context'):tools.record_context('request_packing',{'truncated':True,'error':'mandatory_packet_overflow'},stage=stage)
         raise BudgetExceeded('semantic prompt budget exhausted: mandatory context exceeds unchanged limit')
-    seen=set()
+    seen={obs['id'] for obs in package.get('context_observations', [])} if adaptive else set()
     supplied={o['id']:o for r in rows for o in r.get('observations',())}
     metadata_packets=[]
     for index,row in sorted(enumerate(rows),key=lambda item:not bool(item[1].get('observation_refs') or item[1].get('observations'))):
@@ -878,6 +919,16 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
         trial=copy.deepcopy(package);trial.setdefault('source_results',[]).append(entry)
         if size(trial)<=limit:package=trial
         else:omit('source_results',index,entry,'navigation_request_omission',True)
+    for index, observation in supplementary:
+        if observation['id'] in seen:
+            continue
+        trial = copy.deepcopy(package)
+        trial['context_observations'].append(observation)
+        if size(trial) <= limit:
+            package = trial
+            seen.add(observation['id'])
+        else:
+            omit('context_observations', index, observation, 'supplementary_source_request_omission', True)
     # Navigation summaries never evict actual observations. Fold repeated
     # declaration metadata into one bounded map when the packet has room.
     for index,row,packet in metadata_packets:
@@ -900,6 +951,10 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
         for row in rows:
             qid=row.get('question',{}).get('id')
             if qid in by_id and row.get('role_status') in {'clipped','unavailable'}:
+                if row['role_status'] == 'clipped' and by_id[qid].get('role_status') == 'ambiguous':
+                    # Packing cannot resolve the relationship. Preserve the
+                    # ambiguity while the separate packing record tracks loss.
+                    continue
                 by_id[qid].update(role_status=row['role_status'],reason=row['reason'])
         tools.context_packing=getattr(tools,'context_packing',[])+[dict(stage=stage,omissions=omissions,
             prompt_characters=size(package),status='clipped' if package['context_omissions']['present'] else 'prepared')]

@@ -73,3 +73,134 @@ def test_conflicting_sibling_does_not_hide_operation(tmp_path):
     context=build_change_context(p,s,['app.py'])
     assert any(c.symbol=='Parser.parse' and c.signature_changed for c in context.changes)
     assert any('Options.name' in reason for reason in context.unresolved_context)
+
+
+def test_unstarted_lookup_can_run_after_budget_expansion(tmp_path):
+    _, tools = fixture(tmp_path)
+    budget = tools.impact.budget
+    budget.max_queries = 1
+    budget.ceilings = (2, budget.max_spans, budget.max_chars, budget.graph_depth)
+    assert budget.reserve()
+    assert tools.impact.query('normal', providers='lexical')['lexical_status'] == 'budget_exhausted'
+    assert budget.admit(('different-source',), 10)
+    assert budget.expand('new evidence')
+    actual = tools.impact.query('normal', providers='lexical')
+    assert actual['matches'] and budget.queries == 2
+    assert tools.impact.query('normal', providers='lexical') == actual
+    assert budget.queries == 2
+
+
+def test_automatic_exploration_ranks_under_shared_retrieval_lock(tmp_path, monkeypatch):
+    from core.review import context_selection
+
+    _, _, _, tools, questions = setup_case(tmp_path)
+    checked = []
+    rank = context_selection.rank_candidates
+
+    def check_lock(*args):
+        # A competing thread cannot enter a cache mutation while automatic
+        # follow-up is reading the shared observations for a source window.
+        from threading import Thread
+        acquired = []
+        lock = tools.impact._lock
+
+        def try_lock():
+            owns = lock.acquire(blocking=False)
+            acquired.append(owns)
+            if owns:
+                lock.release()
+
+        thread = Thread(target=try_lock)
+        thread.start()
+        thread.join(timeout=2)
+        assert acquired == [False]
+        checked.append(True)
+        return rank(*args)
+
+    monkeypatch.setattr(context_selection, 'rank_candidates', check_lock)
+    attempt = context_selection.explore_missing_context(tools, questions, questions[0].unit_id)
+    assert checked and attempt['status'] == 'captured'
+
+
+def test_equivalent_directed_request_reuses_source_in_another_bundle(tmp_path):
+    from dataclasses import replace
+    from core.input.tools import SnapshotBundleTools
+    from core.review.budget import ReviewBudget
+    from core.review.source_tools import SourceRequest, explore
+
+    bundle, first = fixture(tmp_path)
+    second = SnapshotBundleTools(replace(bundle, id='second'), index=first.index,
+                                 provider=first.provider, snapshot=first.snapshot, impact=first.impact)
+    second.evidence_view = EvidenceView(second.provider, second.snapshot)
+    calls = []
+    budget = ReviewBudget()
+
+    def run(tools, line, direction):
+        req = SourceRequest.model_validate(request('find_symbol', 'policy.py', 'normal', line=line, direction=direction))
+        return explore(tools, req, calls=calls, review_budget=budget, origin='CU-001',
+                       question='Which operation handles the value?', capacity=True)
+
+    original = run(first, 1, 'callers')
+    repeated = run(first, 2, 'tests')
+    reused = run(second, 3, 'callees')
+    assert original['result']['status'] == 'captured' and original['attempted']
+    assert repeated['result']['error'] == 'duplicate_request'
+    assert reused['result'] == original['result'] and reused['reused'] and not reused['attempted']
+    assert second.impact.budget.queries == 1
+    observation = second.source_observations[reused['result']['observation']['id']]
+    assert second.evidence_view.authenticate(observation, ('policy.py',))
+
+
+def test_proof_packing_keeps_both_operations_when_additional_context_cannot_fit(tmp_path):
+    import json
+    from core.intent.observations import collect_observations
+    from core.review.context_selection import pack_request_context
+    from core.agent.semantic import PROVE
+
+    _, _, _, tools, _ = setup_case(tmp_path, extras={'helper.py': '# ' + 'a' * 2000 + '\n'})
+    tools.impact.budget.ceilings = (64, 256, 500000, 4)
+    observations, _ = collect_observations(tools.provider, tools.snapshot, ('app.py', 'helper.py'))
+    primary = [obs for obs in observations if obs.path == 'app.py']
+    assert {obs.revision_side for obs in primary} == {'base', 'head'}
+    original = {'requirement': {'id': 'R1', 'acceptance_criterion': 'Preserve the default result'}}
+    package = {'investigation': {'evidence_admission': {'admitted': True, 'operations': [
+        {'observation_id': obs.id, 'side': obs.revision_side} for obs in primary]},
+        'obligations': [{'role': 'expectation_authority', 'status': 'available_uninspected'}]},
+        'evidence_context': {'original_requirements': [original]},
+        'context_observations': [obs.model_dump(mode='json') for obs in observations]}
+    packed = pack_request_context(package, instruction=PROVE, tools=tools, stage='semantic_proof', limit=3000)
+    assert {obs['id'] for obs in packed['context_observations']} == {obs.id for obs in primary}
+    assert len(PROVE + '\nPACKAGE\n' + json.dumps(packed)) <= 3000
+    assert packed['evidence_context']['original_requirements'] == [original]
+    assert packed['context_omissions']['present']
+    assert all(row['required'] for row in tools.context_packing[-1]['omissions'])
+    assert {row['path'] for row in tools.context_packing[-1]['omissions']} == {'helper.py'}
+
+
+def test_decorated_member_keeps_consumer_source_with_unresolved_dispatch(tmp_path):
+    from core.review.context_selection import explore_missing_context, mark_request_delivery, pack_request_context
+    import json
+
+    body = 'class Adapter(object):\n    @wrapper\n    def send(self, item):\n        return item\n'
+    extras = {
+        'client.py': 'from app import Adapter as Target\ndef consume(item):\n    sender = Target()\n    return sender.send(item)\n',
+        'outer.py': 'from client import consume\ndef upstream(item):\n    return consume(item)\n',
+    }
+    _, _, _, tools, questions = setup_case(tmp_path, body, body.replace('self, item', 'self, item, option'), extras)
+    tools.impact.budget.max_queries = 8
+    rows = retrieve_context_questions(tools, questions)
+    callers = [row for row in rows if row['question']['role'] == 'caller_contract']
+    assert len(callers) == 2
+    assert all(row['role_status'] == 'ambiguous' and row['observation_refs'] for row in callers)
+    assert all(row['reason'] == 'decorated_member_dispatch_unresolved' for row in callers)
+    assert all('return sender.send(item)' in row['observations'][0]['text'] for row in callers)
+    assert all(row['source_navigation'][0]['binding_uncertainty'] == 'decorated_member' for row in callers)
+    packed = pack_request_context({'impact_context': callers}, instruction='prompt', tools=tools, limit=500)
+    assert packed['impact_context'] == [] and packed['context_omissions']['present']
+    assert all(row['role_status'] == 'ambiguous' and not row['delivered_to'] for row in callers)
+    attempt = explore_missing_context(tools, questions, questions[0].unit_id)
+    assert attempt['status'] == 'captured'
+    assert tools.source_observations[attempt['new_observation_refs'][0]].path == 'outer.py'
+    delivered = pack_request_context({'impact_context': callers}, instruction='prompt', tools=tools)
+    mark_request_delivery(tools, 'prompt\nPACKAGE\n' + json.dumps(delivered), 'semantic_discovery')
+    assert all(row['delivered_to'] and row['role_status'] == 'ambiguous' for row in callers)

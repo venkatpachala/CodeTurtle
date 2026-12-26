@@ -364,6 +364,7 @@ class SnapshotLeadRetrieval:
         if side not in {'base', 'head'} or not isinstance(symbol, str) or len(symbol) > 512 or (not module_imports and not re.fullmatch(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*', symbol)):
             return result | {'error': 'invalid_query', 'status': 'denied'}
         leads = []
+        queries_before = self.budget.queries
         if getattr(self.graph, 'availability', {}).get(side, {}).get('status') == 'degraded':
             result['graph_reason'] = 'artifact_or_source_unavailable'
         elif self.graph is not None and providers != 'lexical':
@@ -470,5 +471,9 @@ class SnapshotLeadRetrieval:
         from core.review.context_health import request_outcome
         row = request_outcome(self.snapshot, kind, result, side=side, path=path, symbol=symbol)
         self.context_queries[(row['id'], row['status'], row['reason'])] = row
-        self._cache[key] = copy.deepcopy(result)
+        # A request denied before any lookup may become eligible after an
+        # evidence-driven expansion. Keep completed and partial work cached
+        # so the same request cannot charge a completed provider twice.
+        if self.budget.queries != queries_before or not result['truncated']:
+            self._cache[key] = copy.deepcopy(result)
         return result

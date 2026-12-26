@@ -80,6 +80,10 @@ class ReviewDiagnostics:
         with self._lock:
             self._append(event, **fields)
 
+    def collection_failed(self):
+        with self._lock:
+            self.collection_errors += 1
+
     def _append(self, event, **fields):
         payload = {**fields, "event": event, "run_id": self.run_id, "case_id": self.case_id,
                    "sequence": len(self._events) + 1}
@@ -99,12 +103,13 @@ class ReviewDiagnostics:
         self._bytes += size
 
     def to_dict(self):
-        return {"version": "00d-diagnostics-v1", "run_id": self.run_id, "case_id": self.case_id,
-                "status": "partial" if self.dropped_events or self.collection_errors else "recorded",
-                "capture_responses": self.capture_responses,
-                "dropped_events": self.dropped_events, "collection_errors": self.collection_errors,
-                "recorded_bytes": self._bytes, "max_bytes": self.max_bytes, "max_events": self.max_events,
-                "events": json.loads(json.dumps(self._events))}
+        with self._lock:
+            return {"version": "00d-diagnostics-v1", "run_id": self.run_id, "case_id": self.case_id,
+                    "status": "partial" if self.dropped_events or self.collection_errors else "recorded",
+                    "capture_responses": self.capture_responses,
+                    "dropped_events": self.dropped_events, "collection_errors": self.collection_errors,
+                    "recorded_bytes": self._bytes, "max_bytes": self.max_bytes, "max_events": self.max_events,
+                    "events": json.loads(json.dumps(self._events))}
 
 
 @contextmanager
@@ -132,18 +137,20 @@ def emit(event, **fields):
     collector = _active.get()
     if collector is None:
         return
-    if len(collector._events) >= collector.max_events:
-        collector.dropped_events += 1
-        return
-    try:
-        scope = {} if "request_id" in fields and fields["request_id"] is None else (
-            _request.get() or (collector._last_call if event.startswith("validation.") else {}))
-        payload = json.loads(_encode_bounded({**(_identity.get() or {}), **scope, **fields}, collector.max_bytes-collector._bytes))
-        collector.record(event, **payload)
-    except _Limit:
-        collector.dropped_events += 1
-    except Exception:
-        collector.collection_errors += 1
+    with collector._lock:
+        if len(collector._events) >= collector.max_events:
+            collector.dropped_events += 1
+            return
+        try:
+            scope = {} if "request_id" in fields and fields["request_id"] is None else (
+                _request.get() or (collector._last_call if event.startswith("validation.") else {}))
+            payload = json.loads(_encode_bounded(
+                {**(_identity.get() or {}), **scope, **fields}, collector.max_bytes - collector._bytes))
+            collector.record(event, **payload)
+        except _Limit:
+            collector.dropped_events += 1
+        except Exception:
+            collector.collection_failed()
 
 
 def rejection(stage, error, **ids):
@@ -160,7 +167,7 @@ def rejection(stage, error, **ids):
              "category": category, "error_type": type(error).__name__, "error_sha256": _hash(message),
              "semantic_consistency": "unknown"})
     except Exception:
-        _active.get().collection_errors += 1
+        _active.get().collection_failed()
 
 
 def clear_request():
@@ -182,7 +189,7 @@ def identify(snapshot):
         _identity.set({"snapshot_id": snapshot.id, "base_sha": snapshot.base_sha, "head_sha": snapshot.head_sha}
                       if snapshot is not None else {"snapshot_id": None, "source_identity": "unknown"})
     except Exception:
-        _active.get().collection_errors += 1
+        _active.get().collection_failed()
 
 
 def _source_view(item):
@@ -200,7 +207,7 @@ def observe_context(event, records, **fields):
                              for item in records[:100]], omitted=max(0, len(records)-100),
              retrieval_completeness="unknown", **fields)
     except Exception:
-        _active.get().collection_errors += 1
+        _active.get().collection_failed()
 
 
 def _package_view(prompt):
@@ -272,7 +279,7 @@ def diagnostic_call(complete, prompt, stage, *, output_cap=None, schema=None, **
             emit("model.request", prompt_sha256=_hash(prompt), prompt_characters=len(prompt),
                  output_cap=output_cap, schema_sha256=schema_hash, **package)
         except Exception:
-            collector.collection_errors += 1
+            collector.collection_failed()
         try:
             raw = complete()
         except Exception as error:
@@ -282,7 +289,7 @@ def diagnostic_call(complete, prompt, stage, *, output_cap=None, schema=None, **
             if isinstance(raw, str):
                 emit("model.response", **_response_view(raw))
         except Exception:
-            collector.collection_errors += 1
+            collector.collection_failed()
         return raw
     finally:
         _request.reset(token)
@@ -311,4 +318,4 @@ def record_result(result):
                  status=record.status, verdict=record.verdict, verification_method=record.verification_method,
                  observation_refs=list(record.observation_refs), attempts=len(record.attempts))
     except Exception:
-        _active.get().collection_errors += 1
+        _active.get().collection_failed()
