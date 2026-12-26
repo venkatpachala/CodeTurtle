@@ -49,15 +49,19 @@ class SnapshotBundleTools(BundleTools):
         if side == "base" and self.index is not None:
             starts = [int(h.old_start) for h in self.index.hunks_for(resolved) if h.old_start > 0]
         from core.input.excerpts import capture_excerpt
+        # Local operation capture is independent of final prompt admission.
+        # Prefer an exact function to clipping a large containing module.
+        adaptive = bool(symbol and getattr(getattr(self.impact,'budget',None),'ceilings',()))
         excerpt = capture_excerpt("\n".join(lines), resolved, symbol=symbol,
-                                  anchor=max(1, anchor or min(starts or [1])), max_lines=100, max_chars=4000)
+                                  anchor=max(1, anchor or min(starts or [1])), max_lines=300 if adaptive else 100, max_chars=8500 if adaptive else 4000,
+                                  prefer_symbol=adaptive)
         # Split only at actual statement boundaries; every fragment retains its
         # physical range. All fragments share the original capture allowance.
         fragments=excerpt.fragments or ((excerpt.start_line,excerpt.start_line+len(excerpt.text.splitlines())-1,excerpt.text),)
         admitted=[];numbered=[];used=0;fragment_omitted=False
         for first,last,body in sorted(fragments,key=lambda f:(not f[0]<=max(1,anchor or min(starts or [1]))<=f[1],f[0])):
             rendered="\n".join(f"{i}: {line}" for i,line in enumerate(body.splitlines(),first))
-            if used+len(rendered)+(1 if numbered else 0)>5000:
+            if used+len(rendered)+(1 if numbered else 0)>(12000 if adaptive else 5000):
                 fragment_omitted=True;continue
             admitted.append((first,last,body));numbered.append(rendered);used+=len(rendered)+(1 if len(numbered)>1 else 0)
         observations=[]

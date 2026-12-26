@@ -326,6 +326,10 @@ class ReviewRuntime:
             if hasattr(agent, "run_result"):
                 result = agent.run_result(bundle, tools)
                 record = result.to_dict() if hasattr(result, "to_dict") else dict(result)
+                if getattr(tools,'impact_records',None):
+                    record['operation_impacts']=list(tools.impact_records.values())
+                if getattr(tools,'submitted_context',None):
+                    record['submitted_context']=tools.submitted_context
                 record["bundle_id"] = bundle.id
                 return list(getattr(result, "candidates", []) or []), record
             candidates = list(agent.run(bundle, tools) or [])

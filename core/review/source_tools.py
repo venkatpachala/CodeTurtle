@@ -90,6 +90,9 @@ def _lookup(tools, request, retrieval):
                     "relationships": [{k: e[k] for k in ("source_path", "target_path", "source_symbol",
                                         "target_symbol", "relation", "artifact_id") if k in e}
                                       for e in hit.get("relationships", [])[:3]]}
+        if graph:
+            from core.review.navigation import graph_walk
+            metadata["further_leads"] = graph_walk(retrieval,request,hits)
     else:
         if not budget.reserve():
             return {"status": "deferred", "error": "shared_query_budget"}

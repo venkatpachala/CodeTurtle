@@ -355,7 +355,10 @@ def run_semantic(agent, bundle, tools):
     attempts = 0
     discovery_attempts = 0
     from core.review.admission import plan_admission
-    admitted, admission = plan_admission(list(bundle.units or []), max_units=min(12, agent.max_steps*2))
+    adaptive = bool(getattr(getattr(getattr(tools,'impact',None),'budget',None),'ceilings',()))
+    admitted, admission = plan_admission(list(bundle.units or []),
+        max_units=len(bundle.units or []) if adaptive else min(12, agent.max_steps*2),
+        max_chars=agent.budget.max_prompt_chars if adaptive and agent.budget else 9500)
     from core.review.context_budget import context_character_limit
     prompt_cap = context_character_limit()
     emit("discovery.admission", bundle_id=bundle.id, admission=admission,
@@ -387,6 +390,14 @@ def run_semantic(agent, bundle, tools):
                 active_proof["attempts"].append(VerificationAttempt.capture(prompt,None,len(active_proof["attempts"])+1,stage,
                     disposition_for("provider_error",category="provider")).model_dump(mode="json"))
             raise
+        if adaptive:
+            from core.review.diagnostics import _package_view
+            packet=_package_view(prompt)
+            tools.submitted_context=getattr(tools,'submitted_context',[])
+            tools.submitted_context.append(dict(stage=stage,characters=len(prompt),
+                prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(),unit_ids=packet['unit_ids'],
+                sources=packet['source_inventory'],omitted_sources=packet['source_inventory_omitted'],
+                token_count=agent.usage_records[-1].get('token_count') if agent.usage_records else None))
         if getattr(tools,'context_questions',None):
             from core.review.context_selection import mark_request_delivery
             mark_request_delivery(tools,prompt,stage)
@@ -422,6 +433,10 @@ def run_semantic(agent, bundle, tools):
             initialize_questions, packet_for_request, question_records)
         question_plan = plan_context_questions(admitted,bundle.change_context,snapshot=tools.snapshot,index=tools.index)
         initialize_questions(tools,question_plan)
+        if adaptive:
+            from core.review.admission import operation_order
+            admitted = operation_order(admitted, admission, question_plan, bundle.change_context['changes'])
+            pending = [str(_unit(u,'id')) for u in admitted]
 
     def contract_context(symbols):
         if planned_context:
@@ -474,6 +489,13 @@ def run_semantic(agent, bundle, tools):
         if not pending or discovery_attempts >= agent.max_steps:
             break
         selected = retry_ids or pending[:2]
+        if adaptive and not retry_ids:
+            # Cover multiple declaration hunks with a single shared body.
+            owners = {a['unit_id']: a.get('operation_group') for a in admission}
+            if owners.get(pending[0]):
+                siblings = [u for u in pending if owners.get(u)==owners[pending[0]]]
+                if len(siblings)>1:
+                    selected = siblings[:4]
         retry_ids = None
         schema = _assessment_schema(selected, bundle.requirements)
         package = {"units":[{"unit_id":uid,"path":_unit(by_id[uid],"path"),"kind":_unit(by_id[uid],"kind"),
@@ -490,6 +512,9 @@ def run_semantic(agent, bundle, tools):
         package['operation_capture_omissions']=getattr(tools,'operation_capture_omissions',[])
         package["impact_context"] = contract_context(
             str(symbol) for uid in selected for symbol in _unit(by_id[uid], "symbols", []))
+        if adaptive and planned_context:
+            from core.review.navigation import impact_map
+            package['repository_map'] = impact_map(tools,selected_questions,package['impact_context'])
         from core.intelligence.call_binding import binding_facts
         if not planned_context:_authenticate_changed_files(tools)
         package['call_binding_facts'] = binding_facts(
@@ -609,6 +634,9 @@ def run_semantic(agent, bundle, tools):
                 pending=[uid for uid in pending if uid!=recovery_unit];recovery_unit=None
                 continue
             if isinstance(error,BudgetExceeded):
+                if "mandatory" in str(error) or "context" in str(error):
+                    pending = [uid for uid in pending if uid not in selected]
+                    continue
                 break
             if not repair_available:
                 pending = [uid for uid in pending if uid not in selected]
@@ -618,6 +646,10 @@ def run_semantic(agent, bundle, tools):
             retry_ids = selected[:1] if "truncated" in str(error) else selected
             next_stage = "assessment_repair"
 
+    for plan in admission:
+        plan['assessment_received'] = plan['unit_id'] in valid
+        if plan['selected'] and not plan['assessment_received']:
+            plan['deferred_reason'] = 'step_or_request_limit' if discovery_attempts>=agent.max_steps else 'assessment_unavailable'
     for unit in bundle.units or []:
         uid = str(_unit(unit,"id"))
         row = valid.get(uid)
@@ -739,6 +771,12 @@ def run_semantic(agent, bundle, tools):
                 raise ValueError(proof_admission.reason)
             if any(o['role']=='expectation_authority' and o['required'] and o['status']=='unavailable' for o in ledger['obligations']):
                 raise ValueError("original requirement authority unavailable")
+            # Use a balanced, anchor-ranked subset of *existing* selectable
+            # spans for large operations. Never widen the six-line proof scope.
+            if adaptive and sum(len(json.dumps(s)) for s in spans)>4000:
+                original=len(spans)
+                spans=[s for side in ('base','head') for s in [x for x in spans if x['side']==side][:5]]
+                record['omitted_span_count']=original-len(spans)
             schema = span_proof_schema(spans)
             package={"hypothesis_id":hyp.id,"path":hyp.file,"trigger":lead.trigger,"expected":lead.expected.model_dump(),
                      "suspected":lead.suspected.model_dump(),"source_spans":spans}

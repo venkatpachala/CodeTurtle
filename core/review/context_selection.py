@@ -763,7 +763,8 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
     package=copy.deepcopy(package)
     optional=[]
     omissions=[]
-    for field in ('behavioral_examples','related_tests','review_focus','call_binding_facts'):
+    for field in ('call_binding_facts','behavioral_examples','related_tests','review_focus','repository_map'):
+        if field=='repository_map' and field not in package:continue
         if field=='call_binding_facts' and field not in package:continue
         for index,value in enumerate(package.pop(field,[])):
             optional.append((field,index,value))
@@ -877,6 +878,8 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
         trial=copy.deepcopy(package);trial.setdefault('source_results',[]).append(entry)
         if size(trial)<=limit:package=trial
         else:omit('source_results',index,entry,'navigation_request_omission',True)
+    # Navigation summaries never evict actual observations. Fold repeated
+    # declaration metadata into one bounded map when the packet has room.
     for index,row,packet in metadata_packets:
         trial=copy.deepcopy(package);trial[context_key].append(packet)
         if size(trial)<=limit:

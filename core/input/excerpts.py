@@ -71,7 +71,7 @@ def lexical_dependencies(tree: ast.Module, node: ast.FunctionDef | ast.AsyncFunc
 
 
 def capture_excerpt(content: str, path: str, *, symbol: str = "", anchor: int = 1,
-                    max_lines: int = 120, max_chars: int = 5000) -> SourceExcerpt:
+                    max_lines: int = 120, max_chars: int = 5000, prefer_symbol: bool = False) -> SourceExcerpt:
     """Success is complete *within the declared scope*, never whole-repo proof.
 
     A non-file scope is conclusive only when the selected module function has no
@@ -81,7 +81,7 @@ def capture_excerpt(content: str, path: str, *, symbol: str = "", anchor: int = 
     if min(max_lines, max_chars, anchor) <= 0:
         raise ValueError("excerpt limits and anchor must be positive")
     lines = content.splitlines()
-    if len(lines) <= max_lines and len("\n".join(lines)) <= max_chars:
+    if not (prefer_symbol and (len(lines)>100 or len(content)>4000)) and len(lines) <= max_lines and len("\n".join(lines)) <= max_chars:
         return SourceExcerpt("\n".join(lines), 1, "file", "", True)
     selected = None
     bounds=None

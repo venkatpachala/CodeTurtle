@@ -86,3 +86,32 @@ def plan_admission(units: list, *, max_units: int = 8, max_chars: int = 9500) ->
         records.append({"unit_id": str(get(unit, "id")), "path": str(get(unit, "path")),
                         **asdict(item), "selected": reason == "selected", "reason": reason})
     return selected, records
+
+
+def operation_order(units, records, questions, changes):
+    """Group all hunks of the same operation, scheduling its body first."""
+    from collections import defaultdict
+    keys = defaultdict(list)
+    for q in questions:
+        if q.symbol and (q.path,q.symbol) not in keys[q.unit_id]:
+            keys[q.unit_id].append((q.path,q.symbol))
+    by_symbol={(c['path'],c['symbol']):c for c in changes}
+    groups=defaultdict(list)
+    for u in units:
+        uid=str(get(u,'id'))
+        owner=next(iter(keys[uid]), (get(u,'path'),uid))
+        groups[owner].append(u)
+    ranks={str(get(u,'id')):i for i,u in enumerate(units)}
+    plans={r['unit_id']:r for r in records}
+    def body_first(u):
+        uid=str(get(u,'id'))
+        change=by_symbol.get(next(iter(keys[uid]),None),{})
+        first=change.get('head_line') or change.get('base_line') or 0
+        end=change.get('head_end_line') or change.get('base_end_line') or first
+        return (not (get(u,'start_line',1)<=end and get(u,'end_line',1)>=first),ranks[uid])
+    ordered=[]
+    for owner, group in groups.items():
+        for u in sorted(group,key=body_first):
+            plans[str(get(u,'id'))]['operation_group']=list(owner)
+            ordered.append(u)
+    return ordered

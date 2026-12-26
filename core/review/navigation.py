@@ -172,3 +172,88 @@ def structural_lookup(tools, request, retrieval, deadline):
     if not obs or not tools.evidence_view.authenticate(obs,(path,)):
         return dict(status='unavailable',error='source_'+status)
     return dict(meta,status='captured',observation=obs.model_dump(mode='json'))
+
+
+def impact_map(tools, questions, records):
+    """Bounded operation map. Keep the full source in the existing evidence view."""
+    from collections import Counter
+    from itertools import islice
+    from core.input.snapshot import InputError
+    import json
+    retrieval = tools.impact
+    owners = list(dict.fromkeys((q.path,q.symbol) for q in questions if q.symbol))
+    related = Counter(h['path'] for r in records for h in r.get('source_navigation',()))
+    result = []
+    for path,name in owners[:16]:
+        key = (path,name)
+        if key not in retrieval.navigation:
+            entry = dict(path=path,symbol=name,sides={},authority='navigation_only')
+            pair = {}
+            for side in ('base','head'):
+                try:
+                    check_deadline(retrieval.budget.started + retrieval.budget.max_seconds)
+                    source, tree = source_tree(tools,path,side)
+                    runtime, stubs = definitions_by_name(tree)
+                    if len(runtime.get(name,())) != 1:
+                        continue
+                    node=runtime[name][0]
+                    pair[side]=node
+                    identity=symbol_identity(tools.snapshot,source,name,node)
+                    declarations = [symbol_identity(tools.snapshot,source,name,n,'overload')
+                                    for n in stubs.get(name,())[:16]]
+                    names={n.id for n in ast.walk(node) if isinstance(n,ast.Name)}
+                    imports={k:v for k,v in _imports(tree,path).items() if k in names}
+                    entry['sides'][side]=dict(identity=identity, declarations=declarations,
+                        declarations_omitted=len(stubs.get(name,()))-len(declarations),
+                        parameters=[p.arg for p in (*node.args.posonlyargs,*node.args.args,*node.args.kwonlyargs)]
+                                   if isinstance(node,FUNCTION) else [],
+                        imports=dict(islice(imports.items(),12)),
+                        calls=list(dict.fromkeys(_call_name(n.func) or '<dynamic>'
+                                   for n in ast.walk(node) if isinstance(n,ast.Call)))[:16],
+                        dispatch=list(islice(dispatch_hints(ast.Module(body=[node],type_ignores=[])),4)))
+                except (ValueError, InputError, UnicodeError, RecursionError, SyntaxError):
+                    continue
+            if len(pair)==2:
+                entry['signature_delta']=signature_delta(pair['base'],pair['head'])
+                entry['imports_changed']=entry['sides']['base']['imports'] != entry['sides']['head']['imports']
+            retrieval.navigation[key]=entry
+        entry=retrieval.navigation[key]
+        links=[{'side':r['question']['side'],'role':r['question']['role'],
+                'status':r['role_status'],'observations':r.get('observation_refs',[])}
+               for r in records if r['question']['path']==path and r['question']['symbol']==name]
+        # Mentioned changed operations outrank other definitions. Each distinct
+        # path gets one position, regardless of the number of repeated matches.
+        compact={s:dict(lines=[v['identity']['first'],v['identity']['last']],
+                        id=v['identity']['id'],args=v['parameters'][:12],
+                        imports=v['imports'],calls=v['calls'][:6],dispatch=v['dispatch'])
+                 for s,v in entry['sides'].items()}
+        result.append(dict(path=path,symbol=name,scope='navigation_only',sides=compact,
+                           signature_delta=entry.get('signature_delta'),links=links[:6],
+                           related_paths=[p for p,_ in related.most_common(4)]))
+        tools.impact_records=getattr(tools,'impact_records',{})
+        tools.impact_records[key]=dict(entry,links=links)
+    return result
+
+
+def graph_walk(retrieval, request, matches):
+    """At most one next frontier per depth. Every new graph lookup is charged."""
+    direction=request.direction
+    if direction not in {'callers','callees'}:
+        return []
+    endpoint='source' if direction=='callers' else 'target'
+    seen={(request.path,request.query)}
+    rows=[]
+    for _ in range(1,retrieval.budget.graph_depth):
+        choices=[(edge.get(endpoint+'_path'),edge.get(endpoint+'_symbol'))
+                 for hit in matches for edge in hit.get('relationships',()) if edge]
+        seed=next((v for v in choices if all(v) and v not in seen and context_path(v[0])),None)
+        if not seed or retrieval.budget.queries >= retrieval.budget.max_queries:
+            break
+        seen.add(seed)
+        result=retrieval.query(seed[1],kind=direction,path=seed[0],side=request.side,
+                               providers='graph',capture_previews=False)
+        matches=result['matches']
+        rows.append(dict(path=seed[0],symbol=seed[1],artifact=result.get('artifact_id'),
+                         status=result['graph_status'],locations=[(m['path'],m['line']) for m in matches[:3]
+                                if context_path(m['path'])],coverage='partial'))
+    return rows
