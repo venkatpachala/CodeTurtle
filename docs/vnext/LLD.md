@@ -1,3 +1,11 @@
+# Investigation, admission and tool delivery — 2026-12-26
+
+`run_semantic` registers root identities before directed requests for hypotheses. It may investigate one lead early after authenticating its directional operation pair. `reconcile_source_references` can replace a physical partial reference with a compatible complete observation. `prepare` and `conclude` retain directional obligation IDs, scope, resolution attempts and candidate-withholding reasons. Final verification re-resolves its own evidence.
+
+`AIGateway.assess_budget` prices the same prepared body and schema used by invocation. `SpendLedger` still reserves atomically and reconciles reported usage. Source navigation tracks each origin separately, suppresses repeated work and reauthenticates cached observations. The packer records omissions. Full-packet equality checks track delivered navigation replies on successful provider round trips. [Functions, budgets and test receipts](tasks/20261226-investigation-agent-reliability.md).
+
+## Prior low-level design records
+
 # Guided repository review — 2026-12-26
 
 `ReviewRuntime.run` resolves the graph profile and prepares pinned BASE and HEAD in `SnapshotGraphProvider.prepare`. `SnapshotLeadRetrieval` owns review-scoped lookup, capture and query caching. Unique admitted spans allow bounded budget expansion from 16 to 64 queries. Each lookup records service outcome separately from whether it yielded an authenticated role witness. The tool layer accepts only typed revision/path-scoped operations. Equivalent successful requests can reuse a snapshot observation across bundles by reauthenticating it in the receiving view.

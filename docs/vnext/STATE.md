@@ -1,3 +1,13 @@
+# R8–R10 deterministic qualification — 2026-12-26
+
+Local implementation is submitted for owner acceptance on `feat/investigation-agent-reliability`, based on qualified main `8a2242a`. R8 adds directional hypothesis obligations and authenticated source reuse. R9 schedules bounded proof-ready work and checks prepared-request cost before native proof and final verification. R10 traces directed reads, provenance, explicit deferrals and actual request delivery. The matched source reconciliation fixture advances to candidate construction. A separate canonical fixture reaches independent verification and a nonblocking medium finding.
+
+Exact code checkpoint `08d2cad` passed 1,599 tests with zero failures, zero errors and 21 existing skips. The integrated focused selection passed 179 tests. Qualification used the existing sealed Bubblewrap profile with restricted Graphify extraction enabled. The source tree, command and hash-checked evidence are recorded in the task report.
+
+Cross-file dependency closure, exact token safety, native analytical quality and the outstanding precision/recall gate remain unqualified. The archived four-case batch still has two discovered annotated roots, one supporting proof and zero independently verified findings. No native inference, external target execution, publication, main update or R11–R13 work was performed in this cycle. [Implementation and qualification](tasks/20261226-investigation-agent-reliability.md).
+
+## Prior lifecycle records
+
 # Main integration qualified — 2026-12-26
 
 Owner authorized integration, logical commits, normal publication to main, and CI correction. The accepted analytical engine through `a477be3dfa86dcc33b25e2dc10931801da168de5` is preserved with its original 31 development commits. Report-only preview, MCP, evaluation, packaging, CI and documentation changes have been reconciled in a separate integration worktree. The original development checkout, safety branch and private backup remain intact.

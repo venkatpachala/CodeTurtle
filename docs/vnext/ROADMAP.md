@@ -1,3 +1,9 @@
+# R8–R10 owner acceptance boundary — 2026-12-26
+
+The local cycle covers compatible investigation evidence reuse, bounded proof priority and repository tool delivery. Native analytical qualification remains open. The next decision is whether to authorize a frozen native development diagnostic under verified spending authority. R11–R13 have not started. [Results and readiness](tasks/20261226-investigation-agent-reliability.md).
+
+## Prior roadmap records
+
 # Integration publication boundary — 2026-12-26
 
 The owner authorized publication of accepted repository work through R0–R7 and the report-only preview. The integration is qualified locally with 1,559 passing tests and 21 unchanged skips. R8–R13 analytical changes remain outside this task. Native analytical quality and independently verified defect delivery remain unqualified. See [integration record](tasks/20261226-main-integration.md) and [current state](STATE.md).

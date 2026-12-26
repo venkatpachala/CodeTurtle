@@ -1,3 +1,11 @@
+# Investigation reliability — 2026-12-26
+
+The canonical semantic pipeline separates authenticated operation scope, hypothesis-specific candidate obligations and final verification. It shares authenticated source within the existing directional evidence store. Each adaptive worker can prioritize one proof-ready hypothesis before remaining discovery. The gateway prices the prepared request against current headroom and retains authoritative reservation and reconciliation at transmission.
+
+Repository tool requests use the existing bounded read-only coordinator. Result provenance tracks structural graph leads, exact capture, packing and confirmed delivery as separate stages. The canonical policy and publication path continue to consume only independently verified results. [Scope and qualification](tasks/20261226-investigation-agent-reliability.md).
+
+## Prior architecture records
+
 # Analytical engine overview — 2026-12-26
 
 The canonical semantic path groups pinned change units by operation and admits fitting batches. One review-scoped coordinator combines Graphify and lexical discovery with targeted Python syntax checks. Source snapshots and evidence identities govern every observation. Missing graph sides appear explicitly in the review and retain lexical eligibility. Navigation maps describe signatures, relationships and paths, while proof receives authenticated operation source and authority.
