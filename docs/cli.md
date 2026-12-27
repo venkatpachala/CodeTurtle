@@ -64,7 +64,7 @@ backslash for continuation:
 From **PowerShell**, this equivalent single line launches WSL:
 
 ```powershell
-wsl.exe -d Ubuntu --cd /home/venkat/projects/CodeTurtle .venv/bin/python -m cli.main review https://github.com/BerriAI/litellm/pull/53337 --github-auth gh --dry-run --show-uncertain --json-output .validation/my-pr-review.json
+wsl.exe -d Ubuntu --cd /path/to/CodeTurtle .venv/bin/python -m cli.main review https://github.com/BerriAI/litellm/pull/53337 --github-auth gh --dry-run --show-uncertain --json-output .validation/my-pr-review.json
 ```
 
 PowerShell backticks entered in Bash perform command substitution. If Bash is

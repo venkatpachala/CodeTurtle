@@ -41,7 +41,7 @@ def main():
     require(0 < resource.getrlimit(resource.RLIMIT_CPU)[1] <= 60)
     require(0 < resource.getrlimit(resource.RLIMIT_FSIZE)[1] <= 67108864)
     require(str(Path('/proc/self/ns/net').readlink()) != os.environ['QUAL_HOST_NETNS'])
-    require(not Path('/home/venkat').exists() and not Path('/root/.ssh').exists())
+    require(not Path('/home').exists() and not Path('/root/.ssh').exists())
     require(not list(Path('/tmp/home').iterdir()))
     require(not any(any(word in name for word in ('SECRET', 'TOKEN', 'PASSWORD', 'API_KEY')) for name in os.environ))
     for path, cap in (('/tmp', 268435456), ('/output', 67108864)):
