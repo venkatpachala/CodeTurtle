@@ -133,3 +133,11 @@ def test_expanded_aliases_cannot_exhaust_outcome_rendering():
     result = analyze_path(ast.parse(source).body[0], {})
     assert result["reason"] == "literal_state_limit"
     assert result["outcome"] is None
+
+
+def test_tuple_membership_abstains_without_inventing_type_error():
+    node = ast.parse("def choose(key, values):\n    return key in values\n").body[0]
+    result = analyze_path(node, {"key": (1,), "values": {}})
+    assert result["status"] == "unsupported"
+    assert result["reason"] == "membership_key_outside_scalar_domain"
+    assert result["outcome"] is None
