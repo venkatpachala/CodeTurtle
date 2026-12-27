@@ -252,7 +252,7 @@ class SourceFindingVerifier:
                           behavior=BehavioralClaim.from_claim(claim,hypothesis_id=candidate.hypothesis_id))
             from core.intelligence.conditional_invocation import requires_receiver_confirmation
 
-            if requires_receiver_confirmation(claim.violating_condition):
+            if requires_receiver_confirmation(claim.violating_condition) and 'Construct ' not in claim.violating_condition:
                 reason = "conditional source consequence requires independent receiver, dispatch and authority evidence"
                 return "UNCERTAIN"
             if self.provider is None or self.snapshot is None:
@@ -283,6 +283,17 @@ class SourceFindingVerifier:
             if gaps:
                 reason = "; ".join(gaps)
                 return "UNCERTAIN"
+            from core.verification.method_contract import RULE_ID as METHOD_RULE, verify_method
+            method_decision = verify_method(candidate, observations)
+            if method_decision is not None:
+                validate_finding_decision(method_decision, candidate, {obs.id: obs for obs in observations}, gaps)
+                decision, verdict, status, reason = method_decision, 'supported', 'completed', method_decision.rationale
+                method, rule_id = 'source_rule', METHOD_RULE
+                return 'VERIFIED'
+            if (requires_receiver_confirmation(claim.violating_condition)
+                    or claim.violating_condition.startswith('Construct ')):
+                reason = 'conditional source consequence requires independent receiver, dispatch and authority evidence'
+                return 'UNCERTAIN'
             if self.executable_verifier is not None:
                 from core.domain.observations import SourceCitation
                 service=self.executable_verifier

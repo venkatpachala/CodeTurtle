@@ -447,7 +447,8 @@ class FindingVerificationRecord(DomainRecord):
     def validate_sources(self, observations: dict[str, SourceObservation]) -> None:
         from core.intelligence.conditional_invocation import requires_receiver_confirmation
 
-        if self.verdict == "supported" and requires_receiver_confirmation(self.claim.violating_condition):
+        if (self.verdict == "supported" and requires_receiver_confirmation(self.claim.violating_condition)
+                and self.source_rule_id != "python-constructed-method-contract-v1"):
             raise ValueError("conditional invocation requires independent receiver, dispatch and authority evidence")
         if self.execution_check is not None:
             from core.review.behavioral_execution import CheckSpec,validate_execution_receipt
@@ -513,8 +514,12 @@ class FindingVerificationRecord(DomainRecord):
         if self.verification_method == "source_rule":
             from core.verification.none_len_contract import RULE_ID, verify_none_len
             from core.runtime.models import Candidate
-            checked = verify_none_len(Candidate(bundle_id="source-recheck", **self.claim.model_dump(mode="json")), tuple(permitted.values()))
-            if self.source_rule_id != RULE_ID or checked is None or checked != self.decision:
+            verifier = verify_none_len
+            expected_rule = RULE_ID
+            if self.source_rule_id == 'python-constructed-method-contract-v1':
+                from core.verification.method_contract import RULE_ID as expected_rule, verify_method as verifier
+            checked = verifier(Candidate(bundle_id="source-recheck", **self.claim.model_dump(mode="json")), tuple(permitted.values()))
+            if self.source_rule_id != expected_rule or checked is None or checked != self.decision:
                 raise ValueError("source-rule verdict cannot be reproduced from its recorded observations")
         support = [(citation, citation.validate_against(permitted)) for citation in self.decision.supporting_citations]
         counter = [(citation, citation.validate_against(permitted)) for citation in self.decision.counter_citations]

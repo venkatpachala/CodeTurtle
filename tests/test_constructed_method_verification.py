@@ -1,0 +1,120 @@
+"""Constructed receiver paths require source-authenticated explicit authority."""
+import pytest
+
+from core.intelligence.receiver_provenance import method_comparison
+from core.intent.observations import collect_observations
+from core.review.budget import ReviewBudget
+from core.runtime.models import Candidate
+from core.verification.source_verifier import SourceFindingVerifier
+from tests.test_input_snapshot import repository
+from tests.test_source_finding_verifier import verification_case
+
+TRIGGER = "Construct Settings(); call config.lookup('theme', None, False, None, ['system'])"
+CONTRACT = f'Compatibility contract: {TRIGGER} returns [\'system\'].'
+
+
+def source(insert=False, *, contract=CONTRACT, initializer='self.values = {}', extra=''):
+    added = 'selector=None, ' if insert else ''
+    return (f'class Settings:\n    """{contract}"""\n'
+            '    def __init__(self):\n'
+            f'        {initializer}\n'
+            f'    def lookup(self, key, transform=None, required=False, target=None, {added}fallback=None):\n'
+            '        values = self.values\n'
+            '        if key in values:\n'
+            '            return values[key]\n'
+            '        if not required:\n'
+            '            return fallback\n'
+            '        raise MissingValue(key)\n' + extra)
+
+
+def candidate():
+    return Candidate(bundle_id='B1', file='app.py', symbol='Settings.lookup', start_line=5,
+        title='Inserted positional parameter changes missing-setting fallback',
+        claim='The unchanged accepted call binds the supplied fallback to selector and returns None.',
+        existing_code='            return fallback', invariant=CONTRACT, violating_condition=TRIGGER,
+        expected="['system']", actual='None', execution_path=['Settings.lookup'])
+
+
+def test_fresh_constructor_method_verifies_and_replays(verification_case):
+    provider, snapshot = verification_case(before=source(), after=source(True))
+    verifier = SourceFindingVerifier(provider=provider, snapshot=snapshot, complete=None, budget=ReviewBudget())
+    assert verifier.verify(candidate(), None, []) == 'VERIFIED'
+    record = verifier.records[-1]
+    assert record.source_rule_id == 'python-constructed-method-contract-v1'
+    assert record.attempts == ()
+    record.validate_current(verifier.observations)
+    forged = record.model_copy(update={'claim': record.claim.model_copy(update={'expected': '999'})})
+    with pytest.raises(ValueError):
+        forged.validate_current(verifier.observations)
+
+
+@pytest.mark.parametrize('change', [
+    {'contract': ''},
+    {'contract': 'An intentional incompatible update.'},
+    {'initializer': 'self.values = load_values()'},
+    {'extra': '    @property\n    def values(self):\n        return {}\n'},
+    {'extra': '    def change(self):\n        self.values = {}\n'},
+])
+def test_unknown_state_and_missing_authority_remain_unresolved(verification_case, change):
+    provider, snapshot = verification_case(before=source(), after=source(True, **change))
+    verifier = SourceFindingVerifier(provider=provider, snapshot=snapshot, complete=None, budget=ReviewBudget())
+    assert verifier.verify(candidate(), None, []) == 'UNCERTAIN'
+    assert all(r.verdict == 'unresolved' for r in verifier.records)
+
+
+def test_keyword_compatible_update_is_not_a_regression(verification_case):
+    provider, snapshot = verification_case(before=source(), after=source(True))
+    observations, _ = collect_observations(provider, snapshot, ('app.py',))
+    facts = method_comparison(observations, 'app.py', 'Settings.lookup',
+                              "Construct Settings(); call config.lookup('theme', fallback=['system'])")
+    assert facts['status'] == 'evaluated'
+    assert facts['base']['outcome'] == facts['head']['outcome']
+
+
+def test_unsupported_receiver_trigger_has_no_constructor_proof(verification_case):
+    provider, snapshot = verification_case(before=source(), after=source(True))
+    observations, _ = collect_observations(provider, snapshot, ('app.py',))
+    facts = method_comparison(observations, 'app.py', 'Settings.lookup',
+                              "Missing theme; call config.lookup('theme', fallback=['system'])")
+    assert facts['status'] == 'unsupported'
+
+
+def test_authenticated_cross_file_constructor_alias_is_a_lead(verification_case):
+    from core.intelligence.receiver_provenance import receiver_leads
+    from core.review.evidence_transport import EvidenceView
+    provider, snapshot = verification_case(before=source(), after=source(True))
+    observations, _ = collect_observations(provider, snapshot, ('app.py',))
+    # Alias source is read from the same pinned Git snapshot through the fixture.
+    from tests.test_input_snapshot import git
+    (provider.root / 'fixture.py').write_text('from app import Settings as Config\ndef fixture():\n    config = Config()\n    return config\n')
+    git(provider.root, 'add', 'fixture.py')
+    git(provider.root, 'commit', '-m', 'fixture constructor alias')
+    snapshot = provider.resolve(snapshot.base_sha)
+    observations, _ = collect_observations(provider, snapshot, ('app.py', 'fixture.py'))
+    view = EvidenceView(provider, snapshot, observations=observations)
+    leads = receiver_leads(observations, view=view)
+    lead = next(row for row in leads if row['assignment_path'] == 'fixture.py')
+    assert lead['definition_path'] == 'app.py'
+    assert lead['candidate_class'] == 'Settings'
+    assert lead['receiver_expression'] == 'config'
+    assert lead['status'] == 'source_supported_possibility'
+    assert lead['possible_receiver_state'] is None
+    assert lead['remaining_uncertainty']
+
+
+def test_public_export_is_risk_without_invented_external_usage(verification_case):
+    from core.intelligence.api_compatibility import compatibility_facts
+    from core.review.evidence_transport import EvidenceView
+    provider, snapshot = verification_case(before="__all__ = ['Settings']\n" + source(),
+                                           after="__all__ = ['Settings']\n" + source(True))
+    observations, _ = collect_observations(provider, snapshot, ('app.py',))
+    sides = {o.revision_side: o for o in observations}
+    view = EvidenceView(provider, snapshot, observations=observations)
+    fact = compatibility_facts(sides['base'], sides['head'], 'Settings.lookup',
+                               "config.lookup('theme', None, False, None, ['system'])", view=view)
+    assert fact['public_api'] == 'explicit_export'
+    assert fact['signature_change'] and fact['positional_rebinding']
+    assert fact['external_consumer_risk']
+    assert not fact['external_consumer_demonstrated']
+    assert not fact['confirmed_violation']
+    assert fact['authority'] == 'unestablished'
