@@ -44,3 +44,7 @@ Shared infrastructure: model gateway, review/task scheduler, content-addressed a
 ADRs (retained from Notion): 001 modular monolith; 002 immutable snapshots; 003 typed contracts; 004 bounded custom agent runtime; 005 evidence-gated findings; 006 deterministic policy; 007 isolated workers; 008 pluggable providers (Graphify primary candidate); 009 local persistence; 010 evaluation-driven development. ADR-011 proposed: use Graphify rather than custom full graph extraction, conditional on qualification. ADR-012 proposed: first release committed Python changes and selective executable verification. Record alternative, consequences and measured justification before changes.
 
 Resource pools: bounded CPU/index work, model calls (initial local concurrency 1), sandbox jobs (initial 1). Enforce overall monotonic deadline plus per-call timeout and budget reservation; cancellation propagates to child processes. Do not hold database transaction while awaiting model. Persist partial records atomically. REST optional later; local CLI must not require server. Detailed interfaces in LLD.
+
+## Conditional investigation scope
+
+Authenticated operation bodies may produce conditional candidates through bounded argument binding and path analysis. Receiver feasibility, ordinary dispatch and expectation authority remain explicit verification obligations. Conditional candidates remain withheld pending independent evidence. See [R10.5](tasks/20261227-r105-claim-closure.md).

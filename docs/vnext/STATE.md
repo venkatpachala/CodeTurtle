@@ -1,3 +1,7 @@
+# R10.5 partial deterministic checkpoint — 2026-12-27
+
+Authenticated method binding, conditional paths and candidate coverage are implemented. Final production-tree regression passed 1647 tests with zero failures and 21 existing skips in 115.74 seconds. A subsequently added tuple-key regression passed in a 23-test focused run. Receiver feasibility and compatibility authority remain unverified. See [task record](tasks/20261227-r105-claim-closure.md).
+
 # R8–R10 deterministic qualification — 2026-12-26
 
 Local implementation is submitted for owner acceptance on `feat/investigation-agent-reliability`, based on qualified main `8a2242a`. R8 adds directional hypothesis obligations and authenticated source reuse. R9 schedules bounded proof-ready work and checks prepared-request cost before native proof and final verification. R10 traces directed reads, provenance, explicit deferrals and actual request delivery. The matched source reconciliation fixture advances to candidate construction. A separate canonical fixture reaches independent verification and a nonblocking medium finding.
