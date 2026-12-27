@@ -585,6 +585,7 @@ class ReviewRuntime:
             from core.input.impact import SnapshotImpactIndex
             from core.repository_knowledge.retrieval_profile import development_budget
             local_budget = development_budget(_settings)
+            local_budget.bind_review(self.budget)
             impact_index = SnapshotImpactIndex(investigation_inputs, investigation_snapshot, files)
             # Only sealed source reaches the graph. Configured stores are read-only.
             if optional_snapshot_graph:
@@ -596,10 +597,12 @@ class ReviewRuntime:
                     graph = SnapshotGraphProvider(store, investigation_inputs, investigation_snapshot)
                     if not static_only and isinstance(self.agent, BundleAgent) and self.agent.discovery_protocol == 'semantic':
                         import time as review_clock
-                        graph.prepare(min(local_budget.started + local_budget.max_seconds / 2,
-                                          review_clock.monotonic() + self.budget.remaining()),
-                                      refresh=bool(artifact_dir and _settings.graphify_refresh_cache),
-                                      workers=_settings.analysis_workers)
+                        with local_budget.active("graph_extraction"):
+                            graph.prepare(min(local_budget.deadline(),
+                                              review_clock.monotonic() + local_budget.remaining() / 2,
+                                              review_clock.monotonic() + self.budget.remaining()),
+                                          refresh=bool(artifact_dir and _settings.graphify_refresh_cache),
+                                          workers=_settings.analysis_workers)
                 except (ImportError, OSError, ValueError, RuntimeError):
                     graph = None
                     self.stage_errors.append(StageOutcome(stage="retrieval", status="degraded",

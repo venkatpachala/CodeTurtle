@@ -73,9 +73,14 @@ class SourceRequest(DomainRecord):
 
 
 def _lookup(tools, request, retrieval):
+    with retrieval.budget.active():
+        return _lookup_work(tools, request, retrieval)
+
+
+def _lookup_work(tools, request, retrieval):
     side, path = request.side, request.path
     budget = retrieval.budget
-    deadline = budget.started + budget.max_seconds
+    deadline = budget.deadline()
     snapshot = tools.snapshot
     if request.tool in {"graph_neighbors", "search_code", "find_related_tests"}:
         graph = request.tool == "graph_neighbors"
@@ -318,7 +323,7 @@ def _explore(tools, request, retrieval, calls, review_budget, origin, question, 
         if retrieval is not None and capacity:
             if review_budget is not None:
                 review_budget.remaining()
-            check_deadline(budget.started + budget.max_seconds)
+            check_deadline(budget.deadline())
             seen = getattr(tools, "directed_requests", None)
             if seen is None:
                 tools.directed_requests = seen = set()
@@ -348,7 +353,7 @@ def _explore(tools, request, retrieval, calls, review_budget, origin, question, 
                     lifecycle.states.append("executed")
                     if result["status"] == "captured":
                         captured = result
-                    check_deadline(budget.started + budget.max_seconds)
+                    check_deadline(budget.deadline())
                     if review_budget is not None:
                         review_budget.remaining()
                     if result["status"] in {"captured", "located"}:

@@ -9,7 +9,9 @@ import hashlib
 import json
 import re
 import time
-from threading import RLock
+from threading import RLock, get_ident
+from contextlib import contextmanager
+from functools import wraps
 from core.review.budget import synchronized
 
 from core.input.impact import SnapshotImpactIndex
@@ -245,6 +247,10 @@ class RetrievalBudget:
     chars: int = 0
     started: float = field(default_factory=time.monotonic)
     seen: set = field(default_factory=set)
+    active_seconds: float = 0.0
+    work_seconds: dict = field(default_factory=dict)
+    review_budget: object = field(default=None, repr=False, compare=False)
+    _active: dict = field(default_factory=dict, repr=False, compare=False)
 
     ceilings: tuple = ()
     graph_depth: int = 1
@@ -256,7 +262,7 @@ class RetrievalBudget:
     def expand(self, reason):
         # Only unique admitted source can buy another round of local work.
         if (not self.ceilings or self.spans <= self._last_yield or
-                time.monotonic() - self.started >= self.max_seconds):
+                self._active_used(time.monotonic()) >= self.max_seconds):
             return False
         previous = (self.max_queries, self.max_spans, self.max_chars, self.graph_depth)
         if previous == self.ceilings:
@@ -270,7 +276,7 @@ class RetrievalBudget:
 
     @synchronized
     def reserve(self):
-        if self.queries >= self.max_queries or time.monotonic() - self.started >= self.max_seconds:
+        if self.queries >= self.max_queries or self._active_used(time.monotonic()) >= self.max_seconds:
             return False
         self.queries += 1
         return True
@@ -282,12 +288,67 @@ class RetrievalBudget:
         if (new_span and self.spans >= self.max_spans) or self.chars + chars > self.max_chars:
             self.expand('capture_pressure')
         if ((new_span and self.spans >= self.max_spans) or self.chars + chars > self.max_chars
-                or time.monotonic() - self.started >= self.max_seconds):
+                or self._active_used(time.monotonic()) >= self.max_seconds):
             return False
         self.seen.add(identity)
         self.spans += int(new_span)
         self.chars += chars
         return True
+
+
+    def bind_review(self, review):
+        with self._lock:
+            self.review_budget = review
+
+    def _active_used(self, now):
+        return self.active_seconds + sum(now - item[0] for item in self._active.values())
+
+    def remaining(self):
+        with self._lock:
+            if self.review_budget is not None:
+                self.review_budget.remaining()
+            remaining = self.max_seconds - self._active_used(time.monotonic())
+            if remaining <= 0:
+                raise GraphUnavailable('retrieval_deadline')
+            return remaining
+
+    def deadline(self):
+        with self._lock:
+            remaining = self.remaining() / max(1, len(self._active))
+            if self.review_budget is not None:
+                remaining = min(remaining, self.review_budget.remaining())
+            return time.monotonic() + remaining
+
+    @contextmanager
+    def active(self, category='tool_execution'):
+        """Charge nested work once per thread and sum independent worker time."""
+        thread = get_ident()
+        with self._lock:
+            self.remaining()
+            if thread in self._active:
+                self._active[thread][1] += 1
+            else:
+                self._active[thread] = [time.monotonic(), 1, category]
+        try:
+            yield self
+            self.remaining()
+        finally:
+            with self._lock:
+                item = self._active[thread]
+                item[1] -= 1
+                if item[1] == 0:
+                    elapsed = time.monotonic() - item[0]
+                    self.active_seconds += elapsed
+                    self.work_seconds[item[2]] = self.work_seconds.get(item[2], 0.0) + elapsed
+                    del self._active[thread]
+
+
+def active_retrieval(method):
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self.budget.active('retrieval'):
+            return method(self, *args, **kwargs)
+    return wrapped
 
 
 class SnapshotLeadRetrieval:
@@ -321,21 +382,22 @@ class SnapshotLeadRetrieval:
                 context_inventory_limited = getattr(outer.provider, 'context_inventory_limited', False)
                 def paths(self, snapshot):
                     try:
-                        check_deadline(outer.budget.started + outer.budget.max_seconds)
+                        check_deadline(outer.budget.deadline())
                         return inventory_paths(outer.provider, snapshot, side)
                     except GraphUnavailable as exc:
                         raise InputError('retrieval_inventory_unavailable') from exc
                 def read(self, snapshot, name):
                     try:
-                        check_deadline(outer.budget.started + outer.budget.max_seconds)
+                        check_deadline(outer.budget.deadline())
                         source = outer.provider.read(snapshot, name, side)
-                        check_deadline(outer.budget.started + outer.budget.max_seconds)
+                        check_deadline(outer.budget.deadline())
                         return source
                     except GraphUnavailable as exc:
                         raise InputError('retrieval_deadline') from exc
             self._lexical[side] = SnapshotImpactIndex(SelectedSide(), self.snapshot, self.changed)
         return self._lexical[side]
 
+    @active_retrieval
     @synchronized
     def search_literal(self, text, *, side="head"):
         key = ("literal", self.snapshot.id, side, text)
@@ -349,6 +411,7 @@ class SnapshotLeadRetrieval:
         self._cache[key] = copy.deepcopy(row)
         return row
 
+    @active_retrieval
     @synchronized
     def query(self, symbol, *, kind='callers', side='head', path='', lexical_symbol='', providers='both', capture_previews=True, selector=None, selection_id=''):
         if providers not in {'both','graph','lexical'}:
@@ -371,7 +434,7 @@ class SnapshotLeadRetrieval:
         elif self.graph is not None and providers != 'lexical':
             if self.budget.reserve():
                 try:
-                    observed = self.graph.query(symbol, kind=kind, side=side, path=path, preferred_paths=self.changed, deadline=self.budget.started + self.budget.max_seconds)
+                    observed = self.graph.query(symbol, kind=kind, side=side, path=path, preferred_paths=self.changed, deadline=self.budget.deadline())
                     result['graph_status'] = observed.status
                     result['limitations'] = list(observed.limitations)
                     result['graph_reason'] = observed.reason
@@ -410,7 +473,7 @@ class SnapshotLeadRetrieval:
                 or (kind == 'callees' and edge.get('target_path') == name)]}) for name,first,last in selected]
         grouped = {}
         for name, line, relation in leads[:40]:
-            if time.monotonic() - self.budget.started >= self.budget.max_seconds:
+            if self.budget._active_used(time.monotonic()) >= self.budget.max_seconds:
                 result['truncated'] = True
                 break
             try:
