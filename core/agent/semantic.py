@@ -492,6 +492,7 @@ def run_semantic(agent, bundle, tools):
                 for entry in directed.get(origin, ())]
 
     considered = set()
+    correction_parents = {}
 
     def register_hypothesis(uid, row):
         if row.hypothesis is None:
@@ -671,12 +672,44 @@ def run_semantic(agent, bundle, tools):
                 disposition="source_supported" if head_code else "unresolved")
             investigation.delivered_roles(ledger,tools)
             disposition=investigation.conclude(ledger,proof,typed,spans=spans,validated_support=head_code is not None)
+            if hyp.id not in correction_parents:
+                corrected = investigation.corrected_expected_outcome(ledger, proof, lead)
+                if corrected is not None:
+                    revised = lead.model_copy(update={'expected': corrected})
+                    row = assessments_by_lead[hyp.id].model_copy(update={
+                        'hypothesis': revised, 'contract': corrected.describe(),
+                    })
+                    admitted = register_hypothesis(unit_id, row)
+                    child_id = hypotheses[-1].id if admitted else None
+                    ledger['correction'] = {'corrected_expectation': corrected.model_dump(mode='json'),
+                        'hypothesis_id': child_id, 'disposition': 'queued' if admitted else 'not_admitted'}
+                    if child_id is not None:
+                        correction_parents[child_id] = hyp.id
+            else:
+                ledger['corrected_from_hypothesis_id'] = correction_parents[hyp.id]
             if disposition!='supported':head_code=None
             if head_code is not None:
+                trigger = lead.trigger
+                candidate_line = proof.head.source.start_line
+                title = f"{hyp.symbol}: {lead.expected.property} contract violated"
+                claim = f"For {trigger}, HEAD {proof.head.describe()}; BASE {proof.base.describe()}; required {lead.expected.describe()}."
+                if ledger.get('candidate_scope') == 'conditional_source_only':
+                    from core.intelligence.conditional_invocation import conditional_trigger
+
+                    trigger = conditional_trigger(trigger, ledger['conditional_invocation'])
+                    title = f"{hyp.symbol}: conditional {lead.expected.property} change"
+                    claim = f"{trigger}. HEAD {proof.head.describe()}; BASE {proof.base.describe()}."
+                    conditional = ledger['conditional_invocation']
+                    terminal = next(event for event in reversed(conditional['paths']['head']['trace'])
+                                    if event['kind'] in {'return', 'raises'})
+                    observation = view.observations[conditional['bindings']['head']['observation_id']]
+                    candidate_line = terminal['line']
+                    head_code = '\n'.join(observation.text.splitlines()[
+                        candidate_line - observation.start_line:terminal['end_line'] - observation.start_line + 1])
                 candidates.append(Candidate(bundle_id=bundle.id,file=hyp.file,symbol=hyp.symbol,
-                    start_line=proof.head.source.start_line,title=f"{hyp.symbol}: {lead.expected.property} contract violated",
-                    claim=f"For {lead.trigger}, HEAD {proof.head.describe()}; BASE {proof.base.describe()}; required {lead.expected.describe()}.",
-                    existing_code=head_code,invariant=ledger['requirement']['requirement']['acceptance_criterion'] if ledger['requirement'] else lead.expected.describe(),violating_condition=lead.trigger,
+                    start_line=candidate_line,title=title,
+                    claim=claim,
+                    existing_code=head_code,invariant=ledger['requirement']['requirement']['acceptance_criterion'] if ledger['requirement'] else lead.expected.describe(),violating_condition=trigger,
                     expected=lead.expected.value,actual=proof.head.value,execution_path=[hyp.symbol],
                     evidence=[hyp.file],evidence_paths=[hyp.file],hypothesis_id=hyp.id,source="agent",kind="defect",confidence=0.5, evidence_context=hyp.evidence_context))
             record.update(status="completed",conclusion=proof.conclusion)

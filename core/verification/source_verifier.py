@@ -250,6 +250,11 @@ class SourceFindingVerifier:
                 common.update(id=f"FV-{cid}", candidate_id=cid)
             common.update(claim=claim, candidate_fingerprint=fingerprint,
                           behavior=BehavioralClaim.from_claim(claim,hypothesis_id=candidate.hypothesis_id))
+            from core.intelligence.conditional_invocation import requires_receiver_confirmation
+
+            if requires_receiver_confirmation(claim.violating_condition):
+                reason = "conditional source consequence requires independent receiver, dispatch and authority evidence"
+                return "UNCERTAIN"
             if self.provider is None or self.snapshot is None:
                 return "UNCERTAIN"
             paths = tuple(dict.fromkeys((candidate.file, *self.context_paths(candidate, bundle))))

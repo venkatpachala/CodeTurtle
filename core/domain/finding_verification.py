@@ -445,6 +445,10 @@ class FindingVerificationRecord(DomainRecord):
         self.validate_sources(observations)
 
     def validate_sources(self, observations: dict[str, SourceObservation]) -> None:
+        from core.intelligence.conditional_invocation import requires_receiver_confirmation
+
+        if self.verdict == "supported" and requires_receiver_confirmation(self.claim.violating_condition):
+            raise ValueError("conditional invocation requires independent receiver, dispatch and authority evidence")
         if self.execution_check is not None:
             from core.review.behavioral_execution import CheckSpec,validate_execution_receipt
             spec=CheckSpec.model_validate(self.execution_check['spec'])

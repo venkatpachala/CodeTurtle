@@ -305,6 +305,10 @@ def verify_candidates(
     from core.review.budget import ReviewBudget, BudgetExceeded
     work = budget if budget is not None else ReviewBudget(max_verification_survivors=MAX_VERIFY)
     for cand in candidates:
+        from core.intelligence.conditional_invocation import requires_receiver_confirmation
+        if requires_receiver_confirmation(cand.violating_condition):
+            _drop(cand, "conditional_receiver_dispatch_authority_unresolved", dropped)
+            continue
         if str(getattr(cand, "kind", "defect") or "defect").lower() != "defect":
             _drop(cand, "note", dropped)
             continue

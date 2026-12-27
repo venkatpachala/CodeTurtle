@@ -313,6 +313,17 @@ def prepare(hyp,lead,assessment,tools,bundle,questions,resolved,*,admission=None
             row['invocation_status']='evaluated';row['invocation']=fact
             row['evidence'].append({'proposition':'supplied_invocation_outcomes','direction':'contextual','side':'comparison',
                 'observation_refs':[complete[s].id for s in ('base','head')],'fact':fact,'scope':'one invocation; expectation authority separate'})
+    if view is not None and operations and row['invocation_status'] == 'unsupported':
+        from core.intelligence.conditional_invocation import compare_claim
+
+        conditional = compare_claim(view, operations, hyp.file, hyp.symbol, lead.trigger)
+        row['conditional_invocation'] = conditional
+        if conditional['status'] == 'evaluated':
+            row['invocation_status'] = 'evaluated'
+            row['invocation'] = {side: conditional[side] for side in ('base', 'head')}
+            for role in ('receiver_feasibility', 'ordinary_dispatch', 'expectation_authority'):
+                obligation('conditional:' + role, 'unresolved', scope='conditional_source_only',
+                           validation_stage='verification', reason='independent_evidence_required')
     for name in ('queries','spans','chars','max_queries','max_spans','max_chars','max_seconds'):
         budget=getattr(getattr(tools,'impact',None),'budget',None)
         if budget is not None:row['resources'][name]=getattr(budget,name)
@@ -328,6 +339,11 @@ def packet(row):
     value['obligations'] = [{key: obligation[key] for key in ('id', 'role', 'side', 'status',
         'required', 'observation_refs', 'reason')} for obligation in row['obligations']]
     if 'evidence_admission' in row:value['evidence_admission']=row['evidence_admission']
+    conditional = row.get('conditional_invocation', {})
+    if conditional.get('status') == 'evaluated':
+        value['conditional_scope'] = {'scope': conditional['scope'],
+            'receiver_state': {side: conditional['paths'][side]['receiver_state'] for side in ('base', 'head')},
+            'authority': 'not_established', 'public_reachability': 'not_established'}
     return value
 
 
@@ -384,13 +400,40 @@ def _defer_local_coverage(row, proof, fact):
         return
     if (fact['base']['kind'], fact['base']['value']) != (expected['kind'], expected['value']):
         return
+    conditional = row.get('conditional_invocation', {})
+    if conditional.get('status') == 'evaluated':
+        row['candidate_scope'] = conditional['scope']
     for obligation in row['obligations']:
         if obligation.get('expected_scope') != 'dependency_coverage':
             continue
         obligation['validation_stage'] = 'verification'
         obligation['status'] = 'deferred'
-        obligation['resolution_attempts'].append({'action':'evaluate_authenticated_direct_invocation',
-            'status':'candidate_scope_resolved', 'reason':'bounded_BASE_HEAD_outcomes_match_proposed_transition'})
+        attempt = {'action':'evaluate_authenticated_direct_invocation',
+            'status':'candidate_scope_resolved', 'reason':'bounded_BASE_HEAD_outcomes_match_proposed_transition'}
+        if conditional.get('status') == 'evaluated':
+            side = obligation['side']
+            binding = conditional['bindings'][side]
+            attempt.update(coverage_id='CC-' + _id([row['id'], side, binding['observation_id']]),
+                           observation_id=binding['observation_id'], source_range=binding['range'],
+                           remaining='receiver_dispatch_loading_reachability_and_authority_unestablished')
+        obligation['resolution_attempts'].append(attempt)
+
+
+def corrected_expected_outcome(row, proof, lead):
+    """Keep a refuted allegation intact and propose a distinct, bounded comparison."""
+    fact = row.get('conditional_invocation', {})
+    if (proof.conclusion != 'violation_refuted' or proof.missing_evidence or not proof.base or not proof.head
+            or row['claim_scope'] != 'direct_operation' or row['contract_basis'] != 'source_inference'
+            or fact.get('status') != 'evaluated' or lead.expected.property not in {'return', 'return_value', 'result'}
+            or fact['base'] == fact['head']):
+        return None
+    base, head = fact['base'], fact['head']
+    expected = lead.expected.model_copy(update=base)
+    if (expected.identity == lead.expected.identity or
+            lead.suspected.identity != (head['kind'], lead.expected.property, head['value']) or
+            proof.base.identity != expected.identity or proof.head.identity != lead.suspected.identity):
+        return None
+    return expected
 
 
 def conclude(row,proof,assessment,*,spans=(),reason='',validated_support=False):
@@ -402,7 +445,9 @@ def conclude(row,proof,assessment,*,spans=(),reason='',validated_support=False):
                           for o in row['obligations'])
     if proof:
         fact=row.get('invocation')
-        comparable=(fact is not None and row['expected']['property'] in {'return','return_value'}
+        conditional = row.get('conditional_invocation', {}).get('status') == 'evaluated'
+        comparable=(fact is not None and row['expected']['property'] in
+                    ({'return','return_value','result'} if conditional else {'return','return_value'})
                     and row['expected']['kind'] in {'return_value','raises'})
         if comparable and proof.base and proof.head:
             row['mechanical_conflict']=any(
@@ -418,13 +463,18 @@ def conclude(row,proof,assessment,*,spans=(),reason='',validated_support=False):
                 ob['status']='satisfied'
             if ob['role']=='expectation_authority' and row.get('requirement'):
                 ob['status']='satisfied'  # exact authenticated text transported
-        if validated_support and not row['mechanical_conflict'] and not blocked(row):
+        if (validated_support and not row['mechanical_conflict'] and not blocked(row)
+                and (not conditional or row.get('candidate_scope') == 'conditional_source_only')):
             row['disposition']='supported'
             for ob in row['obligations']:
-                if ob['role'] in {'trigger_and_expected_outcome','introduced_behavior'}:ob['status']='satisfied'
+                if ob['role'] in {'trigger_and_expected_outcome','introduced_behavior'}:
+                    ob['status']='satisfied'
+                    if conditional:
+                        ob['resolution_attempts'].append({'action':'compare_directional_selected_paths',
+                            'status':'candidate_scope_resolved', 'reason':'conditional_source_only'})
         # This refutes only the supplied pure invocation, never all callers or
         # an inferred requirement. No source or target code is executed.
-        if comparable and not transport_pending and not row['mechanical_conflict'] and not proof.missing_evidence and (
+        if comparable and not conditional and not transport_pending and not row['mechanical_conflict'] and not proof.missing_evidence and (
                 fact['head']['kind'],fact['head']['value']) == (row['expected']['kind'],row['expected']['value']):
             row['bounded_refutation']=True
             row['disposition']='refuted'
