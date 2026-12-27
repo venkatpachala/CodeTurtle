@@ -388,3 +388,6 @@ def authenticate_recorded_sources(result, *, snapshot=None, provider=None, verif
             obs=catalog.get(ref)
             if obs is None or not view.authenticate(obs,(obs.path,)):
                 raise ValueError('published or reported observation differs from pinned Git source')
+    if verification_ids is None:
+        for advisory in result.advisories:
+            advisory.validate_pinned_sources(catalog, view)

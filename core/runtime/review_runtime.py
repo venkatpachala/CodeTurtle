@@ -1249,6 +1249,8 @@ class ReviewRuntime:
             run['candidate_origins'] = list({json.dumps(o,sort_keys=True):o for o in (*run.get('candidate_origins', ()), *derived)}.values())
         from core.review.investigation import finalize
         finalize(agent_runs,candidates,dropped,source_verifier.records,review_findings)
+        from core.review.advisories import build_advisories
+        advisories = build_advisories(agent_runs, source_observations, evidence_view, source_verifier.records)
         result = ReviewResult(
             **({'run_id':self.executable_verifier.review_id} if self.executable_verifier is not None else {}),
             decision=decision,
@@ -1306,6 +1308,7 @@ class ReviewRuntime:
             investigations=requirement_investigations, evidence=requirement_evidence,
             source_observations=source_observations,
             finding_verifications=list(source_verifier.records),
+            advisories=advisories,
         )
         record_result(result)
         return result

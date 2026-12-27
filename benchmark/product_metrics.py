@@ -11,6 +11,8 @@ def measurement(numerator: int, denominator: int) -> dict:
 
 def product_metrics(predictions: list[dict]) -> dict[str, Any]:
     completed = abstained = failed = anchored = findings = delivered = delivery_eligible = 0
+    advisory_reviews = 0
+    advisory_counts = {"SOURCE_SUPPORTED_CONCERN": 0, "COMPATIBILITY_WARNING": 0}
     for prediction in predictions:
         result = prediction.get("result") or prediction
         status = (result.get("health") or {}).get("status")
@@ -24,6 +26,13 @@ def product_metrics(predictions: list[dict]) -> dict[str, Any]:
         plan = prediction.get("publication_preview") or {}
         product = result.get("product_findings") or []
         findings += len(product)
+        advisories = result.get("advisories")
+        if isinstance(advisories, list):
+            advisory_reviews += 1
+            for advisory in advisories:
+                category = advisory.get("category")
+                if category in advisory_counts:
+                    advisory_counts[category] += 1
         anchored += len(plan.get("comments") or [])
         delivered += len(product) if published else 0
         if (prediction.get("publication") or {}).get("status") not in {None, "dry_run"}:
@@ -32,7 +41,8 @@ def product_metrics(predictions: list[dict]) -> dict[str, Any]:
             "failed_analysis": measurement(failed, len(predictions)),
             "abstention": measurement(abstained, len(predictions)),
             "inline_coverage": measurement(anchored, findings),
-            "delivery_coverage": measurement(delivered, delivery_eligible)}
+            "delivery_coverage": measurement(delivered, delivery_eligible),
+            "advisory_volume": {"reviews_with_advisory_reporting": advisory_reviews, "counts": advisory_counts}}
 
 
 def compare_regressions(baseline: dict[str, dict], candidate: dict[str, dict], *,

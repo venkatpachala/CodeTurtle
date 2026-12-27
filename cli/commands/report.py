@@ -43,6 +43,8 @@ def _show(path, finding_id=None, reproduction=False, output=None):
             if output:output.write_text(body+'\n',encoding='utf-8')
             else:typer.echo(body)
             raise typer.Exit(3)
+        if reproduction and finding_id and all(finding.id != finding_id for finding in result.findings):
+            raise ValueError("reproduction requires a finding ID")
         body=render_review_report(result,finding_id=finding_id)
         if reproduction:
             body='Reproduction description only: no check was executed. An owner-enabled executor and freshly authenticated source are required.\n\n'+body
@@ -61,7 +63,7 @@ def report(path: Path=typer.Argument(...,exists=True,dir_okay=False),output: Pat
 
 
 def explain(path: Path=typer.Argument(...,exists=True,dir_okay=False),finding_id: str=typer.Argument(...)):
-    """Explain one finding with canonical evidence and policy rationale."""
+    """Explain one finding or advisory with canonical evidence and policy rationale."""
     _show(path,finding_id)
 
 

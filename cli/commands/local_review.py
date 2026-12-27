@@ -85,6 +85,8 @@ def review_local(
         write_json_atomic(json_output, result.to_dict())
         typer.echo(f"Sealed committed review: {snapshot.id[:12]}")
         typer.echo(f"{len(result.product_findings)} verified finding(s); recommendation: {result.decision}")
+        if result.advisories:
+            typer.echo(f"{len(result.advisories)} nonblocking advisory concern(s); verification unresolved")
         typer.echo(f"Inspected {result.inspection.inspected}/{result.inspection.eligible} eligible units")
         typer.echo(f"Report: {json_output.resolve()}")
         if static_only:

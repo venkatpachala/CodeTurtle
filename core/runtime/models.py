@@ -10,6 +10,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Dict, List, Optional
 
+from core.review.advisories import Advisory
 from core.review.contract import (
     REVIEW_RESULT_SCHEMA_VERSION,
     SUPPORTED_REVIEW_RESULT_SCHEMA_VERSIONS,
@@ -213,8 +214,10 @@ class ReviewResult:
     evidence: list[EvidenceRecord] = field(default_factory=list)
     source_observations: list[SourceObservation] = field(default_factory=list)
     finding_verifications: list[FindingVerificationRecord] = field(default_factory=list)
+    advisories: list[Advisory] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        self.advisories = [Advisory.model_validate(item) for item in self.advisories]
         if self.schema_version not in SUPPORTED_REVIEW_RESULT_SCHEMA_VERSIONS:
             raise ValueError("unsupported review result schema")
         if self.schema_version != REVIEW_RESULT_SCHEMA_VERSION:
@@ -244,6 +247,13 @@ class ReviewResult:
         evidence = {item.id: item for item in self.evidence}
         _unique_ids((item.id for item in self.source_observations), "observation ID")
         observations = {item.id: SourceObservation.model_validate(item) for item in self.source_observations}
+        advisory_ids = _unique_ids((item.id for item in self.advisories), "advisory ID")
+        if advisory_ids & claim_refs:
+            raise ValueError("advisory identity overlaps a claim identity")
+        if self.advisories and self.schema_version != REVIEW_RESULT_SCHEMA_VERSION:
+            raise ValueError("historical schema cannot carry qualified advisories")
+        for item in self.advisories:
+            Advisory.model_validate(item).validate_sources(observations)
         for observation in observations.values():
             expected = self.target.head_sha if observation.revision_side == "head" else (self.target.comparison_base_sha or self.target.base_sha)
             if observation.revision_sha != expected.lower():
@@ -493,6 +503,7 @@ class ReviewResult:
             "approval_eligible": self.approval_eligible,
             "provenance": dict(self.provenance),
             "product_findings": [f.to_dict() for f in self.product_findings],
+            "advisories": [item.model_dump(mode='json') for item in self.advisories],
             "decision": self.decision,
             "policy_reason": self.policy_reason,
             "comments": [c.to_dict() for c in self.comments],

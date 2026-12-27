@@ -162,7 +162,11 @@ def render_review_report(result,*,finding_id=None):
     for run in result.agent_runs:
         for proof in run.get('proof_runs',()):
             investigation=proof.get('investigation',{})
-            if investigation:lines.append(f"- Investigation {investigation.get('hypothesis_id')}: {investigation.get('final_disposition',investigation.get('disposition'))} — {investigation.get('reason','unknown')}")
+            if investigation:
+                disposition = investigation.get('final_disposition', investigation.get('disposition'))
+                tier = {'unresolved': 'UNRESOLVED_HYPOTHESIS', 'deferred': 'UNRESOLVED_HYPOTHESIS',
+                        'refuted': 'REFUTED_HYPOTHESIS'}.get(disposition, disposition)
+                lines.append(f"- Investigation {investigation.get('hypothesis_id')}: {tier} — {investigation.get('reason','unknown')}")
     published={f.verification_id for f in result.findings}
     catalog={o.id:o for o in result.source_observations}
     for record in result.finding_verifications:
@@ -174,8 +178,24 @@ def render_review_report(result,*,finding_id=None):
                 obs=catalog.get(citation.observation_id)
                 if obs:lines.append(f"  Opposing evidence: {obs.revision_side.upper()} `{obs.path}:{citation.start_line}-{citation.end_line}` @ `{obs.revision_sha}`")
     selected=[f for f in result.findings if finding_id is None or f.id==finding_id]
-    if finding_id and not selected:raise ValueError('unknown finding id')
+    advisory_rows = [item for item in getattr(result, 'advisories', ()) if finding_id is None or item.id == finding_id]
+    if finding_id and not selected and not advisory_rows:raise ValueError('unknown finding or advisory id')
     lines.extend(render_finding_report(result,f) for f in selected)
+    if advisory_rows:
+        lines.append('## Nonblocking advisory concerns')
+    for item in advisory_rows:
+        lines.extend([f'### {item.id} — {item.category}', item.mechanism,
+            f'Invocation assumption — {item.trigger}',
+            f'Conditional BASE {item.previous_kind} `{item.previous}`, HEAD {item.current_kind} `{item.current}`.',
+            item.confidence_limitation, 'Independent verification remains unresolved.'])
+        for side in ('base', 'head'):
+            citation = getattr(item, side)
+            obs = catalog[citation.observation_id]
+            lines.append(f'{side.upper()} `{obs.path}:{citation.start_line}-{citation.end_line}` @ `{obs.revision_sha}`')
+        lines.extend('Unresolved assumption — ' + value for value in item.assumptions)
+        for citation in item.counterevidence:
+            obs = catalog[citation.observation_id]
+            lines.append(f'Counterevidence — {obs.revision_side.upper()} `{obs.path}:{citation.start_line}-{citation.end_line}` @ `{obs.revision_sha}`')
     if not result.findings:lines.append('No substantiated findings in the reported scope; unresolved work and completeness still apply.')
     if not any(r.execution_check for r in result.finding_verifications):lines.append('Sandbox: no isolated behavioral execution established in this review. Availability is unknown unless separately qualified.')
     return '\n\n'.join(lines)
