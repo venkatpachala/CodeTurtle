@@ -2,15 +2,16 @@
 from __future__ import annotations
 
 import ast
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 import hashlib
 import json
 from pathlib import PurePosixPath
 
 from core.input.snapshot import InputError
-from core.repository_knowledge.graph_artifacts import check_deadline
+from core.repository_knowledge.graph_artifacts import GraphUnavailable, check_deadline
 from core.domain.observations import SourceObservation, observation_id
-from core.repository_knowledge.snapshot_graph import SnapshotLeadRetrieval, definitions
+from core.repository_knowledge.snapshot_graph import SnapshotLeadRetrieval, definitions, relationship_anchors_source
 from core.review.admission import get
 
 
@@ -250,11 +251,12 @@ def _constructor_member(call, scope, tree, path, target_path, symbol):
 
 def _read(tools,path,side,retrieval):
     budget=getattr(retrieval,'budget',None)
-    deadline=budget.started+budget.max_seconds if budget else None
-    check_deadline(deadline)
-    source=tools.provider.read(tools.snapshot,path,side)
-    check_deadline(deadline)
-    return source
+    with budget.active('retrieval') if budget else nullcontext():
+        deadline=budget.deadline() if budget else None
+        check_deadline(deadline)
+        source=tools.provider.read(tools.snapshot,path,side)
+        check_deadline(deadline)
+        return source
 
 
 def schedule_questions(questions):
@@ -429,7 +431,33 @@ def _caller_span(tree, path, source_text, scope, call):
     return start, end
 
 
+def source_origins(result, path, first, last, relation):
+    """Keep graph origin when lexical navigation resolves the same source."""
+    origins = []
+    for hit in result.get('matches', ()):
+        for edge in hit.get('relationships', ()):
+            if (result.get('artifact_id') and edge.get('artifact_id') == result['artifact_id']
+                    and relationship_anchors_source(edge, relation, path, first, last)):
+                item = {'provider': 'graph', 'artifact_id': result.get('artifact_id'),
+                        'relationship': edge, 'semantic_status': 'navigation_lead'}
+                if item not in origins:
+                    origins.append(item)
+        if ('lexical' in hit.get('origins', ())
+                and hit.get('path') == path and first <= hit.get('line', 0) <= last):
+            item = {'provider': 'lexical', 'semantic_status': 'navigation_lead'}
+            if item not in origins:
+                origins.append(item)
+    return origins[:16]
+
+
 def _role_candidates(tools,q,result,owner_tree,retrieval,deadline):
+    budget = getattr(retrieval, 'budget', None)
+    with budget.active('retrieval') if budget else nullcontext():
+        return _select_role_candidates(tools, q, result, owner_tree, retrieval,
+                                       budget.deadline() if budget else deadline)
+
+
+def _select_role_candidates(tools,q,result,owner_tree,retrieval,deadline):
     sources={}
     candidates=[]
     visited=set()
@@ -528,7 +556,6 @@ def conditional_fallback(retrieval):
 
 
 def retrieve_context_questions(tools, questions):
-    from contextlib import nullcontext
     with getattr(ensure_retrieval(tools), '_lock', nullcontext()):
         return _retrieve_questions(tools, questions)
 
@@ -539,7 +566,6 @@ def _retrieve_questions(tools, questions):
     if records is None:tools.context_questions=records={}
     packets=[]
     budget=getattr(retrieval,'budget',None)
-    deadline=budget.started+budget.max_seconds if budget else None
     for q in schedule_questions(questions):
         if q.id in records and records[q.id].get('attempted'):
             packets.append(records[q.id]);continue
@@ -548,6 +574,7 @@ def _retrieve_questions(tools, questions):
                 'analytical_context':'unestablished','semantic_correctness':'not_verified'}
         records[q.id]=record
         try:
+            deadline=budget.deadline() if budget else None
             if budget and budget.queries >= budget.max_queries-1 and getattr(budget, 'ceilings', ()):
                 budget.expand('pending_' + q.role)
             if getattr(tools,'reserve_context_exploration',False) and budget and budget.queries>=budget.max_queries-1:
@@ -613,6 +640,13 @@ def _retrieve_questions(tools, questions):
             record['lookup']={k:result.get(k) for k in ('graph_status','lexical_status','truncated','artifact_id','candidate_errors')}
             record['source_navigation']=result.get('source_navigation',[])
             record['lookup']['relationships']=[edge for hit in result.get('matches',[]) for edge in hit.get('relationships',[])]
+            lifecycle = record['evidence_lifecycle'] = {
+                'artifact_authenticated': bool(result.get('artifact_id')),
+                'relationship_returned': bool(result.get('graph_lead_count')),
+                'graph_relationship_anchored': False,
+                'source_candidates': len(candidates),
+                'source_resolved': bool(candidates), 'source_authenticated': False,
+                'source_admitted': False, 'serialized_to': [], 'model_use': 'unassessed'}
             if q.relation=='callees' and (len(candidates)>1 or result.get('selection_ambiguous')):
                 record.update(role_status='ambiguous',reason='target_identity_ambiguous')
             elif candidates:
@@ -631,6 +665,10 @@ def _retrieve_questions(tools, questions):
                     if navigation and all(lead.get('binding_uncertainty') == 'decorated_member' for lead in navigation):
                         record.update(role_status='ambiguous', reason='decorated_member_dispatch_unresolved')
                     record['observation_refs']=[obs.id];record['observations']=[obs.model_dump(mode='json')]
+                    origins = source_origins(result, path, first, last, q.relation)
+                    record['source_provenance'] = [{'observation_id': obs.id, 'origins': origins}]
+                    lifecycle.update(graph_relationship_anchored=any(o['provider'] == 'graph' for o in origins),
+                                     source_admitted=True)
                     if hasattr(retrieval,'role_paths'):
                         retrieval.role_paths.setdefault((q.path,q.symbol),set()).add(obs.path)
             else:
@@ -641,12 +679,16 @@ def _retrieve_questions(tools, questions):
     return packets
 
 
+
+def _request_fields(row):
+    return {k: v for k, v in row.items() if k not in {'delivered_to', 'evidence_lifecycle', 'source_provenance'}}
+
 def packet_for_request(records, *, stage, remaining):
     """Only this task's selected evidence: retain it or emit an explicit omission."""
     packets=[]
     seen=set()
     for row in records:
-        packet={k:v for k,v in row.items() if k!='delivered_to'}
+        packet=_request_fields(row)
         packet['observations']=[o for o in packet['observations'] if o['id'] not in seen]
         packet['delivery_boundary']='prepared_for_completion'
         size=len(json.dumps(packet))+2
@@ -673,7 +715,6 @@ def question_records(tools):
 
 def explore_missing_context(tools, questions, unit_id, *, allowed=True, review_budget=None):
     """One source-derived evidence question; no model text becomes a tool argument."""
-    from contextlib import nullcontext
 
     retrieval = ensure_retrieval(tools)
     with getattr(retrieval, '_lock', nullcontext()):
@@ -707,10 +748,10 @@ def _explore_missing_context(tools, questions, unit_id, retrieval, allowed, revi
         owner=ast.parse(_read(tools,seed_path,q.side,retrieval).content.decode('utf-8'))
         if len(_function(owner,seed_symbol))!=1:raise ValueError('ambiguous_exploration_seed')
         def select(result):
-            cs,sources=_role_candidates(tools,question,result,owner,retrieval,budget.started+budget.max_seconds)
+            cs,sources=_role_candidates(tools,question,result,owner,retrieval,budget.deadline())
             return [c for c in rank_candidates(cs,sources,tools,retrieval,q.side) if _candidate_fits(c,sources)][:1]
         result=tools._graph_leads(seed_symbol,'callers',side=q.side,path=seed_path,providers='lexical',capture_previews=True,selector=select,selection_id=question.id)
-        cs,sources=_role_candidates(tools,question,result,owner,retrieval,budget.started+budget.max_seconds)
+        cs,sources=_role_candidates(tools,question,result,owner,retrieval,budget.deadline())
         cs=rank_candidates(cs,sources,tools,retrieval,q.side)
         attempt['source_navigation']=result.get('source_navigation',[])
         if cs:
@@ -727,8 +768,11 @@ def _explore_missing_context(tools, questions, unit_id, retrieval, allowed, revi
 
 
 def time_expired(budget):
-    import time
-    return time.monotonic()-budget.started>=budget.max_seconds
+    try:
+        budget.remaining()
+        return False
+    except GraphUnavailable:
+        return True
 
 
 def initialize_questions(tools, questions):
@@ -754,6 +798,9 @@ def mark_request_delivery(tools, prompt, stage):
         if all(ref in present and present[ref]==tools.source_observations[ref].model_dump(mode='json') for ref in row['observation_refs']):
             if stage not in row['delivered_to']:row['delivered_to'].append(stage)
             if row['role_status']=='retrieved':row['role_status']='fulfilled'
+            lifecycle = row.get('evidence_lifecycle')
+            if lifecycle is not None and stage not in lifecycle['serialized_to']:
+                lifecycle['serialized_to'].append(stage)
 
 
 def validate_question_records(tools, record):
@@ -860,7 +907,7 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
         if 'question' not in row:
             # Legacy lookup answers are contextual previews, not required proof.
             optional.append((context_key,index,row));continue
-        packet={k:copy.deepcopy(v) for k,v in row.items() if k!='delivered_to'}
+        packet=copy.deepcopy(_request_fields(row))
         packet['delivery_boundary']='prepared_for_completion'
         if not packet.get('observations') and not packet.get('observation_refs'):
             # Full identities remain in the existing external question ledger.
@@ -892,6 +939,8 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
                         obs.get('revision_sha')!=question.get('revision_sha') or
                         canonical is None or canonical.model_dump(mode='json')!=obs or
                         not view.authenticate(canonical,(canonical.path,))):valid=False;break
+            if valid and known is not None and known.get('evidence_lifecycle') is not None:
+                known['evidence_lifecycle']['source_authenticated'] = True
         if not valid:
             omit(context_key,index,row,'unauthenticated_required_observation',True)
             packet.update(observations=[],observation_refs=[],role_status='unavailable',reason='unauthenticated_required_observation')

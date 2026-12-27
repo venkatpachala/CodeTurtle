@@ -1,6 +1,7 @@
 """Shared, bounded lexical impact context from immutable Git objects."""
 from __future__ import annotations
 
+import heapq
 import re
 from pathlib import PurePosixPath
 
@@ -76,22 +77,26 @@ class SnapshotImpactIndex:
         hits = []
         capped = False
         ranked = sorted(self.cache, key=lambda p: (p in self.changed, unit_kind(p) != "test"))
+        ranked_matches = []
         for path in ranked:
             if tests_only and unit_kind(path) != "test":
                 continue
             text, digest = self.cache[path]
             lines = text.splitlines()
             matches = ((number, line) for number, line in enumerate(lines, 1) if needle.search(line))
-            best = min(matches, key=lambda item: (
+            selected = heapq.nsmallest(5, matches, key=lambda item: (
                 not bool(re.search(r"\b(?:assert\w*|expect)\b", item[1])),
                 bool(re.match(r"\s*(?:import\b|from\b|use\b)", item[1])),
-                item[0]), default=None)
-            if best is None:
-                continue
-            if len(hits) == 20:
-                capped = True
-                break
-            number, line = best
+                item[0]))
+            # Each file contributes its strongest reference before secondary
+            # matches. Keep later call sites without letting one file crowd out
+            # every other path in the bounded index.
+            ranked_matches.extend((rank, path, number, line, digest, lines)
+                                  for rank, (number, line) in enumerate(selected[:4]))
+            capped |= len(selected) > 4
+        ranked_matches.sort(key=lambda item: item[0])
+        capped |= len(ranked_matches) > 20
+        for _, path, number, line, digest, lines in ranked_matches[:20]:
             first, last = max(1, number - 1), min(len(lines), number + 1)
             hits.append({"path": path, "line": number, "text": line.strip()[:240], "content_sha256": digest,
                          "changed": path in self.changed, "kind": unit_kind(path),

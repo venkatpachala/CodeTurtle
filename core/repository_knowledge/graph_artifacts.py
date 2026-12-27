@@ -344,7 +344,7 @@ class SnapshotGraphStore:
         except (OSError, ValueError, TypeError, KeyError, RecursionError, InputError) as exc:
             raise GraphUnavailable('artifact_unavailable:' + type(exc).__name__) from exc
 
-    def build(self, provider, snapshot, side='head', *, extractor=None, deadline=None):
+    def build(self, provider, snapshot, side='head', *, extractor=None, deadline=None, reuse=False):
         """Index an explicit pinned projection; publish one validated envelope atomically."""
         if extractor is None:
             try:
@@ -370,6 +370,13 @@ class SnapshotGraphStore:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise GraphUnavailable('artifact_build_busy') from exc
+            # Reuse only a fully validated envelope for this exact projection.
+            if reuse:
+                try:
+                    data = bounded_file(self.root / (key + '.json'), self.limits.max_artifact_bytes)
+                    return self._decode(data, expected, bodies, deadline)
+                except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                    pass
             with tempfile.TemporaryDirectory(prefix='graphify-build-') as work:
                 projection = Path(work) / 'source'
                 projection.mkdir()
@@ -411,5 +418,4 @@ class EphemeralGraphStore:
         check_deadline(limit)
         with tempfile.TemporaryDirectory(prefix='ct-snapshot-') as root:
             store = SnapshotGraphStore(root)
-            store.build(provider, snapshot, side, deadline=limit)
-            return store.load(provider, snapshot, side, deadline=limit)
+            return store.build(provider, snapshot, side, deadline=limit)

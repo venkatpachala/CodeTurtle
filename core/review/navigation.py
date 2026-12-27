@@ -51,21 +51,75 @@ def inherited_call(call, scope, tree, path, target_path, symbol):
     return False
 
 
+def guarded_import_hints(tree, path, names):
+    """Expose type-checking imports without resolving a runtime binding."""
+    aliases = _imports(tree, path)
+    guards = {name for name, binding in aliases.items() if binding in {
+        ('typing', 'TYPE_CHECKING'), ('typing_extensions', 'TYPE_CHECKING')}}
+    guards.update(name + '.TYPE_CHECKING' for name, binding in aliases.items()
+                  if binding in {('typing', ''), ('typing_extensions', '')})
+    for branch in tree.body:
+        if not isinstance(branch, ast.If) or _call_name(branch.test) not in guards:
+            continue
+        for statement in branch.body:
+            if not isinstance(statement, (ast.Import, ast.ImportFrom)):
+                continue
+            imports = _imports(ast.Module(body=[statement], type_ignores=[]), path)
+            for name, (module, symbol) in imports.items():
+                if name in names:
+                    yield dict(name=name, module=module, symbol=symbol, line=statement.lineno,
+                               guard_line=branch.lineno, runtime_binding='unestablished')
+
+
+def literal_dispatch_hint(node, tables):
+    """Describe an explicit literal key and source reference, not a call edge."""
+    lookup = node.func
+    if not isinstance(lookup, ast.Subscript) or not isinstance(lookup.slice, ast.Constant):
+        return None
+    key = lookup.slice.value
+    if type(key) is not str or len(key) > 80:
+        return None
+    table = tables.get(lookup.value.id) if isinstance(lookup.value, ast.Name) else lookup.value
+    if not isinstance(table, ast.Dict) or len(table.keys) > 24:
+        return None
+    matches = [value for entry, value in zip(table.keys, table.values)
+               if isinstance(entry, ast.Constant) and type(entry.value) is str and entry.value == key]
+    if len(matches) != 1 or any(entry is None for entry in table.keys):
+        return None
+    target = _call_name(matches[0])
+    if target and len(target) <= 160:
+        return dict(line=node.lineno, table_line=table.lineno, boundary='literal_dispatch',
+                    key=key, reference=target, reachability='unresolved')
+
+
 def dispatch_hints(tree):
-    """Preserve literal argv as a boundary clue. Never follow it as an edge."""
+    """Preserve literal argv and dispatch table clues without following runtime edges."""
     for scope in ast.walk(tree):
         if not isinstance(scope, FUNCTION):
             continue
         constants = {}
+        tables = {}
         for stmt in scope.body:
             if isinstance(stmt, ast.Assign) and len(stmt.targets)==1 and isinstance(stmt.targets[0], ast.Name):
                 name = stmt.targets[0].id
+                if isinstance(stmt.value, ast.Dict) and all(
+                    type(other.ctx) is ast.Load or other is stmt.targets[0]
+                    for other in ast.walk(scope) if isinstance(other, ast.Name) and other.id == name
+                ):
+                    tables[name] = stmt.value
+                else:
+                    tables.pop(name, None)
                 if (isinstance(stmt.value, ast.Constant) and type(stmt.value.value) is str and
                         sum(isinstance(n, ast.Name) and n.id==name and isinstance(n.ctx, ast.Store)
                             for n in ast.walk(scope)) == 1):
                     constants[name] = stmt.value.value
             for node in ast.walk(stmt):
-                if not isinstance(node, ast.Call) or not node.args:
+                if not isinstance(node, ast.Call):
+                    continue
+                dispatch = literal_dispatch_hint(node, tables)
+                if dispatch:
+                    yield dispatch
+                if not node.args:
                     continue
                 if _call_name(node.func) not in {'subprocess.run','subprocess.Popen','subprocess.call','os.system'}:
                     continue
@@ -191,7 +245,7 @@ def impact_map(tools, questions, records):
             pair = {}
             for side in ('base','head'):
                 try:
-                    check_deadline(retrieval.budget.started + retrieval.budget.max_seconds)
+                    check_deadline(retrieval.budget.deadline())
                     source, tree = source_tree(tools,path,side)
                     runtime, stubs = definitions_by_name(tree)
                     if len(runtime.get(name,())) != 1:
@@ -208,6 +262,7 @@ def impact_map(tools, questions, records):
                         parameters=[p.arg for p in (*node.args.posonlyargs,*node.args.args,*node.args.kwonlyargs)]
                                    if isinstance(node,FUNCTION) else [],
                         imports=dict(islice(imports.items(),12)),
+                        guarded_imports=list(islice(guarded_import_hints(tree,path,names),4)),
                         calls=list(dict.fromkeys(_call_name(n.func) or '<dynamic>'
                                    for n in ast.walk(node) if isinstance(n,ast.Call)))[:16],
                         dispatch=list(islice(dispatch_hints(ast.Module(body=[node],type_ignores=[])),4)))
@@ -225,7 +280,8 @@ def impact_map(tools, questions, records):
         # path gets one position, regardless of the number of repeated matches.
         compact={s:dict(lines=[v['identity']['first'],v['identity']['last']],
                         id=v['identity']['id'],args=v['parameters'][:12],
-                        imports=v['imports'],calls=v['calls'][:6],dispatch=v['dispatch'])
+                        imports=v['imports'],guarded_imports=v['guarded_imports'],
+                        calls=v['calls'][:6],dispatch=v['dispatch'])
                  for s,v in entry['sides'].items()}
         result.append(dict(path=path,symbol=name,scope='navigation_only',sides=compact,
                            signature_delta=entry.get('signature_delta'),links=links[:6],

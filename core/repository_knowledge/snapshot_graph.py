@@ -50,6 +50,13 @@ def definitions(body):
     return [(name,node.lineno,node.end_lineno) for name,nodes in runtime.items() for node in nodes]
 
 
+def relationship_anchors_source(edge, relation, path, first, last):
+    if relation == 'callees':
+        return (edge.get('target_path') == path and edge.get('target_first') == first
+                and edge.get('target_last') == last)
+    return edge.get('path') == path and first <= edge.get('line', 0) <= last
+
+
 class SnapshotGraphProvider:
     def __init__(self, store, provider, snapshot):
         self.store, self.provider, self.snapshot = store, provider, snapshot
@@ -69,9 +76,9 @@ class SnapshotGraphProvider:
                     return
                 try:
                     check_deadline(deadline)
-                    self.store.build(self.provider, self.snapshot, side, deadline=deadline)
+                    artifact = self.store.build(self.provider, self.snapshot, side, deadline=deadline, reuse=True)
                     self.availability.pop(side, None)
-                    self._index(side, deadline)
+                    self._index(side, deadline, artifact=artifact)
                     self.availability[side]["refreshed"] = True
                 except (GraphUnavailable, InputError, ImportError, OSError, ValueError, RecursionError) as exc:
                     self.availability[side] = dict(status="degraded", reason="refresh_failed",
@@ -79,14 +86,15 @@ class SnapshotGraphProvider:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             list(pool.map(load, ('base', 'head')))
 
-    def _index(self, side, deadline=None):
+    def _index(self, side, deadline=None, *, artifact=None):
         check_deadline(deadline)
         if side in self._sides:
             return self._sides[side]
         if self.availability.get(side, {}).get("status") == "degraded":
             raise GraphUnavailable("side_unavailable")
         try:
-            artifact = self.store.load(self.provider, self.snapshot, side, deadline=deadline)
+            if artifact is None:
+                artifact = self.store.load(self.provider, self.snapshot, side, deadline=deadline)
         except (GraphUnavailable, InputError, OSError, ImportError, ValueError, RecursionError) as exc:
             self.availability[side] = {"status": "degraded", "reason": "artifact_or_source_unavailable",
                                        "category": type(exc).__name__}
@@ -220,6 +228,7 @@ class SnapshotGraphProvider:
                         rows.append({'path': path, 'line': line, 'symbol': src['name'],
                             'source_id': src_id, 'target_id': tgt_id, 'source_path': src['path'], 'target_path': tgt['path'],
                             'source_symbol': src['name'], 'target_symbol': tgt['name'],
+                            'target_first': tgt['first'], 'target_last': tgt['last'],
                             'relation': edge['relation'], 'confidence': edge.get('confidence', 'UNKNOWN'),
                             'resolution': 'inferred' if edge.get('confidence') == 'INFERRED' else 'source_anchored_lead',
                             'artifact_id': artifact.id, 'provenance': {k: edge[k] for k in ('source_file','source_location','_origin','context') if k in edge}})
@@ -445,10 +454,11 @@ class SnapshotLeadRetrieval:
             else:
                 result['truncated'] = True
         graph_leads = len(leads)
+        result['graph_lead_count'] = graph_leads
         # Fallback is a separate actual query charged to the same review budget.
         if providers != 'graph' and self.budget.reserve():
             found = self._lexical_index(side).search(lexical_symbol or symbol, tests_only=kind == 'tests')
-            leads.extend((h['path'], h['line'], None) for h in found.get('matches', ()))
+            leads.extend((h['path'], h['line'], {'_lexical': True}) for h in found.get('matches', ()))
             result['truncated'] |= bool(found.get('truncated') or found.get('error'))
             result['lexical_status'] = found.get('status')
         elif providers != 'graph':
@@ -456,7 +466,11 @@ class SnapshotLeadRetrieval:
             result['lexical_status'] = 'budget_exhausted'
         selected_windows = {}
         if selector is not None and leads:
-            provisional = dict(result, matches=[{'path':name,'line':line,'relationships':[edge] if edge else []} for name,line,edge in leads[:40]])
+            provisional = dict(result, matches=[
+                {'path': name, 'line': line,
+                 'relationships': [] if edge.get('_lexical') else [edge],
+                 'origins': ['lexical' if edge.get('_lexical') else 'graph']}
+                for name, line, edge in leads[:40]])
             # Selection reads only pinned source, before preview/source admission.
             selected = selector(provisional)
             if provisional.get('source_navigation'):
@@ -466,11 +480,14 @@ class SnapshotLeadRetrieval:
                 result['candidate_errors'] = provisional['candidate_errors']
             if provisional.get('selection_ambiguous'):
                 result['selection_ambiguous'] = True
-            relationships = [edge for _,_,edge in leads[:40] if edge is not None]
-            leads = [(name,max(first,last-1),{'_selected_edges':[
-                edge for edge in relationships
-                if (kind == 'callers' and edge.get('path') == name and first <= edge.get('line',0) <= last)
-                or (kind == 'callees' and edge.get('target_path') == name)]}) for name,first,last in selected]
+            relationships = [edge for _,_,edge in leads[:40] if edge is not None and not edge.get('_lexical')]
+            lexical_hits = [(name, line) for name, line, edge in leads[:40] if edge and edge.get('_lexical')]
+            leads = [
+                (name, max(first, last - 1), {
+                    '_lexical': any(p == name and first <= line <= last for p, line in lexical_hits),
+                    '_selected_edges': [edge for edge in relationships
+                                        if relationship_anchors_source(edge, kind, name, first, last)]})
+                for name, first, last in selected]
         grouped = {}
         for name, line, relation in leads[:40]:
             if self.budget._active_used(time.monotonic()) >= self.budget.max_seconds:
@@ -482,8 +499,10 @@ class SnapshotLeadRetrieval:
                     raise ValueError('invalid_anchor')
                 if not capture_previews:
                     hit = grouped.setdefault((name, line), {'path': name, 'line': line,
-                                                           'relationships': [], 'preview_only': True})
-                    if relation is not None and relation not in hit['relationships']:
+                                                           'relationships': [], 'origins': [], 'preview_only': True})
+                    origin = 'lexical' if relation and relation.get('_lexical') else 'graph'
+                    if origin not in hit['origins']: hit['origins'].append(origin)
+                    if relation is not None and not relation.get('_lexical') and relation not in hit['relationships']:
                         hit['relationships'].append(relation)
                     continue
                 source = self.provider.read(self.snapshot, name, side)
@@ -512,10 +531,14 @@ class SnapshotLeadRetrieval:
                     'content_sha256': source.content_sha256, 'changed': name in self.changed,
                     'kind': 'test' if 'tests' in name.split('/') or name.rsplit('/',1)[-1].startswith('test_') else 'source',
                     'context': [{'line': n, 'text': lines[n-1][:240]} for n in range(first,last+1)],
-                    'observation_id': obs.id, 'relationships': [],
+                    'observation_id': obs.id, 'relationships': [], 'origins': [],
                     'preview_only': True, 'preview_truncated': any(len(lines[n-1])>240 for n in range(first,last+1))}
                 if relation is not None:
-                    candidate['relationships'].extend(relation['_selected_edges'] if '_selected_edges' in relation else [relation])
+                    edges = relation.get('_selected_edges', [] if relation.get('_lexical') else [relation])
+                    candidate['relationships'].extend(edges)
+                    for origin in (['graph'] if edges else []) + (['lexical'] if relation.get('_lexical') else []):
+                        if origin not in candidate['origins']:
+                            candidate['origins'].append(origin)
                 metadata_cost = len(json.dumps(candidate, sort_keys=True)) - (len(json.dumps(prior, sort_keys=True)) if prior else 0)
                 if not self.budget.admit(span_key, len(text), metadata_cost):
                     result['truncated'] = True
