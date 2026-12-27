@@ -9,6 +9,7 @@ import json
 import hashlib
 import re
 import time
+from contextlib import nullcontext
 from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints, create_model, model_validator
@@ -19,6 +20,8 @@ from core.domain.review_contracts import DomainRecord
 from core.domain.finding_verification import Outcome, DispositionAssessment, VerificationAttempt, disposition_for, response_conclusion
 from core.review.admission import touches_persistence, touches_synchronization
 from core.review.budget import BudgetExceeded
+from core.repository_knowledge.graph_artifacts import GraphUnavailable
+from core.repository_knowledge.snapshot_graph import RetrievalBudget
 from core.review.source_tools import (
     GUIDE, SourceRequest, explore, finalize_navigation, mark_navigation_delivery,
     navigation_feedback_in_prompt,
@@ -156,20 +159,52 @@ def _authenticate_changed_files(tools, units=None):
     paths = tuple(dict.fromkeys(path for path in getattr(getattr(tools, "bundle", None), "paths", ()) if str(path).endswith(".py")))
     if not paths:
         return
-    from core.intent.observations import collect_observations
-    found, _gaps = collect_observations(provider, snapshot, paths)
-    for obs in found:
-        if units is not None and not view.complete_capture(obs,paths):continue
-        tools.source_observations.setdefault(obs.id, obs)
-        view.register((obs,))
-    if units is None:return []
-    from core.review.context_selection import plan_context_questions,ensure_retrieval,_function
-    from core.input.snapshot import InputError
+    if units is None:
+        budget = getattr(getattr(tools, "impact", None), "budget", None)
+        if budget is None:
+            # This compatibility path retains its lexical adapter and source policy.
+            budget = getattr(tools, "changed_capture_budget", None)
+            if budget is None:
+                tools.changed_capture_budget = budget = RetrievalBudget()
+    else:
+        from core.review.context_selection import ensure_retrieval
+
+        budget = getattr(ensure_retrieval(tools), "budget", None)
+        if budget is None:
+            return []
+    rows = []
+    gaps = getattr(tools, "operation_capture_omissions", [])
+    tools.operation_capture_omissions = gaps
+    try:
+        with budget.active("retrieval"):
+            _capture_changed_files(tools, units, view, paths, budget, rows)
+    except GraphUnavailable:
+        for path in paths:
+            omission = {"path": path, "reason": "retrieval_deadline"}
+            if omission not in gaps:
+                gaps.append(omission)
+    return list({obs["id"]: obs for obs in rows}.values())
+
+
+def _capture_changed_files(tools, units, view, paths, budget, rows):
     import ast
-    retrieval=ensure_retrieval(tools);cache=getattr(tools,'operation_captures',{})
-    tools.operation_captures=cache
-    gaps=getattr(tools,'operation_capture_omissions',[]);tools.operation_capture_omissions=gaps
-    rows=[]
+    from core.input.snapshot import InputError
+    from core.intent.observations import collect_observations
+    from core.review.context_selection import plan_context_questions, _function
+
+    provider, snapshot = tools.provider, tools.snapshot
+    gaps = tools.operation_capture_omissions
+    found, _gaps = collect_observations(provider, snapshot, paths, check_remaining=budget.remaining)
+    for obs in found:
+        complete = units is None or view.complete_capture(obs, paths)
+        budget.remaining()
+        if complete:
+            tools.source_observations.setdefault(obs.id, obs)
+            view.register((obs,))
+    if units is None:
+        return
+    cache = getattr(tools, "operation_captures", {})
+    tools.operation_captures = cache
     questions=plan_context_questions(units,tools.bundle.change_context,snapshot=snapshot,index=tools.index)
     for q in questions:
         key=(q.path,q.side,q.symbol)
@@ -177,9 +212,12 @@ def _authenticate_changed_files(tools, units=None):
             rows.extend(cache[key]);continue
         cache[key]=[]
         try:
+            budget.remaining()
             source=provider.read(snapshot,q.path,q.side)
+            budget.remaining()
             if len(_function(ast.parse(source.content.decode('utf-8')),q.symbol))!=1:
                 gaps.append({'path':q.path,'side':q.side,'symbol':q.symbol,'reason':'operation_unavailable'});continue
+            budget.remaining()
             prior_ids=set(tools.source_observations);prior_view_ids=set(view.observations)
             result=tools.read_source(q.path,symbol=q.symbol,side=q.side)
             for obs in list(tools.source_observations.values()):
@@ -188,17 +226,18 @@ def _authenticate_changed_files(tools, units=None):
                 if not view.authenticate(obs,(q.path,)):continue
                 identity=(snapshot.id,q.side,q.path,obs.start_line,obs.end_line,obs.file_sha256)
                 metadata=len(json.dumps(obs.model_dump(mode='json')))-len(obs.text)
-                if retrieval.budget.admit(identity,len(obs.text),metadata):
+                if budget.admit(identity,len(obs.text),metadata):
                     cache[key].append(obs.model_dump(mode='json'))
                 else:
                     gaps.append({'path':q.path,'side':q.side,'symbol':q.symbol,'reason':'operation_capture_budget'})
                     if obs.id not in prior_ids:tools.source_observations.pop(obs.id,None)
                     if obs.id not in prior_view_ids:view.observations.pop(obs.id,None)
             if result.get('error') or result.get('fragment_omitted'):gaps.append({'path':q.path,'side':q.side,'symbol':q.symbol,'reason':'operation_fragment_omission'})
+        except GraphUnavailable:
+            raise
         except (InputError,ValueError,UnicodeError,SyntaxError,RecursionError):
             gaps.append({'path':q.path,'side':q.side,'symbol':q.symbol,'reason':'operation_source_unavailable'})
         rows.extend(cache[key])
-    return list({o['id']:o for o in rows}.values())
 
 
 def review_focus(units: list) -> list[str]:
@@ -451,7 +490,12 @@ def run_semantic(agent, bundle, tools):
         for symbol in useful[:2]:
             if symbol in impact:
                 continue
-            observed = tools.graph_callers(symbol)
+            try:
+                observed = tools.graph_callers(symbol)
+            except GraphUnavailable:
+                observed = {'matches': [], 'status': 'deferred', 'error': 'retrieval_deadline'}
+                if hasattr(tools, 'record_context'):
+                    tools.record_context('callers', observed, symbol=symbol)
             observe_context("context.retrieved", observed.get("matches", []), bundle_id=bundle.id,
                             symbol=symbol, query_kind="graph_callers", source=observed.get("source"),
                             truncated=observed.get("truncated"), packaged_match_cap=3)
@@ -524,24 +568,44 @@ def run_semantic(agent, bundle, tools):
     schedule = []
 
     def investigate(hyp, *, priority):
-        nonlocal active_proof, call_failure, reported_conclusion, call_protocol
+        nonlocal active_proof
+        started = time.monotonic()
+        record = {"hypothesis_ids": [hyp.id], "status": "unresolved", "attempts": [], "scheduling": priority}
+        proof_runs.append(record)
+        active_proof = record
+        try:
+            run_investigation(hyp, record)
+        except GraphUnavailable:
+            reason = "retrieval_deadline"
+            record.update(status="context_unavailable", reason=reason,
+                          assessment=disposition_for("context_unavailable", category="context",
+                                                     code=reason).model_dump(mode="json"))
+            outcomes.append({"hypothesis_id": hyp.id, "status": "unresolved",
+                             "reason": reason, "evidence_refs": []})
+        finally:
+            record["wall_seconds"] = time.monotonic() - started
+            active_proof = None
+
+    def run_investigation(hyp, record):
+        nonlocal call_failure, reported_conclusion, call_protocol
         nonlocal proof_repair_available, selected_questions
         investigated.add(hyp.id)
         clear_request()
         lead = leads_by_id[hyp.id]
-        record={"hypothesis_ids":[hyp.id],"status":"unresolved","attempts":[]}
-        record["scheduling"] = priority
-        active_proof = record
         call_failure,reported_conclusion,call_protocol=None,None,"not_checked"
-        proof_runs.append(record)
         relevant, spans = [], []
         unit = units_by_lead[hyp.id]
         unit_id = str(_unit(unit, 'id'))
         selected_questions = [q for q in question_plan if q.unit_id == str(_unit(unit,'id'))]
+        local_budget = getattr(getattr(tools, "impact", None), "budget", None)
+        def local_work():
+            return local_budget.active("investigation_source") if local_budget is not None else nullcontext()
+
         if getattr(tools, "supports_scoped_source", False):
             for side, key in (("base", "old_start_line"), ("head", "start_line")):
                 anchor = _unit(unit, key, 0) or _unit(unit, "start_line", 1)
-                result = investigation.source_window(tools,hyp.file,hyp.symbol,side,anchor)
+                with local_work():
+                    result = investigation.source_window(tools,hyp.file,hyp.symbol,side,anchor)
                 observe_context("context.retrieved", [result], bundle_id=bundle.id,
                                 hypothesis_id=hyp.id, path=hyp.file, side=side, query_kind="read_source")
                 item = {"id": f"EV-{bundle.id}-{len(calls)+1:03d}", "hypothesis_id": hyp.id,
@@ -565,8 +629,10 @@ def run_semantic(agent, bundle, tools):
                 lexical_paths = []
             allowed = tuple(dict.fromkeys((hyp.file, *[p for r in bundle.requirements if hyp.file in r.get('paths', ()) for p in (*r.get('paths', ()), *r.get('context_paths', ()))], *lexical_paths)))
             from core.intent.observations import collect_observations
-            additional, additional_gaps = collect_observations(view.provider, view.snapshot,
-                tuple(p for p in allowed if p != hyp.file and not all(any(o.revision_side==side and view.complete_capture(o,(p,)) for o in investigation.authenticated_sources(tools,p)) for side in ('base','head'))), max_chars=6000)
+            with local_work():
+                additional, _ = collect_observations(view.provider, view.snapshot,
+                    tuple(p for p in allowed if p != hyp.file and not all(any(o.revision_side==side and view.complete_capture(o,(p,)) for o in investigation.authenticated_sources(tools,p)) for side in ('base','head'))), max_chars=6000,
+                    check_remaining=local_budget.remaining if local_budget is not None else None)
             view.register(additional)
             tools.source_observations.update({o.id:o for o in additional})
             hyp.evidence_context = view.context(allowed, bundle_id=bundle.id, origin_id=hyp.id, requirement_paths=(hyp.file,),
@@ -711,7 +777,7 @@ def run_semantic(agent, bundle, tools):
                     if anchor is not None:
                         candidate_line, head_code = anchor
                     provenance = conditional.get('receiver_provenance')
-                    if provenance and provenance['base']['contract'] == provenance['head']['contract']:
+                    if not ledger['requirement'] and provenance and provenance['base']['contract'] == provenance['head']['contract']:
                         invariant = provenance['base']['contract'] or invariant
                 candidates.append(Candidate(bundle_id=bundle.id,file=hyp.file,symbol=hyp.symbol,
                     start_line=candidate_line,title=title,
@@ -748,8 +814,6 @@ def run_semantic(agent, bundle, tools):
             investigation.conclude(ledger,None,DispositionAssessment.model_validate(record['assessment']),reason=reason)
             rejections.append({"hypothesis_id":hyp.id,"reason":reason})
             outcomes.append({"hypothesis_id":hyp.id,"status":"unresolved","reason":reason,"evidence_refs":[]})
-        finally:
-            active_proof = None
 
     def early_proof():
         """Try one evidence-ready lead before spending on another discovery batch."""
@@ -828,7 +892,6 @@ def run_semantic(agent, bundle, tools):
         selected_questions = [q for q in question_plan if q.unit_id in selected]
         if planned_context:tools.reserve_context_exploration=True
         package['changed_source']=_authenticate_changed_files(tools,[by_id[uid] for uid in selected if _unit(by_id[uid],'kind')=='source']) if planned_context else []
-        package['operation_capture_omissions']=getattr(tools,'operation_capture_omissions',[])
         package["impact_context"] = contract_context(
             str(symbol) for uid in selected for symbol in _unit(by_id[uid], "symbols", []))
         if adaptive and planned_context:
@@ -836,6 +899,7 @@ def run_semantic(agent, bundle, tools):
             package['repository_map'] = impact_map(tools,selected_questions,package['impact_context'])
         from core.intelligence.call_binding import binding_facts
         if not planned_context:_authenticate_changed_files(tools)
+        package['operation_capture_omissions']=getattr(tools,'operation_capture_omissions',[])
         package['call_binding_facts'] = binding_facts(
             tuple(getattr(tools,'source_observations',{}).values()),getattr(getattr(tools,'snapshot',None),'id',''),
             view=getattr(tools,'evidence_view',None))

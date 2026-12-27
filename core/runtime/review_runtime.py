@@ -597,12 +597,12 @@ class ReviewRuntime:
                     graph = SnapshotGraphProvider(store, investigation_inputs, investigation_snapshot)
                     if not static_only and isinstance(self.agent, BundleAgent) and self.agent.discovery_protocol == 'semantic':
                         import time as review_clock
-                        with local_budget.active("graph_extraction"):
-                            graph.prepare(min(local_budget.deadline(),
-                                              review_clock.monotonic() + local_budget.remaining() / 2,
-                                              review_clock.monotonic() + self.budget.remaining()),
-                                          refresh=bool(artifact_dir and _settings.graphify_refresh_cache),
-                                          workers=_settings.analysis_workers)
+                        # Each of the two revision preparations can use one quarter
+                        # of the remaining active allowance, regardless of overlap.
+                        graph.prepare(min(local_budget.deadline(),
+                                          review_clock.monotonic() + local_budget.remaining() / 4),
+                                      refresh=bool(artifact_dir and _settings.graphify_refresh_cache),
+                                      workers=_settings.analysis_workers, budget=local_budget)
                 except (ImportError, OSError, ValueError, RuntimeError):
                     graph = None
                     self.stage_errors.append(StageOutcome(stage="retrieval", status="degraded",
@@ -1277,6 +1277,15 @@ class ReviewRuntime:
                             'synchronization_changed':any(touches_synchronization(u) for u in units)}, "budget": self.budget.to_dict(),
                         "investigation_source": "git_snapshot" if investigation_snapshot is not None else "unavailable" if prepared_pr else "legacy_checkout",
                         "model_calls": [*getattr(self.agent, "usage_records", []), *self.verification_usage],
+                        "work_timing": {
+                            "provider_wait_seconds_by_lane": self.budget.provider_wait_by_lane(),
+                            "verification_wall_seconds": timing.verify_s,
+                            "retrieval_active_seconds": local_budget.active_seconds if investigation_snapshot is not None else None,
+                            "retrieval_seconds_by_stage": dict(local_budget.work_seconds) if investigation_snapshot is not None else {},
+                            "investigation_wall_seconds": sum(
+                                p.get("wall_seconds", 0) for run in agent_runs for p in run.get("proof_runs", ())
+                            ),
+                        },
                         **({'optional_graph_context': {
                             'treatment': 'contextual_leads_only', 'queries': impact_index.trace,
                             'profile': 'graph_assisted' if optional_snapshot_graph else 'lexical',

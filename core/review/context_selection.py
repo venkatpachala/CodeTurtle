@@ -673,6 +673,8 @@ def _retrieve_questions(tools, questions):
                         retrieval.role_paths.setdefault((q.path,q.symbol),set()).add(obs.path)
             else:
                 record.update(role_status='ambiguous' if result.get('graph_status')=='ambiguous' else 'unresolved',reason='no_relevant_role_witness')
+        except GraphUnavailable:
+            record.update(role_status='deferred', reason='retrieval_deadline')
         except (InputError,ValueError,KeyError,TypeError,UnicodeError,SyntaxError,RecursionError):
             record.update(role_status='unavailable',reason='source_or_question_unavailable')
         packets.append(record)

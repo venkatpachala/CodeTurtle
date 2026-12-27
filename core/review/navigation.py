@@ -6,7 +6,7 @@ from core.input.impact import context_path
 from core.intelligence.python_symbols import definitions_by_name, FUNCTION, first_line, signature_delta, symbol_identity
 from core.review.context_selection import (_imports, _module, _call_name, _shadowed, _constructor_member,
                                            _role_candidates, ContextQuestion, capture_window, _function)
-from core.repository_knowledge.graph_artifacts import inventory_paths, check_deadline
+from core.repository_knowledge.graph_artifacts import GraphUnavailable, inventory_paths, check_deadline
 
 
 def source_tree(tools, path, side):
@@ -241,36 +241,46 @@ def impact_map(tools, questions, records):
     for path,name in owners[:16]:
         key = (path,name)
         if key not in retrieval.navigation:
-            entry = dict(path=path,symbol=name,sides={},authority='navigation_only')
+            entry = dict(path=path,symbol=name,sides={},omissions={},authority='navigation_only')
             pair = {}
             for side in ('base','head'):
                 try:
-                    check_deadline(retrieval.budget.deadline())
-                    source, tree = source_tree(tools,path,side)
-                    runtime, stubs = definitions_by_name(tree)
-                    if len(runtime.get(name,())) != 1:
-                        continue
-                    node=runtime[name][0]
-                    pair[side]=node
-                    identity=symbol_identity(tools.snapshot,source,name,node)
-                    declarations = [symbol_identity(tools.snapshot,source,name,n,'overload')
-                                    for n in stubs.get(name,())[:16]]
-                    names={n.id for n in ast.walk(node) if isinstance(n,ast.Name)}
-                    imports={k:v for k,v in _imports(tree,path).items() if k in names}
-                    entry['sides'][side]=dict(identity=identity, declarations=declarations,
-                        declarations_omitted=len(stubs.get(name,()))-len(declarations),
-                        parameters=[p.arg for p in (*node.args.posonlyargs,*node.args.args,*node.args.kwonlyargs)]
-                                   if isinstance(node,FUNCTION) else [],
-                        imports=dict(islice(imports.items(),12)),
-                        guarded_imports=list(islice(guarded_import_hints(tree,path,names),4)),
-                        calls=list(dict.fromkeys(_call_name(n.func) or '<dynamic>'
-                                   for n in ast.walk(node) if isinstance(n,ast.Call)))[:16],
-                        dispatch=list(islice(dispatch_hints(ast.Module(body=[node],type_ignores=[])),4)))
+                    with retrieval.budget.active("retrieval"):
+                        check_deadline(retrieval.budget.deadline())
+                        source, tree = source_tree(tools,path,side)
+                        runtime, stubs = definitions_by_name(tree)
+                        if len(runtime.get(name,())) != 1:
+                            entry['omissions'][side] = 'operation_identity_unavailable'
+                            continue
+                        node=runtime[name][0]
+                        identity=symbol_identity(tools.snapshot,source,name,node)
+                        declarations = [symbol_identity(tools.snapshot,source,name,n,'overload')
+                                        for n in stubs.get(name,())[:16]]
+                        names={n.id for n in ast.walk(node) if isinstance(n,ast.Name)}
+                        imports={k:v for k,v in _imports(tree,path).items() if k in names}
+                        details=dict(identity=identity, declarations=declarations,
+                            declarations_omitted=len(stubs.get(name,()))-len(declarations),
+                            parameters=[p.arg for p in (*node.args.posonlyargs,*node.args.args,*node.args.kwonlyargs)]
+                                       if isinstance(node,FUNCTION) else [],
+                            imports=dict(islice(imports.items(),12)),
+                            guarded_imports=list(islice(guarded_import_hints(tree,path,names),4)),
+                            calls=list(dict.fromkeys(_call_name(n.func) or '<dynamic>'
+                                       for n in ast.walk(node) if isinstance(n,ast.Call)))[:16],
+                            dispatch=list(islice(dispatch_hints(ast.Module(body=[node],type_ignores=[])),4)))
+                    pair[side] = node
+                    entry['sides'][side] = details
+                except GraphUnavailable:
+                    entry['omissions'][side] = 'retrieval_deadline'
                 except (ValueError, InputError, UnicodeError, RecursionError, SyntaxError):
-                    continue
+                    entry['omissions'][side] = 'operation_source_unavailable'
             if len(pair)==2:
-                entry['signature_delta']=signature_delta(pair['base'],pair['head'])
-                entry['imports_changed']=entry['sides']['base']['imports'] != entry['sides']['head']['imports']
+                try:
+                    with retrieval.budget.active("retrieval"):
+                        delta = signature_delta(pair['base'],pair['head'])
+                    entry['signature_delta'] = delta
+                    entry['imports_changed'] = entry['sides']['base']['imports'] != entry['sides']['head']['imports']
+                except GraphUnavailable:
+                    entry['omissions']['signature_delta'] = 'retrieval_deadline'
             retrieval.navigation[key]=entry
         entry=retrieval.navigation[key]
         links=[{'side':r['question']['side'],'role':r['question']['role'],
@@ -283,9 +293,12 @@ def impact_map(tools, questions, records):
                         imports=v['imports'],guarded_imports=v['guarded_imports'],
                         calls=v['calls'][:6],dispatch=v['dispatch'])
                  for s,v in entry['sides'].items()}
-        result.append(dict(path=path,symbol=name,scope='navigation_only',sides=compact,
-                           signature_delta=entry.get('signature_delta'),links=links[:6],
-                           related_paths=[p for p,_ in related.most_common(4)]))
+        packet = dict(path=path,symbol=name,scope='navigation_only',sides=compact,
+                      signature_delta=entry.get('signature_delta'),links=links[:6],
+                      related_paths=[p for p,_ in related.most_common(4)])
+        if entry.get('omissions'):
+            packet['omissions'] = entry['omissions']
+        result.append(packet)
         tools.impact_records=getattr(tools,'impact_records',{})
         tools.impact_records[key]=dict(entry,links=links)
     return result

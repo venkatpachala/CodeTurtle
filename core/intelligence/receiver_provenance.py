@@ -43,6 +43,8 @@ def resolve_receiver(observation, symbol, trigger):
     if len(source) > 64000:
         raise ValueError('source limit')
     tree = ast.parse(source)
+    # The AST parser alone accepts invalid control flow and duplicate parameters.
+    compile(tree, '<pinned receiver source>', 'exec', dont_inherit=True)
     owner_name, method = symbol.split('.')
     classes = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == owner_name]
     if len(classes) != 1 or sum(isinstance(n, ast.ClassDef) for n in tree.body) != 1 or any(not isinstance(n, ast.ClassDef) and not (
@@ -56,10 +58,12 @@ def resolve_receiver(observation, symbol, trigger):
     if any(not isinstance(n, ast.FunctionDef) and not (isinstance(n, ast.Expr)
            and isinstance(n.value, ast.Constant) and type(n.value.value) is str) for n in owner.body):
         raise ValueError('class effects or descriptors')
-    if any(n.decorator_list or n.returns is not None or any(a.annotation is not None for a in
-           [*n.args.posonlyargs, *n.args.args, *n.args.kwonlyargs]) for n in methods):
-        raise ValueError('decorator or annotation effects')
     for function in methods:
+        params = function.args
+        annotations = [*params.posonlyargs, *params.args, *params.kwonlyargs, params.vararg, params.kwarg]
+        if (function.decorator_list or function.returns is not None or getattr(function, 'type_params', ())
+                or any(arg is not None and arg.annotation is not None for arg in annotations)):
+            raise ValueError('decorator or annotation effects')
         for default in [*function.args.defaults, *(v for v in function.args.kw_defaults if v is not None)]:
             _literal(default)
     if any(n.name.startswith('__') and n.name not in {'__init__'} for n in methods):
@@ -83,6 +87,8 @@ def resolve_receiver(observation, symbol, trigger):
         if (not isinstance(target, ast.Attribute) or not isinstance(target.value, ast.Name)
                 or target.value.id != receiver or target.attr.startswith('__')):
             raise ValueError('constructor assignment unsupported')
+        if target.attr == method:
+            raise ValueError('instance attribute shadows selected method')
         state[target.attr] = _literal(node.value)
         origins.append({'attribute': target.attr, 'line': node.lineno, 'end_line': node.end_lineno})
     if proposed_state is not None and (type(proposed_state) is not dict
@@ -102,13 +108,16 @@ def resolve_receiver(observation, symbol, trigger):
     path = analyze_path(selected.node, binding.values, receiver_name=binding.receiver, receiver_state=state)
     if path['status'] != 'evaluated':
         raise ValueError(path['reason'])
+    from core.intelligence.api_compatibility import declares_intentional_break
+
     return {'status': 'confirmed_static_relationship', 'scope': 'fresh_explicit_constructor',
             'class': owner_name, 'symbol': symbol, 'path': observation.path,
             'observation_id': observation.id, 'revision_sha': observation.revision_sha,
             'constructor_range': [init.lineno, init.end_lineno], 'attribute_origins': origins,
             'receiver_state': state, 'operation_range': [selected.node.lineno, selected.node.end_lineno],
             'outcome': path['outcome'], 'trace': path['trace'], 'trigger': raw_trigger,
-            'contract': ast.get_docstring(owner) or '', 'remaining_uncertainty': []}
+            'contract': ast.get_docstring(owner) or '',
+            'intentional_break': declares_intentional_break(selected.node), 'remaining_uncertainty': []}
 
 
 def method_comparison(observations, path, symbol, trigger):
@@ -129,11 +138,15 @@ def receiver_leads(observations, *, view, max_leads=32):
 
     parsed = {}
     for observation in observations:
+        if len(parsed) >= 24:
+            break
         if (observation.path.endswith('.py') and observation.status == 'success'
                 and observation.scope == 'file' and len(observation.text) <= 64000
                 and view.authenticate(observation, (observation.path,))):
             try:
-                parsed[(observation.revision_side, observation.path)] = (observation, ast.parse(observation.text))
+                tree = ast.parse(observation.text)
+                if sum(1 for _ in ast.walk(tree)) <= 5000:
+                    parsed[(observation.revision_side, observation.path)] = (observation, tree)
             except (SyntaxError, ValueError, RecursionError):
                 continue
     classes = {}
@@ -148,13 +161,35 @@ def receiver_leads(observations, *, view, max_leads=32):
     for (side, path), (observation, tree) in parsed.items():
         module = str(PurePosixPath(path).with_suffix('')).replace('/', '.')
         aliases = {}
+        declarations = set()
         for node in tree.body:
             if isinstance(node, ast.ClassDef):
                 aliases.setdefault(node.name, []).extend(classes.get((side, module, node.name), ()))
+                declarations.add(node)
             elif isinstance(node, ast.ImportFrom) and node.level == 0:
                 for alias in node.names:
-                    aliases.setdefault(alias.asname or alias.name, []).extend(
-                        classes.get((side, node.module, alias.name), ()))
+                    targets = classes.get((side, node.module, alias.name), ())
+                    if targets:
+                        aliases.setdefault(alias.asname or alias.name, []).extend(targets)
+                        declarations.add(alias)
+        writes = {}
+        for node in ast.walk(tree):
+            if node in declarations:
+                continue
+            if isinstance(node, ast.arg):
+                name = node.arg
+            elif isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                name = node.name
+            elif isinstance(node, ast.alias):
+                name = node.asname or node.name.split('.', 1)[0]
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                name = node.id
+            elif (isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del))
+                  and isinstance(node.value, ast.Name)):
+                name = f'{node.value.id}.{node.attr}'
+            else:
+                continue
+            writes[name] = writes.get(name, 0) + 1
         for node in ast.walk(tree):
             if not isinstance(node, ast.Assign) or len(node.targets) != 1 or not isinstance(node.value, ast.Call):
                 continue
@@ -165,13 +200,14 @@ def receiver_leads(observations, *, view, max_leads=32):
             if not targets:
                 continue
             assigned = node.targets[0]
-            if not isinstance(assigned, (ast.Name, ast.Attribute)):
+            if isinstance(assigned, ast.Name):
+                spelling = assigned.id
+            elif isinstance(assigned, ast.Attribute) and isinstance(assigned.value, ast.Name):
+                spelling = f'{assigned.value.id}.{assigned.attr}'
+            else:
                 continue
-            # Reassignments and injection keep the relationship ambiguous.
-            spelling = ast.unparse(assigned)
-            writes = sum(isinstance(n, ast.Assign) and any(ast.unparse(t) == spelling for t in n.targets)
-                         for n in ast.walk(tree))
-            status = 'source_supported_possibility' if len(targets) == writes == 1 else 'ambiguous'
+            status = ('source_supported_possibility' if len(targets) == writes.get(spelling) == 1
+                      and call.func.id not in writes else 'ambiguous')
             for definition_path, owner in targets:
                 leads.append({'status': status, 'receiver_expression': spelling,
                     'candidate_class': owner.name, 'definition_path': definition_path,

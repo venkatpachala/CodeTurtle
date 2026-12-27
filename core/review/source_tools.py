@@ -73,11 +73,6 @@ class SourceRequest(DomainRecord):
 
 
 def _lookup(tools, request, retrieval):
-    with retrieval.budget.active():
-        return _lookup_work(tools, request, retrieval)
-
-
-def _lookup_work(tools, request, retrieval):
     side, path = request.side, request.path
     budget = retrieval.budget
     deadline = budget.deadline()
@@ -349,10 +344,11 @@ def _explore(tools, request, retrieval, calls, review_budget, origin, question, 
                     seen.add(origin_key)
                     record["attempted"] = True
                     lifecycle.states.extend(("admitted", "scheduled"))
-                    result = _lookup(tools, request, retrieval)
-                    lifecycle.states.append("executed")
-                    if result["status"] == "captured":
-                        captured = result
+                    with budget.active():
+                        result = _lookup(tools, request, retrieval)
+                        lifecycle.states.append("executed")
+                        if result["status"] == "captured":
+                            captured = result
                     check_deadline(budget.deadline())
                     if review_budget is not None:
                         review_budget.remaining()
@@ -361,8 +357,9 @@ def _explore(tools, request, retrieval, calls, review_budget, origin, question, 
                             snapshot.id, snapshot.revision(request.side), key, json.dumps(result, sort_keys=True)
                         )
     except BudgetExceeded:
-        reason = ("review_cancelled_or_exhausted" if review_budget.is_cancelled()
-                  and review_budget.cancellation_reason != "deadline_exceeded" else "review_deadline")
+        review = review_budget or getattr(budget, 'review_budget', None)
+        reason = ("review_cancelled_or_exhausted" if review is not None and review.is_cancelled()
+                  and review.cancellation_reason != "deadline_exceeded" else "review_deadline")
         result = {"status": "deferred", "error": reason}
     except GraphUnavailable as exc:
         reason = str(exc)

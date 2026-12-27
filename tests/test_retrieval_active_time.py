@@ -138,3 +138,106 @@ def test_real_directed_tool_after_provider_wait_and_duplicate_reuse(tmp_path, cl
                      question='Cancelled', capacity=True)
     assert denied['result']['error'] == 'review_cancelled_or_exhausted'
     assert budget.queries == queries
+
+
+def test_operation_map_accounts_for_source_reads_and_reports_side_omissions(tmp_path, clock, monkeypatch):
+    from core.review.navigation import impact_map
+    from tests.test_context_questions import setup_case
+
+    _, _, _, tools, questions = setup_case(tmp_path)
+    budget = tools.impact.budget
+    budget.max_seconds = 3
+    original = type(tools.provider).read
+    sides = []
+
+    def slow_read(provider, snapshot, path, side):
+        sides.append(side)
+        clock[0] += 2
+        return original(provider, snapshot, path, side)
+
+    monkeypatch.setattr(type(tools.provider), "read", slow_read)
+    clock[0] += 40  # Provider waiting before local navigation.
+    row, = impact_map(tools, questions, [])
+    assert sides == ["base", "head"]
+    assert set(row["sides"]) == {"base"}
+    assert row["omissions"] == {"head": "retrieval_deadline"}
+    assert budget.work_seconds == {"retrieval": 4}
+
+
+def test_changed_operation_capture_stops_on_active_exhaustion(tmp_path, clock, monkeypatch):
+    from core.agent.semantic import _authenticate_changed_files
+    from tests.test_repository_exploration import fixture
+
+    bundle, tools = fixture(tmp_path)
+    budget = tools.impact.budget
+    budget.max_seconds = 3
+    original = type(tools.provider).read
+    reads = []
+
+    def slow_read(provider, snapshot, path, side):
+        reads.append((path, side))
+        clock[0] += 4
+        return original(provider, snapshot, path, side)
+
+    monkeypatch.setattr(type(tools.provider), "read", slow_read)
+    assert _authenticate_changed_files(tools, bundle.units) == []
+    assert reads == [("app.py", "base")]
+    assert tools.operation_capture_omissions == [{"path": "app.py", "reason": "retrieval_deadline"}]
+    assert not tools.source_observations
+    assert budget.work_seconds == {"retrieval": 4}
+
+
+@pytest.mark.parametrize("missing_head", [False, True])
+def test_investigation_wall_includes_lookup_and_provider_or_preproof_stop(tmp_path, clock, monkeypatch, missing_head):
+    import json
+
+    from core.agent.bundle_agent import BundleAgent
+    from core.review import investigation
+    from tests.test_semantic_review import assessment, pinned_tools, proof_for
+
+    bundle, tools = pinned_tools(tmp_path)
+    source_window = investigation.source_window
+
+    def timed_window(adapter, path, symbol, side, anchor):
+        clock[0] += 2
+        if missing_head and side == "head":
+            return {"path": path, "side": side, "error": "unavailable"}
+        return source_window(adapter, path, symbol, side, anchor)
+
+    monkeypatch.setattr(investigation, "source_window", timed_window)
+
+    def respond(prompt):
+        if "source_spans" not in prompt:
+            return json.dumps({"assessments": [assessment(regression=True)]})
+        clock[0] += 7
+        return json.dumps(proof_for(prompt))
+
+    result = BundleAgent(llm=respond, discovery_protocol="semantic").run_result(bundle, tools)
+    proof, = result.proof_runs
+    assert bool(proof["attempts"]) is (not missing_head)
+    assert proof["wall_seconds"] == (4 if missing_head else 11)
+
+
+def test_late_retrieval_keeps_capture_in_tool_trace(tmp_path, clock, monkeypatch):
+    from core.review import source_tools
+    from tests.test_repository_exploration import fixture, request
+
+    _, tools = fixture(tmp_path)
+    budget = tools.impact.budget
+    lookup = source_tools._lookup
+
+    def slow_lookup(*args):
+        result = lookup(*args)
+        clock[0] += budget.max_seconds + 1
+        return result
+
+    monkeypatch.setattr(source_tools, '_lookup', slow_lookup)
+    calls = []
+    row = source_tools.explore(tools, source_tools.SourceRequest.model_validate(request()),
+                               calls=calls, review_budget=None, origin='first',
+                               question='Read the unchanged policy', capacity=True)
+    source_tools.finalize_navigation(tools, calls)
+    assert row['lifecycle']['outcome'] == 'deadline_exceeded'
+    assert row['lifecycle']['delivery'] == 'captured_not_delivered'
+    assert row['lifecycle']['evidence_refs']
+    assert 'observation' not in row['result']

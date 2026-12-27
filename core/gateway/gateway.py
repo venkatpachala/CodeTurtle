@@ -201,6 +201,8 @@ class AIGateway:
                  model=model, attempt=attempt+1, output_cap=max_tokens, temperature=temperature,
                  http_attempts="unknown")
             provider_returned = False
+            waiting_since = time.monotonic()
+            wait_recorded = False
             try:
                 if prepared is not None:
                     options={}
@@ -233,6 +235,8 @@ class AIGateway:
 
                 provider_returned = True
                 if budget is not None:
+                    budget.record_provider_wait(budget_lane, time.monotonic() - waiting_since)
+                    wait_recorded = True
                     budget.provider_finish(success=True)
                 if budget is not None:
                     try:budget.remaining()
@@ -290,6 +294,8 @@ class AIGateway:
                 )
 
             except Exception as e:
+                if budget is not None and not wait_recorded:
+                    budget.record_provider_wait(budget_lane, time.monotonic() - waiting_since)
                 if isinstance(e,BudgetExceeded):raise
                 if budget is not None:
                     budget.provider_finish(success=False,returned=provider_returned)

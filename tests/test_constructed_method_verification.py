@@ -13,12 +13,13 @@ TRIGGER = "Construct Settings(); call config.lookup('theme', None, False, None, 
 CONTRACT = f'Compatibility contract: {TRIGGER} returns [\'system\'].'
 
 
-def source(insert=False, *, contract=CONTRACT, initializer='self.values = {}', extra=''):
+def source(insert=False, *, contract=CONTRACT, initializer='self.values = {}', extra='', method_note=''):
     added = 'selector=None, ' if insert else ''
     return (f'class Settings:\n    """{contract}"""\n'
             '    def __init__(self):\n'
             f'        {initializer}\n'
             f'    def lookup(self, key, transform=None, required=False, target=None, {added}fallback=None):\n'
+            f'{method_note}'
             '        values = self.values\n'
             '        if key in values:\n'
             '            return values[key]\n'
@@ -51,7 +52,12 @@ def test_fresh_constructor_method_verifies_and_replays(verification_case):
 @pytest.mark.parametrize('change', [
     {'contract': ''},
     {'contract': 'An intentional incompatible update.'},
+    {'method_note': '        """Intentional incompatible change."""\n'},
     {'initializer': 'self.values = load_values()'},
+    {'initializer': 'self.lookup = None'},
+    {'extra': '    def invalid(self):\n        if False:\n            break\n'},
+    {'extra': '    def invalid(self, item, item):\n        return item\n'},
+    {'extra': '    def metadata(self, *args: unavailable()):\n        return None\n'},
     {'extra': '    @property\n    def values(self):\n        return {}\n'},
     {'extra': '    def change(self):\n        self.values = {}\n'},
 ])
@@ -79,14 +85,17 @@ def test_unsupported_receiver_trigger_has_no_constructor_proof(verification_case
     assert facts['status'] == 'unsupported'
 
 
-def test_authenticated_cross_file_constructor_alias_is_a_lead(verification_case):
+@pytest.mark.parametrize('shadowed', [False, True])
+def test_authenticated_cross_file_constructor_alias_is_a_lead(verification_case, shadowed):
     from core.intelligence.receiver_provenance import receiver_leads
     from core.review.evidence_transport import EvidenceView
     provider, snapshot = verification_case(before=source(), after=source(True))
     observations, _ = collect_observations(provider, snapshot, ('app.py',))
     # Alias source is read from the same pinned Git snapshot through the fixture.
     from tests.test_input_snapshot import git
-    (provider.root / 'fixture.py').write_text('from app import Settings as Config\ndef fixture():\n    config = Config()\n    return config\n')
+    params = 'Config' if shadowed else ''
+    (provider.root / 'fixture.py').write_text(
+        f'from app import Settings as Config\ndef fixture({params}):\n    config = Config()\n    return config\n')
     git(provider.root, 'add', 'fixture.py')
     git(provider.root, 'commit', '-m', 'fixture constructor alias')
     snapshot = provider.resolve(snapshot.base_sha)
@@ -97,7 +106,7 @@ def test_authenticated_cross_file_constructor_alias_is_a_lead(verification_case)
     assert lead['definition_path'] == 'app.py'
     assert lead['candidate_class'] == 'Settings'
     assert lead['receiver_expression'] == 'config'
-    assert lead['status'] == 'source_supported_possibility'
+    assert lead['status'] == ('ambiguous' if shadowed else 'source_supported_possibility')
     assert lead['possible_receiver_state'] is None
     assert lead['remaining_uncertainty']
 
@@ -120,8 +129,8 @@ def test_public_export_is_risk_without_invented_external_usage(verification_case
     assert fact['authority'] == 'unestablished'
 
 
-@pytest.mark.parametrize('authority', [True, False])
-def test_method_path_through_canonical_runtime(verification_case, monkeypatch, authority):
+@pytest.mark.parametrize(('authority', 'intentional'), [(True, False), (False, False), (True, True)])
+def test_method_path_through_canonical_runtime(verification_case, monkeypatch, authority, intentional):
     import json
     from types import SimpleNamespace
 
@@ -132,8 +141,9 @@ def test_method_path_through_canonical_runtime(verification_case, monkeypatch, a
 
     monkeypatch.setattr(settings, 'retrieval_profile', 'lexical')
     contract = CONTRACT if authority else 'Returns a setting.'
+    method_note = '        """Intentional incompatible change."""\n' if intentional else ''
     provider, snapshot = verification_case(before=source(contract=contract),
-                                           after=source(True, contract=contract))
+                                           after=source(True, contract=contract, method_note=method_note))
     packets = []
 
     def respond(prompt):
@@ -164,10 +174,39 @@ def test_method_path_through_canonical_runtime(verification_case, monkeypatch, a
         full_diff=provider.diff(snapshot), files_changed=['app.py']))
     assert len(packets) == 2
     assert result.agent_runs[0]['candidate_count'] == 1
-    assert bool(result.product_findings) is authority
-    if authority:
+    assert bool(result.product_findings) is (authority and not intentional)
+    assert bool(result.advisories) is (not authority and not intentional)
+    if authority and not intentional:
         assert result.product_findings[0].line == 5
         assert result.finding_verifications[-1].source_rule_id == 'python-constructed-method-contract-v1'
         assert not result.finding_assessments[0]['blocking']
     else:
         assert result.finding_verifications[-1].verdict == 'unresolved'
+
+
+@pytest.mark.parametrize(('base_exports', 'head_exports', 'intentional'), [
+    (True, False, True),
+    (False, True, False),
+])
+def test_public_shape_and_intentional_break_stay_directional(verification_case, base_exports, head_exports, intentional):
+    from core.intelligence.api_compatibility import compatibility_facts
+    from core.review.evidence_transport import EvidenceView
+
+    export = "__all__ = ['Settings']\n"
+    before, after = source(), source(True)
+    if intentional:
+        after = after.replace("        values = self.values", '        """Intentional incompatible change."""\n        values = self.values')
+        assert 'Intentional incompatible change.' in after
+    provider, snapshot = verification_case(before=(export if base_exports else '') + before,
+                                           after=(export if head_exports else '') + after)
+    observations, _ = collect_observations(provider, snapshot, ('app.py',))
+    sides = {o.revision_side: o for o in observations}
+    fact = compatibility_facts(sides['base'], sides['head'], 'Settings.lookup',
+                               "config.lookup('theme', None, False, None, ['system'])",
+                               view=EvidenceView(provider, snapshot, observations=observations))
+    assert fact['declared_exports'] == {'base': base_exports, 'head': head_exports}
+    assert fact['external_consumer_risk'] is base_exports
+    assert bool(fact['counterevidence']) is intentional
+    if intentional:
+        assert fact['counterevidence'][0]['side'] == 'head'
+    assert not fact['confirmed_violation']

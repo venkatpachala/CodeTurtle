@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 
 from core.domain.observations import SourceObservation, observation_id
 from core.input.snapshot import GitSnapshotProvider, InputError, ReviewSnapshot, SourceNotFound
@@ -13,6 +14,7 @@ def collect_observations(provider: GitSnapshotProvider, snapshot: ReviewSnapshot
                          max_chars: int = 18_000, max_lines: int = 120,
                          focus_symbols: dict[str, str] | None = None,
                          focus_lines: dict[str, int] | None = None,
+                         check_remaining: Callable[[], float] | None = None,
                          ) -> tuple[tuple[SourceObservation, ...], tuple[str, ...]]:
     if min(max_paths, max_chars, max_lines) <= 0:
         raise ValueError("observation limits must be positive")
@@ -22,10 +24,14 @@ def collect_observations(provider: GitSnapshotProvider, snapshot: ReviewSnapshot
     remaining = max_chars
     for path in selected[:max_paths]:
         for side in ("base", "head"):
+            if check_remaining is not None:
+                check_remaining()
             text, file_hash, detail = "", None, ""
             start_line, scope, symbol, dependencies = 1, "file", "", ()
             try:
                 source = provider.read(snapshot, path, side)
+                if check_remaining is not None:
+                    check_remaining()
                 # Strict decoding keeps byte identity separate from replacement characters.
                 content = source.content.decode("utf-8")
                 lines = content.splitlines()

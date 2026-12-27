@@ -63,7 +63,7 @@ class SnapshotGraphProvider:
         self._sides = {}
         self.availability = {}
 
-    def prepare(self, deadline, *, refresh=False, workers=2):
+    def prepare(self, deadline, *, refresh=False, workers=2, budget=None):
         """Authenticate both immutable sides independently, even on an edge miss."""
         from concurrent.futures import ThreadPoolExecutor
         def load(side):
@@ -83,8 +83,19 @@ class SnapshotGraphProvider:
                 except (GraphUnavailable, InputError, ImportError, OSError, ValueError, RecursionError) as exc:
                     self.availability[side] = dict(status="degraded", reason="refresh_failed",
                                                    category=type(exc).__name__)
+        def prepare_side(side):
+            if budget is None:
+                load(side)
+                return
+            try:
+                with budget.active('graph_extraction'):
+                    load(side)
+            except GraphUnavailable:
+                if side not in self._sides:
+                    self.availability[side] = {'status': 'degraded', 'reason': 'retrieval_deadline'}
+
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            list(pool.map(load, ('base', 'head')))
+            list(pool.map(prepare_side, ('base', 'head')))
 
     def _index(self, side, deadline=None, *, artifact=None):
         check_deadline(deadline)
@@ -381,7 +392,10 @@ class SnapshotLeadRetrieval:
         self.capture_cache = {}
 
     def search(self, symbol, *, tests_only=False):
-        return self.query(symbol, kind='tests' if tests_only else 'callers')
+        try:
+            return self.query(symbol, kind='tests' if tests_only else 'callers')
+        except GraphUnavailable:
+            return {'matches': [], 'status': 'deferred', 'error': 'retrieval_deadline'}
 
     def _lexical_index(self, side):
         if side not in self._lexical:
@@ -514,6 +528,11 @@ class SnapshotLeadRetrieval:
                 first, last = selected_windows.get((name,line),(max(1,line-1),min(len(lines),line+1)))
                 if not 1 <= first <= last <= len(lines) or last-first >= 100:
                     raise ValueError('invalid_window')
+                # A trailing blank after the matched line is not representable
+                # in the observation's joined text and splitlines() range.
+                if (name, line) not in selected_windows:
+                    while last > line and not lines[last - 1]:
+                        last -= 1
                 text = '\n'.join(lines[first-1:last])
                 if len(text) > 4000:
                     result['truncated'] = True

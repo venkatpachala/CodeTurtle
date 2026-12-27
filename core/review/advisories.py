@@ -145,7 +145,7 @@ class Advisory(DomainRecord):
             if not view.authenticate(obs, (obs.path,)):
                 raise ValueError("advisory counterevidence differs from pinned Git source")
         fact = compare_claim(view, operations, self.path, self.symbol, self.trigger)
-        if (fact.get("status") != "evaluated" or _category(fact) != self.category
+        if (fact.get("status") != "evaluated" or _intentional_break(fact) or _category(fact) != self.category
                 or not self._matches_outcomes(fact) or _anchors(fact, catalog) != {"base": self.base, "head": self.head}
                 or self.receiver_states != {side: fact["paths"][side]["receiver_state"] for side in ("base", "head")}):
             raise ValueError("advisory comparison differs from pinned Git source")
@@ -157,6 +157,12 @@ def _contradicted_or_resolved(row):
         return True
     return any(entry.get("stage") == "final_verification" and entry.get("disposition") in {"supported", "refuted"}
                for entry in row.get("history", ()))
+
+
+def _intentional_break(fact):
+    return (fact.get("receiver_provenance", {}).get("head", {}).get("intentional_break", False)
+            or any(item.get("side") == "head"
+                   for item in fact.get("compatibility", {}).get("counterevidence", ())))
 
 
 def build_advisories(agent_runs, observations, view, verification_records=()):
@@ -190,7 +196,7 @@ def build_advisories(agent_runs, observations, view, verification_records=()):
         path, symbol, trigger = key
         try:
             fact = compare_claim(view, operations, path, symbol, trigger)
-            if fact.get("status") != "evaluated" or fact["base"] == fact["head"]:
+            if fact.get("status") != "evaluated" or fact["base"] == fact["head"] or _intentional_break(fact):
                 continue
             anchors = _anchors(fact, catalog)
             identifier = _advisory_id(path, symbol, trigger, **anchors)

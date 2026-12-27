@@ -140,8 +140,15 @@ def compare_claim(view, operations, path, symbol, trigger):
         return _unsupported("operation_identity_unavailable")
     rebinding = compare_call_binding(observations["base"], observations["head"], symbol, shape.call,
                                      view=view, assume_bound=supplied is None)
+    from core.intelligence.api_compatibility import compatibility_facts
+
+    compatibility = compatibility_facts(
+        observations['base'], observations['head'], symbol, shape.call, view=view, binding=rebinding,
+    )
+    compatibility.pop('binding')
     if supplied is None:
-        return _unsupported("trigger_lacks_supported_literal_state", rebinding=rebinding)
+        return _unsupported("trigger_lacks_supported_literal_state", rebinding=rebinding,
+                            compatibility=compatibility)
     paths, structural = {}, {}
     try:
         for side in ("base", "head"):
@@ -167,7 +174,7 @@ def compare_claim(view, operations, path, symbol, trigger):
             result = analyze_path(target.node, binding.values, receiver_name=binding.receiver, receiver_state=state)
             paths[side] = {**result, "receiver_state": state or {}}
         result = {"bindings": structural, "paths": paths, "symbol": symbol,
-                  "rebinding": rebinding,
+                  "rebinding": rebinding, "compatibility": compatibility,
                   "scope": "conditional_source_only", "runtime_execution": False,
                   "authority": "not_established", "public_reachability": "not_established"}
         if constructor:

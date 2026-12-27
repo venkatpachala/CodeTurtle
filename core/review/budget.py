@@ -52,6 +52,7 @@ class ReviewBudget:
     started: float = field(default_factory=time.monotonic)
     calls_by_lane: dict[str, int] = field(default_factory=dict)
     source_exploration_used: bool = False
+    _provider_wait_by_lane: dict[str, float] = field(default_factory=dict, repr=False, compare=False)
 
     _lock: object = field(default_factory=RLock,repr=False,compare=False)
     _cancelled: object = field(default_factory=Event,repr=False,compare=False)
@@ -148,6 +149,14 @@ class ReviewBudget:
         if deterministic:
             self.verification_work['deterministic'] += 1
         emit('verification.finished', candidate_id=candidate_id, outcome=outcome, deterministic=deterministic)
+
+    @synchronized
+    def record_provider_wait(self, lane: Lane, seconds: float) -> None:
+        self._provider_wait_by_lane[lane] = self._provider_wait_by_lane.get(lane, 0.0) + seconds
+
+    @synchronized
+    def provider_wait_by_lane(self) -> dict[str, float]:
+        return dict(self._provider_wait_by_lane)
 
     @synchronized
     def provider_start(self) -> None:

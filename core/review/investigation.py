@@ -245,6 +245,14 @@ def prepare(hyp,lead,assessment,tools,bundle,questions,resolved,*,admission=None
     relevant=[f for f in facts if f.get('status')=='resolved' and
               (f.get('callee_path'),f.get('callee'))==(hyp.file,hyp.symbol)]
     row['mechanical_facts']=relevant
+    if view is not None and '.' in hyp.symbol:
+        from core.intelligence.receiver_provenance import receiver_leads
+
+        owner = hyp.symbol.split('.', 1)[0]
+        row['receiver_navigation_leads'] = [
+            lead for lead in receiver_leads(observations, view=view)
+            if (lead['definition_path'], lead['candidate_class']) == (hyp.file, owner)
+        ]
     row['unsupported_relationships']=[f for f in facts if f.get('status')!='resolved' and f.get('path')==hyp.file][:32]
     for fact in relevant:
         row['evidence'].append({'proposition':'argument_binding','direction':('supporting' if fact.get('binding')=='incompatible' else 'opposing') if fact['side']=='head' and lead.suspected.kind=='raises' else 'contextual',

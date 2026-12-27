@@ -13,6 +13,8 @@ def verify_method(candidate, observations):
     if facts['status'] != 'evaluated':
         return None
     base, head = facts['base'], facts['head']
+    if head['intentional_break']:
+        return None
     requirement = f"Compatibility contract: {base['trigger']} returns {candidate.expected}."
     if candidate.invariant != requirement or base['contract'] != requirement or head['contract'] != requirement:
         return None

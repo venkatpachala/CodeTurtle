@@ -264,6 +264,7 @@ class SourceFindingVerifier:
                           if obs.revision_side == "head" and obs.status == "absent")
             self.observations.update({obs.id: obs for obs in observations})
             resolved = None
+            authenticated = ()
             if self.evidence_view is not None:
                 from core.review.evidence_transport import resolve_evidence_context
                 self.evidence_view.register(observations)
@@ -284,7 +285,10 @@ class SourceFindingVerifier:
                 reason = "; ".join(gaps)
                 return "UNCERTAIN"
             from core.verification.method_contract import RULE_ID as METHOD_RULE, verify_method
-            method_decision = verify_method(candidate, observations)
+            conflicting_authority = any(
+                r['requirement']['acceptance_criterion'] != claim.invariant for r in authenticated
+            )
+            method_decision = None if conflicting_authority else verify_method(candidate, observations)
             if method_decision is not None:
                 validate_finding_decision(method_decision, candidate, {obs.id: obs for obs in observations}, gaps)
                 decision, verdict, status, reason = method_decision, 'supported', 'completed', method_decision.rationale

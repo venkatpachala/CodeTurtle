@@ -271,6 +271,10 @@ class ReviewResult:
                 checked.validate_current(observations)
                 from core.verification.pure_contract import validate_current_expectation
                 validate_current_expectation(checked, observations, self.requirements)
+                if (checked.source_rule_id == 'python-constructed-method-contract-v1'
+                        and any(r.acceptance_criterion != checked.claim.invariant
+                                for r in self.requirements if checked.claim.file in r.paths)):
+                    raise ValueError("method contract conflicts with an applicable requirement")
                 if checked.heuristic_check is not None:
                     expected_diff = (self.provenance.get("input_snapshot") or {}).get("diff_sha256") or self.target.diff_sha256
                     if checked.heuristic_check.diff_sha256 != expected_diff:
