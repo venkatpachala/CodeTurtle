@@ -357,6 +357,16 @@ def resolve_evidence_context(context, view, *, paths, max_chars=16000, candidate
     packet['gaps'] = [g.model_dump(mode='json') for g in gaps]
     encoded = json.dumps(packet, ensure_ascii=False)
     if len(encoded) > max_chars:
+        omitted_import_leads = 0
+        for status in packet.get('calculation_status', ()):
+            omitted_import_leads += len(status.pop('import_leads', ()))
+            status.pop('import_leads_limit', None)
+        if omitted_import_leads:
+            from core.review.diagnostics import emit
+            emit('context.import_navigation', status='omitted', reason='evidence_packet_budget',
+                 count=omitted_import_leads)
+            encoded = json.dumps(packet, ensure_ascii=False)
+    if len(encoded) > max_chars:
         gap('incomplete', 'evidence context budget exceeded')
         # Atomic criteria and opposing evidence are never partially retained as complete.
         packet = {'snapshot_id': view.snapshot.id, 'gaps': [g.model_dump(mode='json') for g in gaps],

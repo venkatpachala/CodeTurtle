@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import operator
+import re
 
 
 _MAX_LITERAL_DEPTH = 12
@@ -72,6 +73,39 @@ def _span(node):
 
 _ORDERED = {ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}
 
+_INTEGER_OPERATIONS = {
+    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+    ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.Pow: operator.pow,
+    ast.LShift: operator.lshift, ast.RShift: operator.rshift,
+}
+_STATIC_BUILTINS = frozenset({"int", "str", "len", "hex", "sum", "enumerate", "reversed"})
+_FORMAT_SPEC = re.compile(r"[<>^]?[0-9]{0,2}[bdxsX]?")
+
+
+def _bounded_result(value):
+    if (type(value) is int and value.bit_length() > 48) or (type(value) is str and len(value) > 256):
+        raise _Unsupported("computed_value_limit")
+    return value
+
+
+def _binary(node, left, right):
+    kind = type(node.op)
+    if kind is ast.Add and type(left) is str and type(right) is str:
+        return _bounded_result(left + right)
+    if kind not in _INTEGER_OPERATIONS or type(left) is not int or type(right) is not int:
+        raise _Unsupported("unsupported_binary_expression")
+    if kind is ast.Pow and not 0 <= right <= 16:
+        raise _Unsupported("exponent_outside_domain")
+    if kind is ast.LShift or kind is ast.RShift:
+        if right < 0:
+            raise _KnownException("ValueError", node)
+        if right > 32:
+            raise _Unsupported("shift_outside_domain")
+    try:
+        return _bounded_result(_INTEGER_OPERATIONS[kind](left, right))
+    except ZeroDivisionError:
+        raise _KnownException("ZeroDivisionError", node) from None
+
 
 def _comparison(op, left, right, node):
     kind = type(op)
@@ -95,7 +129,7 @@ def _comparison(op, left, right, node):
 
 
 class _Path:
-    def __init__(self, bindings, receiver_name, state):
+    def __init__(self, bindings, receiver_name, state, builtin_names):
         remaining = [_MAX_LITERAL_NODES]
         self.values = _namespace(bindings, remaining)
         self.definitions = {name: None for name in self.values}
@@ -107,6 +141,8 @@ class _Path:
         self.trace = []
         self.skipped = []
         self.used_attrs = {}
+        self.builtin_names = builtin_names
+        self.used_builtins = set()
 
     def step(self):
         self.steps -= 1
@@ -121,6 +157,103 @@ class _Path:
             self.skipped.append({
                 "line": nodes[0].lineno, "end_line": nodes[-1].end_lineno, "reason": reason,
             })
+
+    def assumed_builtin(self, name, node):
+        if name not in self.builtin_names:
+            raise _Unsupported("reachable_call_requires_external_semantics")
+        self.used_builtins.add(name)
+        self.event("builtin_assumption", node, name=name)
+
+    def formatted(self, node, visit):
+        spec = ""
+        if node.format_spec is not None:
+            parts = node.format_spec.values
+            if len(parts) != 1 or not isinstance(parts[0], ast.Constant):
+                raise _Unsupported("dynamic_format_spec")
+            spec = parts[0].value
+        if node.conversion != -1 or not _FORMAT_SPEC.fullmatch(spec):
+            raise _Unsupported("unsupported_format_spec")
+        value = visit(node.value)
+        if type(value) not in (int, str):
+            raise _Unsupported("unsupported_format_value")
+        try:
+            formatted = format(value, spec)
+        except ValueError:
+            raise _KnownException("ValueError", node) from None
+        return _bounded_result(formatted)
+
+    def enumerated(self, node, visit):
+        """Produce only the bounded enumerate sequence admitted for a sum."""
+        if (not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name)
+                or node.func.id != "enumerate" or node.keywords or len(node.args) != 1):
+            raise _Unsupported("unsupported_comprehension_iterable")
+        self.assumed_builtin("enumerate", node)
+        argument = node.args[0]
+        reverse = (isinstance(argument, ast.Call) and isinstance(argument.func, ast.Name)
+                   and argument.func.id == "reversed" and not argument.keywords and len(argument.args) == 1)
+        if reverse:
+            self.assumed_builtin("reversed", argument)
+            argument = argument.args[0]
+        items = visit(argument)
+        if type(items) not in (list, tuple):
+            raise _Unsupported("unsupported_comprehension_iterable")
+        return enumerate(reversed(items) if reverse else items)
+
+    def sum_generator(self, generator, visit):
+        if len(generator.generators) != 1:
+            raise _Unsupported("unsupported_comprehension")
+        clause = generator.generators[0]
+        if (clause.is_async or clause.ifs or not isinstance(clause.target, ast.Tuple)
+                or len(clause.target.elts) != 2 or not all(isinstance(n, ast.Name) for n in clause.target.elts)):
+            raise _Unsupported("unsupported_comprehension")
+        names = [n.id for n in clause.target.elts]
+        if len(set(names)) != 2 or self.receiver_name in names:
+            raise _Unsupported("unsupported_comprehension_target")
+        items = self.enumerated(clause.iter, visit)
+        outer_values, outer_definitions = self.values, self.definitions
+        self.values, self.definitions = outer_values.copy(), outer_definitions.copy()
+        try:
+            total = 0
+            for index, item in items:
+                self.step()
+                self.values.update(zip(names, (index, item), strict=True))
+                self.definitions.update(dict.fromkeys(names, clause.target.lineno))
+                value = visit(generator.elt)
+                if type(value) is not int:
+                    raise _Unsupported("unsupported_sum_value")
+                total = _bounded_result(total + value)
+            return total
+        finally:
+            self.values, self.definitions = outer_values, outer_definitions
+
+    def call(self, node, visit):
+        if node.keywords:
+            raise _Unsupported("reachable_call_requires_external_semantics")
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "upper" and not node.args:
+            value = visit(node.func.value)
+            if type(value) is str:
+                return _bounded_result(value.upper())
+        if not isinstance(node.func, ast.Name) or len(node.args) != 1:
+            raise _Unsupported("reachable_call_requires_external_semantics")
+        name = node.func.id
+        self.assumed_builtin(name, node)
+        arg = node.args[0]
+        if name == "sum" and isinstance(arg, ast.GeneratorExp):
+            return self.sum_generator(arg, visit)
+        value = visit(arg)
+        if name == "len" and type(value) in (str, tuple, list, dict):
+            return len(value)
+        if name == "hex" and type(value) is int:
+            return hex(value)
+        if name == "str" and type(value) in (str, int, bool, type(None)):
+            return str(value)
+        if name == "int" and type(value) in (int, bool, str):
+            try:
+                converted = int(value)
+            except ValueError:
+                raise _KnownException("ValueError", node) from None
+            return _bounded_result(converted)
+        raise _Unsupported("unsupported_builtin_input")
 
     def value(self, node, depth=0):
         self.step()
@@ -162,6 +295,12 @@ class _Path:
                     raise _Unsupported("mapping_key_outside_scalar_domain")
                 values[key] = value
             return _literal(values, [_MAX_LITERAL_NODES])
+        if isinstance(node, ast.BinOp):
+            return _binary(node, visit(node.left), visit(node.right))
+        if isinstance(node, ast.JoinedStr):
+            return _bounded_result("".join(visit(part) for part in node.values))
+        if isinstance(node, ast.FormattedValue):
+            return self.formatted(node, visit)
         if isinstance(node, ast.UnaryOp):
             value = visit(node.operand)
             if isinstance(node.op, ast.Not):
@@ -183,6 +322,11 @@ class _Path:
             return visit(node.body if choice else node.orelse)
         if isinstance(node, ast.Compare) and len(node.ops) == len(node.comparators) == 1:
             return _comparison(node.ops[0], visit(node.left), visit(node.comparators[0]), node)
+        if isinstance(node, ast.Slice):
+            bounds = [visit(part) if part is not None else None for part in (node.lower, node.upper, node.step)]
+            if any(part is not None and type(part) is not int for part in bounds):
+                raise _Unsupported("unsupported_slice_bound")
+            return slice(*bounds)
         if isinstance(node, ast.Subscript):
             body, key = visit(node.value), visit(node.slice)
             kind = type(body)
@@ -190,10 +334,10 @@ class _Path:
                 raise _Unsupported("unsupported_subscript")
             try:
                 return body[key]
-            except (KeyError, IndexError, TypeError) as exc:
+            except (KeyError, IndexError, TypeError, ValueError) as exc:
                 raise _KnownException(type(exc).__name__, node) from None
         if isinstance(node, ast.Call):
-            raise _Unsupported("reachable_call_requires_external_semantics")
+            return self.call(node, visit)
         raise _Unsupported("unsupported_reachable_expression")
 
     def body(self, statements, depth=0):
@@ -231,8 +375,12 @@ class _Path:
         return None
 
 
-def analyze_path(operation, bindings, *, receiver_name=None, receiver_state=None):
-    """Return a conditional outcome, its path trace, or an explicit abstention."""
+def analyze_path(operation, bindings, *, receiver_name=None, receiver_state=None, builtin_names=()):
+    """Return a conditional outcome, its path trace, or an explicit abstention.
+
+    Named built-ins are disabled by default. An offline caller may assume
+    specific built-in identities after inspecting the enclosing module.
+    """
     path = None
     outcome = None
     reason = ""
@@ -243,13 +391,30 @@ def analyze_path(operation, bindings, *, receiver_name=None, receiver_state=None
         if receiver_name is not None and (type(receiver_name) is not str or not positional
                                           or receiver_name != positional[0].arg):
             raise _Unsupported("invalid_receiver_name")
+        builtin_names = frozenset(builtin_names)
+        if builtin_names - _STATIC_BUILTINS:
+            raise _Unsupported("unsupported_builtin_assumption")
+        shadowed = {arg.arg for arg in ast.walk(operation.args) if isinstance(arg, ast.arg)}
         # Some nodes change the scope or callable kind even on an unselected branch.
         for index, node in enumerate(ast.walk(operation)):
             if index >= _MAX_AST_NODES:
                 raise _Unsupported("syntax_node_limit")
             if isinstance(node, (ast.Global, ast.Nonlocal, ast.Yield, ast.YieldFrom)):
                 raise _Unsupported("unsupported_function_scope")
-        path = _Path(bindings, receiver_name, {} if receiver_state is None else receiver_state)
+            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                shadowed.add(node.id)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                shadowed.add(node.name)
+            elif isinstance(node, ast.alias):
+                shadowed.add(node.asname or node.name.split(".")[0])
+            elif isinstance(node, ast.ExceptHandler):
+                shadowed.add(node.name)
+            elif isinstance(node, (ast.MatchAs, ast.MatchStar)):
+                shadowed.add(node.name)
+            elif isinstance(node, ast.MatchMapping):
+                shadowed.add(node.rest)
+        path = _Path(bindings, receiver_name, {} if receiver_state is None else receiver_state,
+                     builtin_names - shadowed)
         parameters = {argument.arg for argument in (*positional, *operation.args.kwonlyargs)}
         parameters.update(arg.arg for arg in (operation.args.vararg, operation.args.kwarg) if arg is not None)
         if path.values.keys() - parameters:
@@ -273,4 +438,5 @@ def analyze_path(operation, bindings, *, receiver_name=None, receiver_state=None
             {"attribute": name, "value": value} for name, value in path.used_attrs.items()
         ] if path else [],
         "skipped_ranges": path.skipped if path else [],
+        "builtin_assumptions": sorted(path.used_builtins) if path else [],
     }

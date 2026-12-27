@@ -12,6 +12,7 @@ import json
 from itertools import product
 
 from core.input.snapshot import InputError
+from core.intelligence.guarded_import import compare_guarded_imports
 
 
 class Unsupported(ValueError):
@@ -261,9 +262,12 @@ def analyze_behavior_context(provider, snapshot, paths) -> list[dict]:
         if not path.endswith('.py'):
             results.append({'path':path,'status':'unsupported','reason':'not a Python source path'})
             continue
+        import_leads = []
         try:
-            before = provider.read(snapshot,path,'base').content.decode('utf-8')
-            after = provider.read(snapshot,path,'head').content.decode('utf-8')
+            base = provider.read(snapshot,path,'base')
+            head = provider.read(snapshot,path,'head')
+            import_leads = compare_guarded_imports(snapshot, path, base, head, max_facts=1)
+            before, after = base.content.decode('utf-8'), head.content.decode('utf-8')
             old, new = _functions(before), _functions(after)
             if not old.keys() & new.keys():
                 status, reason = 'unsupported', 'no common eligible pure expression functions'
@@ -282,7 +286,14 @@ def analyze_behavior_context(provider, snapshot, paths) -> list[dict]:
             status, reason = 'unavailable', 'pinned source unavailable or unsupported encoding'
         except (Unsupported,SyntaxError,RecursionError):
             status, reason = 'unsupported', 'source outside existing bounded expression domain'
-        results.append({'path':path,'status':status,'reason':reason})
+        result = {'path':path,'status':status,'reason':reason}
+        if import_leads:
+            result['import_leads'] = import_leads
+            result['import_leads_limit'] = (
+                'Assumes standard typing and no dynamic rebinding. '
+                'An unconditional import may fail. A runtime read and its reachability require separate evidence.'
+            )
+        results.append(result)
     results.extend({'path':p,'status':'incomplete','reason':'existing analysis path cap'} for p in selected[12:])
     return results
 
