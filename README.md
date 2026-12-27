@@ -25,7 +25,7 @@ Commit the revisions to review, then select the BASE and HEAD you intend to comp
 ```sh
 codeturtle preview local --repo /path/to/repository --base BASE_SHA --head HEAD_SHA --output review.json
 codeturtle report review.json --output review.md
-codeturtle explain review.json FINDING_ID
+codeturtle explain review.json FINDING_OR_ADVISORY_ID
 ```
 
 Dirty and untracked source files are outside the review snapshot. Keep output artifacts outside reviewed source. The default review is static. A static result can be incomplete and return `NEEDS_REVIEW`.
@@ -47,6 +47,8 @@ Use `--profile lexical` for an explicit lexical-only experimental control. Graph
 An opted-in semantic review can request bounded, read-only repository tools, including `search_code`, `find_file`, `read_source`, `read_diff`, `graph_neighbors`, `resolve_symbol` and targeted navigation helpers. Missing evidence can trigger a follow-up within shared review budgets. Packing prioritizes authenticated operations and records omissions. Up to two independent review groups can run concurrently while sharing cancellation and financial/provider reservations.
 
 The development retrieval profile starts with 16 local queries and can expand to 64 after novel evidence. Span, source-character, prompt, provider-call and wall-time limits remain separate. Local retrieval capacity does not authorize paid requests. Unsupported receiver bindings, dynamic dispatch and subprocess boundaries remain explicit.
+
+The review shares a monotonic wall deadline and an active retrieval allowance across workers. Provider waiting counts toward the overall deadline. Local graph, retrieval and tool work consume shared active time. Tool records distinguish source captured, authenticated, delivered and omitted.
 
 ### Providers
 
@@ -70,6 +72,10 @@ export OPENAI_MODEL=gpt-6.2-sol
 
 Discovery produces hypotheses. Investigation gathers supporting and opposing source evidence and preserves unresolved dependencies and requirement authority. Independent verification and deterministic policy govern promoted findings. A citation or model agreement cannot establish a verified defect.
 
+Claim-specific investigation tracks which dependencies are needed for a particular trigger and can schedule proof-ready work before further discovery. The bounded verifier independently replays selected method paths for supported fresh constructors, literal receiver state and an unchanged authenticated compatibility contract. Cross-file receiver relationships can guide retrieval while their runtime feasibility remains unresolved.
+
+Local reports and explanations can include source-supported concerns and compatibility warnings with directional source anchors and explicit assumptions. These advisories are nonblocking and local to the report. Verified findings require independent evidence and applicable authority.
+
 Canonical dispositions include `NO_BLOCKERS_FOUND`, `BLOCK`, `NEEDS_REVIEW` and `INCONCLUSIVE`. Their CLI exits are 0, 1, 2 and 3. High/critical blocking requires the established evidence policy. Incomplete work prevents an eligible clean conclusion. `NO_BLOCKERS_FOUND` describes the inspected scope and does not prove correctness.
 
 Behavioral execution is disabled by default. The preview and MCP tools provide no target execution switch. Eligible behavioral checks use the separately authorized restricted verifier with pinned source, qualified expectations and explicit execution provenance. Legacy publishing commands have their own safeguards and are outside the report-only examples.
@@ -88,7 +94,7 @@ The latest exposed development pilot reviewed four PRs. Discovery recovered two 
 
 Offline fixtures test extraction, relationship validity, authenticated capture, serialized context retention, recovery, verification policy and financial accounting separately. Scripted model responses demonstrate protocol mechanics. They do not measure native reasoning or analytical precision and recall. Frozen evaluator labels and future fixes stay outside reviewer inputs.
 
-Known limits include bounded indexing coverage, unresolved dynamic and decorated dispatch, incomplete external contracts, development-only model qualification and platform-dependent isolation. See [evaluation methodology](docs/EVALUATION.md), [architecture](docs/vnext/HLD.md), [security](docs/vnext/SECURITY.md), [current state](docs/vnext/STATE.md) and the [native development evaluation](docs/vnext/tasks/20261226-post-overhaul-native-results.md).
+Known limits include bounded indexing coverage, unresolved dynamic and decorated dispatch, incomplete external contracts, development-only model qualification and platform-dependent isolation. The R8–R12 checkpoint establishes deterministic mechanics and one scripted method verification positive. Historical cases still contain unresolved evidence, and advisory quality needs native evaluation. See [evaluation methodology](docs/EVALUATION.md), [architecture](docs/vnext/HLD.md), [security](docs/vnext/SECURITY.md), [current state](docs/vnext/STATE.md), [R10.5–R12 qualification](docs/vnext/tasks/20261227-r105-r12-qualification.md) and the [native development evaluation](docs/vnext/tasks/20261226-post-overhaul-native-results.md).
 
 ## Development
 
