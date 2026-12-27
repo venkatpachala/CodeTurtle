@@ -1,3 +1,11 @@
+# R10.5, R11 and R12 deterministic qualification — 2026-12-27
+
+Implementation checkpoint `cf79f6e` passed 1,711 tests with zero failures and 21 documented skips on an exact clean checkout. Baseline `c7b6215` passed 1,648 tests with the same skips and is preserved by `safety/r105-r12-start-c7b6215`.
+
+The canonical scripted positive verifies a fresh receiver's literal constructor state, the directional method path and an unchanged authenticated compatibility contract. The missing-authority control retains an advisory and an unresolved verification. Shared active retrieval time accounts for concurrent local work, and authenticated graph-origin evidence retains provenance through serialization.
+
+Falcon H-001 remains conditional, H-002 retains its historical refuting judgment, and the Metaflow proof trigger remains unsupported. Broad receiver inference, historical witness recovery and native analytical quality remain open. [Acceptance matrix, controls and historical measurements](tasks/20261227-r105-r12-qualification.md).
+
 # R10.5 partial deterministic checkpoint — 2026-12-27
 
 Authenticated method binding, conditional paths and candidate coverage are implemented. Final production-tree regression passed 1647 tests with zero failures and 21 existing skips in 115.74 seconds. A subsequently added tuple-key regression passed in a 23-test focused run. Receiver feasibility and compatibility authority remain unverified. See [task record](tasks/20261227-r105-claim-closure.md).

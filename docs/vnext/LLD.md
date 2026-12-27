@@ -1,3 +1,9 @@
+# Retrieval timing, constructed method evidence and advisories
+
+`RetrievalBudget.active` charges each worker once across nested operations and sums overlapping worker time. Graph preparation accounts for BASE and HEAD independently. Directed tool traces retain completed captures even when deadline checks withhold delivery. `ReviewBudget` records provider intervals by lane, while investigation and verification retain separate wall intervals. These stage measurements can overlap.
+
+`compare_claim` binds the invocation to authenticated runtime declarations and records conditional state and path outcomes. The source verifier independently replays eligible fresh-receiver claims through `verify_method` and checks the authenticated requirement. `build_advisories` also replays source, preserves directional evidence and suppresses contradicted or resolved hypotheses. [Implementation and evidence](tasks/20261227-r105-r12-qualification.md).
+
 # Investigation, admission and tool delivery — 2026-12-26
 
 `run_semantic` registers root identities before directed requests for hypotheses. It may investigate one lead early after authenticating its directional operation pair. `reconcile_source_references` can replace a physical partial reference with a compatible complete observation. `prepare` and `conclude` retain directional obligation IDs, scope, resolution attempts and candidate-withholding reasons. Final verification re-resolves its own evidence.

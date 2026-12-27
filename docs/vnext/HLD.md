@@ -1,3 +1,9 @@
+# Claim-specific verification and developer feedback
+
+The review runtime shares a monotonic wall deadline and an active retrieval allowance across workers. Provider waiting remains part of total review time. Graph and lexical results guide authenticated source capture, and the evidence ledger records delivery and omission.
+
+A conditional candidate preserves the receiver assumptions and claim-specific evidence obligations. The verifier can replay ordinary method binding and selected paths for a restricted fresh constructor and an unchanged explicit compatibility contract. An applicable contradictory requirement or intentional-break declaration withholds verification. The local report can show a separately authenticated advisory without changing the decision or publication eligibility. [Qualification](tasks/20261227-r105-r12-qualification.md).
+
 # Investigation reliability — 2026-12-26
 
 The canonical semantic pipeline separates authenticated operation scope, hypothesis-specific candidate obligations and final verification. It shares authenticated source within the existing directional evidence store. Each adaptive worker can prioritize one proof-ready hypothesis before remaining discovery. The gateway prices the prepared request against current headroom and retains authoritative reservation and reconciliation at transmission.

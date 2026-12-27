@@ -1,3 +1,7 @@
+# R10.5, R11 and R12 deterministic acceptance boundary
+
+The feature branch qualifies bounded receiver reconstruction, active retrieval timing, graph and lexical evidence delivery, and nonblocking advisories. The next owner decision is whether to authorize a frozen native development diagnostic. Broader receiver resolution, cross-process caller reachability and native analytical quality remain open. [Qualification and remaining scope](tasks/20261227-r105-r12-qualification.md).
+
 # R8–R10 owner acceptance boundary — 2026-12-26
 
 The local cycle covers compatible investigation evidence reuse, bounded proof priority and repository tool delivery. Native analytical qualification remains open. The next decision is whether to authorize a frozen native development diagnostic under verified spending authority. R11–R13 have not started. [Results and readiness](tasks/20261226-investigation-agent-reliability.md).
