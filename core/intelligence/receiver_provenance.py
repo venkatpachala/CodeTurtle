@@ -19,8 +19,10 @@ def _literal(node):
 
 def _trigger(trigger, symbol):
     prefix = 'Under the recorded receiver and dispatch assumptions ('
+    proposed_state = None
     if trigger.startswith(prefix):
-        _, separator, trigger = trigger.partition('), ')
+        encoded, separator, trigger = trigger[len(prefix):].partition('), ')
+        proposed_state = json.loads(encoded)
         if not separator:
             raise ValueError('invalid conditional trigger')
     match = re.fullmatch(r'Construct ([A-Za-z_]\w*)\(\); call (.+?)\.?', trigger)
@@ -29,14 +31,14 @@ def _trigger(trigger, symbol):
     call = ast.parse(match[2], mode='eval').body
     if not isinstance(call, ast.Call):
         raise ValueError('direct method call required')
-    return call, trigger
+    return call, trigger, proposed_state
 
 
 def resolve_receiver(observation, symbol, trigger):
     """A static relationship for a fresh no-argument object, never arbitrary state."""
     if observation.status != 'success' or observation.scope != 'file':
         raise ValueError('complete directional source required')
-    call, raw_trigger = _trigger(trigger, symbol)
+    call, raw_trigger, proposed_state = _trigger(trigger, symbol)
     source = observation.text
     if len(source) > 64000:
         raise ValueError('source limit')
@@ -83,6 +85,9 @@ def resolve_receiver(observation, symbol, trigger):
             raise ValueError('constructor assignment unsupported')
         state[target.attr] = _literal(node.value)
         origins.append({'attribute': target.attr, 'line': node.lineno, 'end_line': node.end_lineno})
+    if proposed_state is not None and (type(proposed_state) is not dict
+            or proposed_state.get(observation.revision_side) != state):
+        raise ValueError('recorded receiver assumptions conflict with constructor')
     # Every other method must preserve state. Reachable calls are rejected by path analysis.
     for function in methods:
         if function is init:

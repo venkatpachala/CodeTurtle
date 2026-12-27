@@ -692,9 +692,10 @@ def run_semantic(agent, bundle, tools):
                 trigger = lead.trigger
                 candidate_line = proof.head.source.start_line
                 title = f"{hyp.symbol}: {lead.expected.property} contract violated"
+                invariant = ledger['requirement']['requirement']['acceptance_criterion'] if ledger['requirement'] else lead.expected.describe()
                 claim = f"For {trigger}, HEAD {proof.head.describe()}; BASE {proof.base.describe()}; required {lead.expected.describe()}."
                 if ledger.get('candidate_scope') == 'conditional_source_only':
-                    from core.intelligence.conditional_invocation import conditional_trigger
+                    from core.intelligence.conditional_invocation import conditional_trigger, declaration_anchor
 
                     trigger = conditional_trigger(trigger, ledger['conditional_invocation'])
                     title = f"{hyp.symbol}: conditional {lead.expected.property} change"
@@ -706,10 +707,16 @@ def run_semantic(agent, bundle, tools):
                     candidate_line = terminal['line']
                     head_code = '\n'.join(observation.text.splitlines()[
                         candidate_line - observation.start_line:terminal['end_line'] - observation.start_line + 1])
+                    anchor = declaration_anchor(view, conditional, tools.index)
+                    if anchor is not None:
+                        candidate_line, head_code = anchor
+                    provenance = conditional.get('receiver_provenance')
+                    if provenance and provenance['base']['contract'] == provenance['head']['contract']:
+                        invariant = provenance['base']['contract'] or invariant
                 candidates.append(Candidate(bundle_id=bundle.id,file=hyp.file,symbol=hyp.symbol,
                     start_line=candidate_line,title=title,
                     claim=claim,
-                    existing_code=head_code,invariant=ledger['requirement']['requirement']['acceptance_criterion'] if ledger['requirement'] else lead.expected.describe(),violating_condition=trigger,
+                    existing_code=head_code,invariant=invariant,violating_condition=trigger,
                     expected=lead.expected.value,actual=proof.head.value,execution_path=[hyp.symbol],
                     evidence=[hyp.file],evidence_paths=[hyp.file],hypothesis_id=hyp.id,source="agent",kind="defect",confidence=0.5, evidence_context=hyp.evidence_context))
             record.update(status="completed",conclusion=proof.conclusion)

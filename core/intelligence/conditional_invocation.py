@@ -61,6 +61,34 @@ def requires_receiver_confirmation(trigger):
     return trigger.startswith(_ASSUMED_PREFIX + " (")
 
 
+def declaration_anchor(view, fact, index):
+    """Select a changed runtime declaration coordinate using exact pinned bytes."""
+    from difflib import SequenceMatcher
+    from core.intelligence.call_binding import source_bound_callable, BindingUnsupported
+    if index is None:
+        return None
+    declarations = {}
+    try:
+        for side in ('base', 'head'):
+            obs = view.observations[fact['bindings'][side]['observation_id']]
+            target, _ = source_bound_callable(obs, view, fact['symbol'])
+            first = target.node.lineno
+            last = max(first + 1, target.node.body[0].lineno)
+            lines = obs.text.splitlines()[first-obs.start_line:last-obs.start_line]
+            declarations[side] = (obs, first, lines)
+        _, _, previous = declarations['base']
+        obs, first, current = declarations['head']
+        for tag, _, _, start, end in SequenceMatcher(a=previous, b=current, autojunk=False).get_opcodes():
+            if tag in {'insert', 'replace'}:
+                for offset in range(start, end):
+                    line, code = first+offset, current[offset]
+                    if index.line_for_exact_snippet(obs.path, line, code, added_only=True) == line:
+                        return line, code
+    except (KeyError, ValueError, SyntaxError, BindingUnsupported):
+        return None
+    return None
+
+
 def missing_mapping(node, binding, key):
     """Derive a hypothetical empty dictionary for the first receiver membership gate."""
     body = node.body[1:] if ast.get_docstring(node) is not None else node.body
@@ -91,7 +119,18 @@ def compare_claim(view, operations, path, symbol, trigger):
     from core.intelligence.conditional_path import analyze_path
     from core.intelligence.python_symbols import first_line
 
-    supplied = proposal(trigger, symbol)
+    constructor = None
+    if trigger.startswith('Construct '):
+        from core.intelligence.receiver_provenance import method_comparison
+        observations = [view.observations.get(operations.get(side, {}).get('observation_id'))
+                        for side in ('base', 'head')]
+        if all(obs is not None and view.authenticate(obs, (path,)) for obs in observations):
+            constructor = method_comparison(observations, path, symbol, trigger)
+        if not constructor or constructor['status'] != 'evaluated':
+            return _unsupported('receiver_provenance_unestablished')
+        supplied = proposal(trigger.partition('; call ')[2], symbol)
+    else:
+        supplied = proposal(trigger, symbol)
     shape = supplied or proposal(trigger, symbol, structural_only=True)
     if shape is None:
         return _unsupported("trigger_not_structured_direct_call")
@@ -118,7 +157,7 @@ def compare_claim(view, operations, path, symbol, trigger):
                                 for name, value in binding.origins.items()},
                                 "range": [first, last], "revision_sha": obs.revision_sha,
                                 "observation_id": obs.id}
-            state = supplied.state
+            state = constructor[side]['receiver_state'] if constructor else supplied.state
             if supplied.missing_key is not None:
                 state = missing_mapping(target.node, binding, supplied.missing_key)
                 if state is None:
@@ -131,6 +170,8 @@ def compare_claim(view, operations, path, symbol, trigger):
                   "rebinding": rebinding,
                   "scope": "conditional_source_only", "runtime_execution": False,
                   "authority": "not_established", "public_reachability": "not_established"}
+        if constructor:
+            result['receiver_provenance'] = constructor
         if any(p["status"] != "evaluated" for p in paths.values()):
             return _unsupported("selected_path_unsupported", **result)
         return {"status": "evaluated", **result, **{side: paths[side]["outcome"] for side in paths}}

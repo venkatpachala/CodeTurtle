@@ -118,3 +118,56 @@ def test_public_export_is_risk_without_invented_external_usage(verification_case
     assert not fact['external_consumer_demonstrated']
     assert not fact['confirmed_violation']
     assert fact['authority'] == 'unestablished'
+
+
+@pytest.mark.parametrize('authority', [True, False])
+def test_method_path_through_canonical_runtime(verification_case, monkeypatch, authority):
+    import json
+    from types import SimpleNamespace
+
+    from config import settings
+    from core.agent.bundle_agent import BundleAgent
+    from core.runtime.review_runtime import ReviewRuntime
+    from tests.test_semantic_review import assessment
+
+    monkeypatch.setattr(settings, 'retrieval_profile', 'lexical')
+    contract = CONTRACT if authority else 'Returns a setting.'
+    provider, snapshot = verification_case(before=source(contract=contract),
+                                           after=source(True, contract=contract))
+    packets = []
+
+    def respond(prompt):
+        packet = json.loads(prompt.split('\nPACKAGE\n')[1])
+        packets.append(packet)
+        if 'units' in packet:
+            rows = []
+            for unit in packet['units']:
+                row = assessment(unit['unit_id'], regression=True)
+                row['hypothesis'] = dict(symbol='Settings.lookup', trigger=TRIGGER,
+                    expected=dict(kind='return_value', property='return', value="['system']"),
+                    suspected=dict(kind='return_value', property='return', value='None'))
+                rows.append(row)
+            return json.dumps({'assessments': rows})
+        values = {}
+        for side, value in [('base', "['system']"), ('head', 'None')]:
+            span = next(s for s in packet['source_spans'] if s['side'] == side
+                        and s['text'].strip() == 'return fallback')
+            values[side] = dict(kind='return_value', property='return', value=value,
+                                span_id=span['span_id'])
+        return json.dumps(dict(conclusion='violation_supported', reason='positional fallback rebinds',
+                               missing_evidence=[], **values))
+
+    agent = BundleAgent(llm=respond, discovery_protocol='semantic')
+    runtime = ReviewRuntime(agent=agent, rule_engine=lambda *a, **k: [])
+    result = runtime.run(SimpleNamespace(review_snapshot=snapshot, input_provider=provider,
+        pr_base_sha=snapshot.base_sha, pr_head_sha=snapshot.head_sha,
+        full_diff=provider.diff(snapshot), files_changed=['app.py']))
+    assert len(packets) == 2
+    assert result.agent_runs[0]['candidate_count'] == 1
+    assert bool(result.product_findings) is authority
+    if authority:
+        assert result.product_findings[0].line == 5
+        assert result.finding_verifications[-1].source_rule_id == 'python-constructed-method-contract-v1'
+        assert not result.finding_assessments[0]['blocking']
+    else:
+        assert result.finding_verifications[-1].verdict == 'unresolved'

@@ -28,6 +28,9 @@ def position_candidate(
     if not path or index is None:
         return None
     snippet = str(getattr(candidate, "existing_code", "") or "")
+    exact = index.line_for_exact_snippet(path, candidate.start_line, snippet)
+    if exact is not None:
+        return exact
     snip_line = index.line_for_snippet(path, snippet)
     if snip_line and int(snip_line) >= 1:
         print(f"[Positioner] file={path} line={int(snip_line)}")

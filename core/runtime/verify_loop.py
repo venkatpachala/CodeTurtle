@@ -304,9 +304,11 @@ def verify_candidates(
     graph_budget = [0]
     from core.review.budget import ReviewBudget, BudgetExceeded
     work = budget if budget is not None else ReviewBudget(max_verification_survivors=MAX_VERIFY)
+    from core.intelligence.conditional_invocation import requires_receiver_confirmation
     for cand in candidates:
-        from core.intelligence.conditional_invocation import requires_receiver_confirmation
-        if requires_receiver_confirmation(cand.violating_condition):
+        conditional = (requires_receiver_confirmation(cand.violating_condition)
+                       or cand.violating_condition.startswith('Construct '))
+        if conditional and source_verifier is None:
             _drop(cand, "conditional_receiver_dispatch_authority_unresolved", dropped)
             continue
         if str(getattr(cand, "kind", "defect") or "defect").lower() != "defect":
@@ -370,7 +372,9 @@ def verify_candidates(
         if _test_covers_invariant(cand, bundle):
             hints.append("Related test text exists; this is not execution evidence or proof of correctness.")
         from core.rules.python_contracts import proves_removed_zero_guard
-        if index is not None and proves_removed_zero_guard(cand, index):
+        if conditional:
+            status = invoke(lambda: source_verifier(cand, bundle, hints))
+        elif index is not None and proves_removed_zero_guard(cand, index):
             deterministic = True
             status = invoke(lambda: source_check_recorder(cand,"removed_zero_guard",bundle,hints), source_check=True) if source_check_recorder else "VERIFIED"
             print(f"[Verify] deterministic=removed_zero_guard file={cand.file}")

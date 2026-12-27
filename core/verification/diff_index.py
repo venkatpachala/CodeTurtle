@@ -110,6 +110,27 @@ class DiffIndex:
                 n += 1
         return None
 
+    def line_for_exact_snippet(self, path: str, line: int, snippet: str, *, added_only: bool = False) -> Optional[int]:
+        """Bind a complete snippet to its claimed RIGHT-side source coordinate."""
+        expected = snippet.splitlines()
+        if not expected or line < 1:
+            return None
+        for hunk in self.hunks_for(path):
+            actual = {}
+            added = set()
+            current = hunk.new_start
+            for raw in hunk.body.splitlines():
+                if raw.startswith(('-', '\\')):
+                    continue
+                actual[current] = raw[1:] if raw.startswith(('+', ' ')) else raw
+                if raw.startswith('+'):
+                    added.add(current)
+                current += 1
+            if (not added_only or line in added) and all(
+                    actual.get(line+offset) == text for offset, text in enumerate(expected)):
+                return line
+        return None
+
     def first_added_line(self, hunk: Hunk) -> Optional[int]:
         """RIGHT-side line of the first '+' row in a hunk."""
         n = int(hunk.new_start or 0)
