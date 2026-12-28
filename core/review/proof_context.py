@@ -61,10 +61,15 @@ def compact_proof(package, tools):
         if row['role'] == 'evidence:' + row.get('reason', ''):
             row.pop('reason', None)
         obligations.append(row)
+    # The request and authenticated observations already carry these exact
+    # identities. Keep validation metadata in the original ledger, not copies.
+    repeated = {'snapshot_id'} | {key for key in ('path', 'symbol')
+                                  if package.get(key) == admission.get(key)}
+    projected_admission = {key: value for key, value in admission.items() if key not in repeated}
     return {
         **package,
         'investigation': {**investigation, 'obligations': obligations,
-                          'evidence_admission': {**admission, 'operations': operations}},
+                          'evidence_admission': {**projected_admission, 'operations': operations}},
         'source_spans': [_span_reference(span, observations[span['side']])
                          for span in package['source_spans']],
     }

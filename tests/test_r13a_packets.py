@@ -134,3 +134,54 @@ def test_canonical_overflow_fallback_uses_original_authenticated_packet(tmp_path
     assert seen == ['base', 'head'], [p.get('reason') for p in result.proof_runs]
     assert result.proof_runs[0]['decomposition']['status'] == 'completed'
     assert not result.candidates
+
+
+def test_real_oversized_pair_fits_two_original_source_questions(tmp_path):
+    from core.review.context_selection import pack_request_context
+    from core.review.proof_context import compact_proof
+    from core.agent.semantic import PROVE
+    # Large but independent source, not summaries or an evaluator witness.
+    before = 'def compute(value):\n' + ''.join(
+        f'    padding_{i:03} = "unchanged-literal-padding"\n' for i in range(175)) + '    return "old"\n'
+    _, snapshot, bundle, tools, _ = setup_case(tmp_path, before, before.replace('"old"', '"new"'), {})
+    view = tools.evidence_view = EvidenceView(tools.provider, snapshot)
+    tools.impact.budget.ceilings = (64, 256, 500000, 4)
+    from core.intent.observations import collect_observations
+    observations, _ = collect_observations(tools.provider, snapshot, ('app.py',), max_chars=25000)
+    view.register(observations)
+    tools.source_observations.update({o.id: o for o in observations})
+    spans = []
+    for side in ('base', 'head'):
+        source = tools.read_source('app.py', symbol='compute', side=side, anchor=177)
+        spans.extend(evidence_spans({'id': 'EV-' + side, 'result': source}, 177, 'compute'))
+    context = view.context(('app.py',), bundle_id=bundle.id, origin_id='H-1', observations=observations)
+    resolved = resolve_evidence_context(context, view, paths=('app.py',), candidate_path='app.py')
+    admission = admit_investigation(context, resolved, view, paths=('app.py',), path='app.py', symbol='compute')
+    package = dict(hypothesis_id='H-1', path='app.py', symbol='compute', trigger='compute(1)',
+        expected=dict(kind='return_value', property='result', value='old'),
+        suspected=dict(kind='return_value', property='result', value='new'),
+        source_spans=spans, context_observations=[o.model_dump(mode='json') for o in resolved.observations],
+        evidence_context=resolved.packet(), investigation=dict(obligations=[], evidence_admission=admission.packet(),
+            requirement={'authority_status': 'not_established', 'acceptance_criterion': 'Explicit assumption. ' * 120}))
+    # Six-line selectable citations are bounded independently of operation size.
+    package['source_spans'] = [s for side in ('base', 'head') for s in
+                               [s for s in spans if s['side'] == side][:5]]
+    operation_ids = {op['observation_id'] for op in admission.packet()['operations']}
+    package['context_observations'] = [o for o in package['context_observations'] if o['id'] in operation_ids]
+    schema = span_proof_schema(package['source_spans'])
+    compact = compact_proof(package, tools)
+    with pytest.raises(MandatoryContextOverflow):
+        pack_request_context(compact, instruction=PROVE, tools=tools, stage='semantic_proof', limit=22000)
+    calls = []
+    def complete(prompt, schema, stage):
+        calls.append(prompt)
+        assert len(prompt) <= 22000
+        return dict(reason='Source-only assessment', missing_evidence=['Authority remains unestablished'],
+                    assumptions=[], outcome=None)
+    answer = assess_directionally(package, tools, limit=22000, complete=complete, final_schema=schema, record={})
+    assert len(calls) == 2 and answer.conclusion == 'unresolved'
+    for side, prompt in zip(('base', 'head'), calls):
+        row = json.loads(prompt.split('\nPACKAGE\n')[1])
+        source, = row['context_observations']
+        assert source['text'].rstrip('\n') == (before if side == 'base' else before.replace('"old"', '"new"')).rstrip('\n')
+        assert row['investigation']['requirement'] == package['investigation']['requirement']
