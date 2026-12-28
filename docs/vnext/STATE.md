@@ -1,6 +1,6 @@
 # R13A context delivery — 2026-12-28
 
-Bounded engineering implementation is qualified on `feat/context-evidence-delivery`, based on published `503e418`. Code checkpoint `20801c2` passed **1,756 tests, zero failures and 21 existing skips** in the locked restricted profile. Prompt identity is `semantic-contract-v12-context-delivery`. The original R13 freeze and all 21 sealed members remain unchanged.
+Bounded engineering implementation is qualified on `feat/context-evidence-delivery`, based on published `503e418`. Code checkpoint `20801c2` passed **1,756 tests, zero failures and 21 existing skips** in the locked restricted profile. A subsequent routing correction gives directional proof its reserved investigation lane; its budget selection passed 32 tests and receives a separate final-tree receipt. Prompt identity is `semantic-contract-v12-context-delivery`. The original R13 freeze and all 21 sealed members remain unchanged.
 
 Authenticated proof projections, changed class/test capture, requested-feedback priority and constructor query seeding resolve the four Click cells' deterministic proof-transmission blocks within the unchanged default 22,000-character ceiling. Click #2788 delivers 11/25 witness lines instead of 7/25; #2829 remains 64/146. Graphify adds navigation but no annotated coverage gain. Opt-in OpenAI overflow and dependency-free directional packets retain shared admission and independent verification. Supported mechanical fixtures reach verification and advisory controls.
 

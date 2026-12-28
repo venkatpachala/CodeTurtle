@@ -13,6 +13,17 @@ from tests.test_context_questions import setup_case
 from tests.test_semantic_review import assessment
 
 
+def test_directional_assessment_uses_reserved_investigation_capacity():
+    budget = ReviewBudget()
+    for _ in range(6):
+        budget.reserve('Earlier discovery', lane='discovery')
+    assert not budget.assess('Another discovery', lane='discovery').admissible
+    agent = BundleAgent(llm=lambda _: 'mechanical response', discovery_protocol='semantic')
+    agent.budget = budget
+    assert agent._complete('Directional proof', stage='semantic_proof_directional') == 'mechanical response'
+    assert budget.calls_by_lane == {'discovery': 6, 'investigation': 1}
+
+
 def packet_case(tmp_path, *, dependency=False):
     before = 'def compute(value):\n    result = "old"\n    return result\n'
     if dependency:
