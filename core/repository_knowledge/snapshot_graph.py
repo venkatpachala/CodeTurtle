@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import ast
-from collections import defaultdict
+from collections import Counter, defaultdict
 import copy
 from dataclasses import dataclass, field
 import hashlib
@@ -23,6 +23,10 @@ LIMITATIONS = (
     'Missing edges never establish dependency absence, test irrelevance or refutation.',
     'Repeated call sites, aliased test callers and dynamic Python can be omitted.',
 )
+_DIRECTIONAL_RELATIONS = {'calls', 'imports', 'imports_from'}
+_DEFINITION_RELATIONS = {'contains', 'method', 'defines'}
+_QUARANTINE_REASONS = {'invalid_record', 'foreign_source', 'unanchored_source',
+                       'unanchored_location', 'missing_identity', 'quarantined_or_unknown_endpoint'}
 
 
 @dataclass(frozen=True)
@@ -69,6 +73,32 @@ def relationship_anchors_source(edge, relation, path, first, last):
         return (edge.get('target_path') == path and edge.get('target_first') == first
                 and edge.get('target_last') == last)
     return edge.get('path') == path and first <= edge.get('line', 0) <= last
+
+
+def _directional_edge_issue(edge, nodes, conflicts):
+    """Check an exact endpoint pair and source position, without resolving dispatch."""
+    source, target = edge.get('source'), edge.get('target')
+    if source in conflicts or target in conflicts:
+        return 'conflicting_endpoint'
+    if source not in nodes or target not in nodes:
+        return 'unvalidated_endpoint'
+    anchor = nodes[source][0]
+    line = location(edge.get('source_location'))
+    if edge.get('source_file') != anchor['path'] or line is None:
+        return 'unanchored_call_site'
+    if not anchor['first'] <= line <= anchor['last']:
+        return 'outside_source_scope'
+    return None
+
+
+def _initializer_class_seed(path, symbol, sources, nodes, conflicts):
+    """Use the actual class node for a uniquely declared initializer's incoming leads."""
+    if path not in sources or not symbol.endswith('.__init__'):
+        return None
+    owner = initializer_owner(ast.parse(sources[path].content.decode('utf-8')), symbol)
+    matches = [key for key, members in nodes.items() for member in members
+               if member['path'] == path and member['name'] == owner]
+    return matches[0] if len(matches) == 1 and matches[0] not in conflicts else None
 
 
 class SnapshotGraphProvider:
@@ -125,11 +155,14 @@ class SnapshotGraphProvider:
                                        "category": type(exc).__name__}
             raise GraphUnavailable("side_unavailable") from exc
         raw = artifact.raw
-        sources, defs, nodes, conflicts = {}, {}, defaultdict(list), set()
+        sources, nodes, conflicts = {}, defaultdict(list), set()
         bodies = dict(artifact.source_bodies)
         from core.input.snapshot import SourceRead
         sites_by_path = {}
         defs_by_location = {}
+        leaf_names = {}
+        source_line_counts = {}
+        parse_failures = Counter()
         for entry in artifact.manifest['files']:
             check_deadline(deadline)
             source = SourceRead(snapshot_id=self.snapshot.id, revision_sha=self.snapshot.revision(side), side=side,
@@ -139,47 +172,75 @@ class SnapshotGraphProvider:
                 raise GraphUnavailable('source_drift')
             sources[entry['path']] = source
             try:
-                defs[entry['path']] = definitions(source.content.decode('utf-8'))
-            except (SyntaxError, UnicodeError, RecursionError):
-                defs[entry['path']] = []
-            sites_by_path[entry['path']] = {d[1] for d in defs[entry['path']]}
+                body = source.content.decode('utf-8')
+                source_line_counts[entry['path']] = max(1, len(body.splitlines()))
+                source_defs = definitions(body)
+            except (SyntaxError, UnicodeError, RecursionError) as error:
+                parse_failures[type(error).__name__] += 1
+                source_defs = []
+            sites_by_path[entry['path']] = {d[1] for d in source_defs}
+            leaf_names[entry['path']] = {d[0].rsplit('.', 1)[-1] for d in source_defs}
             by_line = defaultdict(list)
-            for definition in defs[entry['path']]:
+            for definition in source_defs:
                 by_line[definition[1]].append(definition)
             defs_by_location[entry['path']] = by_line
-        invalid = len(raw.get('quarantine', {}).get('records', ()))
+        rejections = Counter()
+        quarantine_kinds = Counter()
+        for record in raw.get('quarantine', {}).get('records', ()):
+            check_deadline(deadline)
+            kind = record.get('kind') if isinstance(record, dict) else None
+            reason = record.get('reason') if isinstance(record, dict) else None
+            kind = kind if isinstance(kind, str) and kind in {'node', 'edge'} else 'record'
+            reason = reason if isinstance(reason, str) and reason in _QUARANTINE_REASONS else 'unknown'
+            quarantine_kinds[kind] += 1
+            rejections[f'quarantined_{kind}:{reason}'] += 1
         for node in raw['nodes']:
             check_deadline(deadline)
+            nid = node.get('id')
+            if not isinstance(nid, str) or not nid:
+                rejections['missing_identity'] += 1
+                continue
             try:
-                nid = node['id']
-                if not isinstance(nid, str) or not nid:
-                    raise ValueError('missing identity')
                 path = relative_path(node.get('source_file'))
-                first = location(node.get('source_location'))
-                label = node.get('label', '')
-                if not isinstance(label, str):
-                    raise ValueError('invalid label')
-                # Pinned Graphify renders methods as `.method()`. Source path,
-                # exact definition line and unique AST scope still establish identity.
-                leaf = label.removesuffix('()').removeprefix('.')
-                candidates = [d for d in defs_by_location[path][first] if d[0].split('.')[-1] == leaf]
-                if len(candidates) == 1:
-                    name, first, last = candidates[0]
-                elif first == 1 and label in {path, path.rsplit('/', 1)[-1]}:
-                    name, first, last = '<module>', 1, max(1, len(sources[path].content.decode().splitlines()))
-                else:
-                    raise ValueError('unvalidated symbol')
-                nodes[nid].append({'id': nid, 'path': path, 'name': name, 'first': first, 'last': last})
-            except (KeyError, TypeError, ValueError):
-                invalid += 1
-        conflicts.update(nid for nid, members in nodes.items() if len(members) != 1)
-        conflicts.update(raw.get('ambiguous_node_ids', ()))
+            except GraphUnavailable:
+                rejections['unanchored_source'] += 1
+                continue
+            first = location(node.get('source_location'))
+            label = node.get('label', '')
+            if path not in sources:
+                rejections['foreign_source'] += 1
+                continue
+            if first is None or first > source_line_counts.get(path, 0):
+                rejections['unanchored_location'] += 1
+                continue
+            if not isinstance(label, str):
+                rejections['invalid_label'] += 1
+                continue
+            # Pinned Graphify renders methods as `.method()`. Source path,
+            # exact definition line and unique AST scope still establish identity.
+            leaf = label.removesuffix('()').removeprefix('.')
+            candidates = [d for d in defs_by_location[path][first] if d[0].rsplit('.', 1)[-1] == leaf]
+            if len(candidates) == 1:
+                name, first, last = candidates[0]
+            elif first == 1 and label in {path, path.rsplit('/', 1)[-1]}:
+                name, first, last = '<module>', 1, source_line_counts[path]
+            else:
+                reason = ('ambiguous_definition_anchor' if len(candidates) > 1
+                          else 'definition_anchor_mismatch' if leaf in leaf_names[path]
+                          else 'unsupported_node_kind')
+                rejections[reason] += 1
+                continue
+            nodes[nid].append({'id': nid, 'path': path, 'name': name, 'first': first, 'last': last})
+        invalid = sum(rejections.values())
+        duplicate_ids = {nid for nid, members in nodes.items() if len(members) != 1}
+        tainted_ids = set(raw.get('ambiguous_node_ids', ()))
+        conflicts.update(duplicate_ids | tainted_ids)
         # Upstream can collapse two definitions into one node. Definition-site containment
         # still exposes the conflict; never reconstruct or redirect a missing symbol.
         sites = defaultdict(set)
         for edge in raw['edges']:
             check_deadline(deadline)
-            if edge.get('relation') not in {'contains', 'method', 'defines'}:
+            if edge.get('relation') not in _DEFINITION_RELATIONS:
                 continue
             nid = edge.get('target')
             if not isinstance(nid, str):
@@ -187,11 +248,24 @@ class SnapshotGraphProvider:
             path, line = edge.get('source_file'), location(edge.get('source_location'))
             if path in sites_by_path and line in sites_by_path[path]:
                 sites[nid].add((path, line))
+        multiple_definition_sites, mismatched_definition_sites = set(), set()
         for nid, anchors in sites.items():
             if len(anchors) > 1:
-                conflicts.add(nid)
+                multiple_definition_sites.add(nid)
             elif nid in nodes and any((n['path'], n['first']) not in anchors for n in nodes[nid]):
-                conflicts.add(nid)
+                mismatched_definition_sites.add(nid)
+        conflicts.update(multiple_definition_sites | mismatched_definition_sites)
+        edge_rejections = Counter()
+        unsupported_relations = 0
+        for edge in raw['edges']:
+            check_deadline(deadline)
+            relation = edge.get('relation')
+            if relation not in _DIRECTIONAL_RELATIONS:
+                unsupported_relations += relation not in _DEFINITION_RELATIONS
+                continue
+            issue = _directional_edge_issue(edge, nodes, conflicts)
+            if issue:
+                edge_rejections[issue] += 1
         result = (artifact, raw, sources, nodes, conflicts, invalid)
         self.availability[side] = {
             "status": "loaded", "artifact_id": artifact.id,
@@ -199,8 +273,21 @@ class SnapshotGraphProvider:
             "omissions": len(artifact.manifest["omissions"]), "failed_sources": len(raw.get("failed_sources", [])),
             "inventory_complete": not getattr(self.provider, "context_inventory_limited", False),
             "coverage": "partial_or_unknown",
-            "omission_reasons": dict(__import__('collections').Counter(o['reason'] for o in artifact.manifest['omissions'])),
+            "omission_reasons": dict(Counter(o['reason'] for o in artifact.manifest['omissions'])),
             "invalid_entries": invalid, "conflicts": len(conflicts),
+            "raw_nodes": len(raw['nodes']) + quarantine_kinds['node'],
+            "raw_edges": len(raw['edges']) + quarantine_kinds['edge'],
+            "source_definitions": sum(len(at_line) for path in defs_by_location.values() for at_line in path.values()),
+            "validated_node_records": sum(map(len, nodes.values())),
+            "rejections": dict(sorted(rejections.items())),
+            "directional_edge_rejections": dict(sorted(edge_rejections.items())),
+            "other_relationship_records": unsupported_relations,
+            "source_parse_failures": dict(sorted(parse_failures.items())),
+            "conflict_reasons": {
+                "duplicate_node_id": len(duplicate_ids), "quarantined_node_id": len(tainted_ids),
+                "multiple_definition_anchors": len(multiple_definition_sites),
+                "definition_anchor_mismatch": len(mismatched_definition_sites),
+            },
         }
         self._sides[side] = result
         return result
@@ -221,24 +308,25 @@ class SnapshotGraphProvider:
                 preferred = [(nid, n) for nid, n in matches if n['path'] in preferred_paths]
                 if preferred:
                     matches = preferred
-            if len(matches) != 1 or (matches and matches[0][0] in conflicts):
-                return LeadResult('ambiguous' if matches else 'unavailable',
-                                  'conflicting_or_ambiguous_identity' if matches else 'symbol_not_indexed', artifact.id)
-            nid, node = matches[0]
+            if len(matches) > 1 or (matches and matches[0][0] in conflicts):
+                return LeadResult('ambiguous', 'conflicting_or_ambiguous_identity', artifact.id)
+            class_seed = None
+            if kind in {'callers', 'tests'}:
+                class_seed = _initializer_class_seed(matches[0][1]['path'] if matches else path,
+                                                     symbol, sources, nodes, conflicts)
+            if not matches and class_seed is None:
+                return LeadResult('unavailable', 'symbol_not_indexed', artifact.id)
             rows, rejected = [], invalid
             if kind == 'node':
+                nid, node = matches[0]
                 rows.append({'path': node['path'], 'line': node['first'], 'symbol': node['name'],
                              'node_id': nid, 'artifact_id': artifact.id, 'resolution': 'source_anchored_lead'})
             else:
                 # Graphify anchors ordinary construction at the class, not the
                 # initializer. Scan both ids once, retaining the original endpoint.
-                seeds = {nid}
-                if kind in {'callers', 'tests'} and symbol.endswith('.__init__'):
-                    owner = initializer_owner(ast.parse(sources[node['path']].content.decode('utf-8')), symbol)
-                    owners = [key for key, members in nodes.items() for member in members
-                              if member['path'] == node['path'] and member['name'] == owner]
-                    if len(owners) == 1 and owners[0] not in conflicts:
-                        seeds.add(owners[0])
+                seeds = {nid for nid, _ in matches}
+                if class_seed is not None:
+                    seeds.add(class_seed)
                 for edge in raw['edges']:
                     check_deadline(deadline)
                     if edge.get('relation') not in ({'imports', 'imports_from'} if kind == 'imports' else {'calls'}):
@@ -247,16 +335,12 @@ class SnapshotGraphProvider:
                         continue
                     try:
                         src_id, tgt_id = edge['source'], edge['target']
-                        if src_id in conflicts or tgt_id in conflicts or len(nodes[src_id]) != 1 or len(nodes[tgt_id]) != 1:
-                            raise ValueError('conflicting_endpoint')
+                        issue = _directional_edge_issue(edge, nodes, conflicts)
+                        if issue:
+                            raise ValueError(issue)
                         src, tgt = nodes[src_id][0], nodes[tgt_id][0]
                         path = relative_path(edge.get('source_file'))
                         line = location(edge.get('source_location'))
-                        if path != src['path'] or line is None or not src['first'] <= line <= src['last']:
-                            raise ValueError('invalid_call_site')
-                        lines = sources[path].content.decode('utf-8').splitlines()
-                        if line > len(lines):
-                            raise ValueError('invalid_call_site')
                         if kind == 'tests' and not ('tests' in path.split('/') or path.rsplit('/', 1)[-1].startswith('test_')):
                             continue
                         rows.append({'path': path, 'line': line, 'symbol': src['name'],
@@ -266,6 +350,8 @@ class SnapshotGraphProvider:
                             'relation': edge['relation'], 'confidence': edge.get('confidence', 'UNKNOWN'),
                             'resolution': 'inferred' if edge.get('confidence') == 'INFERRED' else 'source_anchored_lead',
                             'artifact_id': artifact.id, 'provenance': {k: edge[k] for k in ('source_file','source_location','_origin','context') if k in edge}})
+                        if not matches:
+                            rows[-1]['seed_resolution'] = 'declaring_class_navigation'
                         if len(rows) >= 40:
                             rejected += 1
                             break
