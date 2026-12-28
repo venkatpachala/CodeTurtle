@@ -1,3 +1,11 @@
+# R13B source navigation and exact delivery
+
+`SnapshotImpactIndex._search` caches Python call/owner sites, prefers distinct operation matches and keeps the existing four-per-file/twenty-total defaults. `rank_candidates` adds source-qualified receiver confidence; ambiguous graph candidates permit bounded lexical fallback. Graph diagnostics distinguish extraction quarantine, definition mismatches, directional exclusions and conflicts.
+
+`receiver_hint` returns source-only certainty for representative construction, attribute, annotation, fixture, factory and superclass patterns. `changed_value_seeds`/`consumer_leads` traverse at most eight seeds, 32 operations and 4,096 own-body nodes, retaining at most sixteen leads. Direct imports/definitions stop local projection. Exhaustion without a lead has an explicit unavailable reason. General transitive argument/return and closure flow remain unsupported.
+
+`recover_claim_context` can attempt one contextual downstream operation before proof within the existing shared lookup admission, preserving the last query for explicit exploration. `find_value_consumers` joins the closed validated tool schema and existing source capture/lifecycle. Exact registered navigation bytes and hypothesis/prompt-hash receipts establish delivery. Requested feedback retains priority. The proof projection removes only repeated contextual/not-established ledger rows, preserving opposing facts and original verification data. [Qualification](tasks/20261228-r13b-claim-directed-intelligence.md).
+
 # R13A proof projection and stage admission
 
 `compact_proof` reauthenticates the admitted BASE/HEAD bodies and uses stable span references only for exact source already present in the same request. Original spans and ledger retain response-resolution and verification authority. `pack_request_context` prioritizes registered requested feedback, deduplicates shared canonical observations, and records retained IDs and omitted-source identities. `mark_request_delivery` recognizes a registered navigation body only after exact canonical equality. Class contract collection captures changed declarations rather than arbitrary module fragments; changed Python tests can supply authenticated source.

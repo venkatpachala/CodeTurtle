@@ -1,3 +1,7 @@
+# R13B engineering boundary — 2026-12-28
+
+Bounded claim-directed source recovery is implemented on a separate branch. The exposed constructor diagnostic gains four proof-delivered lines; other historical witness coverage is unchanged. Full fixture breadth, callback/cross-file flow, useful native findings and packaging qualification remain open. Status is PARTIAL; no release, main integration, paid evaluation or subsequent implementation phase is authorized. [Task and remaining acceptance gaps](tasks/20261228-r13b-claim-directed-intelligence.md).
+
 # R13A engineering checkpoint — 2026-12-28
 
 The accepted R8–R12 published baseline remains `503e418`; original R13 is immutable. R13A implements bounded context projection and delivery corrections on a separate feature branch. The exact code checkpoint passed 1,756 tests with 21 unchanged skips. All four Click mechanical cells transmit proof under the existing default cap; remaining source gaps and native quality remain open. Independent reviews and controls are recorded in the [R13A task report](tasks/20261228-r13a-context-evidence-delivery.md).

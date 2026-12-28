@@ -1,3 +1,9 @@
+# Claim-directed repository intelligence — R13B
+
+The existing snapshot coordinator ranks distinct source operations and treats graph/syntax relationships as navigation. Bounded receiver clues and changed-attribute reads can nominate a contextual consumer. Its original source must authenticate, fit a request and receive a claim/prompt-specific delivery receipt before it can contribute to analysis. Acquiring source never satisfies a behavioral obligation automatically.
+
+Graphify remains canonical with lexical fallback. Missing initializer nodes can use an authenticated declaring-class caller seed; conflicted endpoints remain quarantined. No general data-flow engine or new service is introduced. Prompt identity is `semantic-contract-v13-claim-context`; native analytical effectiveness and broad callback/cross-file coverage are unqualified. [Evidence and limits](tasks/20261228-r13b-claim-directed-intelligence.md).
+
 # Bounded context delivery — R13A
 
 The semantic reviewer keeps the full authenticated audit ledger while constructing a smaller model-visible projection. Required directional operations remain atomic; repeated selectable source spans can reference those same in-request bodies. Requested repository-tool results take priority over automatic relationship metadata and retain source/provider provenance through deduplication.

@@ -1,3 +1,13 @@
+# R13B claim-directed source navigation — 2026-12-28
+
+PARTIAL engineering checkpoint on `feat/claim-directed-repository-intelligence`, based on accepted `f98a426`. Reviewer identity is `semantic-contract-v13-claim-context`. Initializer/class navigation, uncertain receiver clues, distinct lexical operation ranking and bounded changed-value consumer capture feed the existing canonical investigation/proof path. Independent verification and financial authority remain separate.
+
+Final offline Click A delivers 68/146 annotated lines instead of 64, including the actual proof; complete windows remain three. Click B remains 11/25 overall and 7/25 in proof. All four proof transmissions remain within the unchanged default cap. Falcon and Metaflow witness coverage is unchanged; Graphify has zero exclusive annotated gain. Metaflow admission uses two additional queries. Native quality, broad cross-file/callback flow, the full requested fixture matrix and wheel qualification remain open. The final exact-tree test receipt and machine-readable comparison are retained privately under `.validation/r13b/`; the earlier interrupted/failed runs are preserved.
+
+Main/origin remain `503e418`; original R13 and R13A stay immutable. No inference, spending, credentials, target execution or publication. [Implementation, tests, independent reviews, costs and acceptance gaps](tasks/20261228-r13b-claim-directed-intelligence.md).
+
+## Prior lifecycle records
+
 # R13A context delivery — 2026-12-28
 
 Bounded engineering implementation is qualified on `feat/context-evidence-delivery`, based on published `503e418`. Code checkpoint `20801c2` passed **1,756 tests, zero failures and 21 existing skips** in the locked restricted profile. A subsequent routing correction gives directional proof its reserved investigation lane; its budget selection passed 32 tests and receives a separate final-tree receipt. Prompt identity is `semantic-contract-v12-context-delivery`. The original R13 freeze and all 21 sealed members remain unchanged.
