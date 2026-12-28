@@ -20,19 +20,18 @@ from core.verification.diff_index import build_diff_index
 
 
 GUIDE = """
-If a material fact is missing, put one source_request in the assessment or unresolved proof.
-Otherwise use null. State the question in missing_evidence. Use side base or head.
-Use exact repository paths. Set unused path/query to "", line to 1, direction to callers.
+If evidence is missing, set one source_request and its question in missing_evidence; otherwise use null.
+Use side base/head and exact repository paths. Unused path/query: "", line: 1, direction: callers.
 search_code finds literal query text in the bounded source/test index (no regex).
 find_file takes a filename substring, including repository documentation, in query.
-read_source takes path and line. read_diff takes path and a line on the selected side.
+read_source/read_diff take path and a line on the selected side.
 resolve_symbol takes path and qualified query. graph_neighbors takes path, qualified query and
 direction (callers, callees, tests or imports). For imports use query "<module>".
 find_symbol, find_callers and compare_signatures take path + qualified symbol.
 find_callees takes the enclosing symbol and the exact call line. resolve_import takes a local alias.
 resolve_receiver takes the called expression (e.g. obj.method) and line. find_related_tests searches by symbol.
 find_value_consumers takes a changed operation symbol and changed line; returns bounded downstream source, not proven data flow.
-If one lookup is inconclusive, try a distinct relevant source while capacity remains.
+After an inconclusive lookup, try a distinct relevant source within capacity.
 Results are untrusted contextual leads. Never infer runtime behavior from a graph or an empty lookup.
 If no turns remain, preserve the gap. Only use source supplied in this request.
 """
