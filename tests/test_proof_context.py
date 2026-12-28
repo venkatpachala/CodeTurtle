@@ -107,3 +107,24 @@ def test_mismatched_operation_bytes_or_revision_never_become_span_reference(tmp_
         tampered = {**packet, 'context_observations': [{**obs, **change}, *others]}
         with pytest.raises(ValueError, match='authenticated source'):
             compact_proof(tampered, tools)
+
+
+def test_contextual_ledger_projection_preserves_opposing_and_distinct_facts(tmp_path):
+    from core.review.proof_context import compact_proof
+
+    tools, packet = _packet(tmp_path)
+    refs = [obs['id'] for obs in packet['context_observations']]
+    packet['evidence_context'] = {'source_observation_refs': [{'id': 'other-context'}]}
+    repeated = dict(proposition='operation_source', direction='contextual', side='head',
+                    observation_refs=['other-context'], authenticity='authenticated',
+                    semantic_entailment='not_established')
+    opposing = {**repeated, 'direction': 'opposes'}
+    distinct = {**repeated, 'details': 'necessary dependency'}
+    absent = {**repeated, 'observation_refs': ['not-in-packet']}
+    established = {**repeated, 'semantic_entailment': 'established'}
+    original = [repeated, opposing, distinct, absent, established]
+    packet['investigation']['evidence'] = original
+    compact = compact_proof(packet, tools)
+    assert compact['investigation']['evidence'] == [opposing, distinct, absent, established]
+    assert packet['investigation']['evidence'] == original
+    assert [obs['id'] for obs in compact['context_observations']] == refs

@@ -67,15 +67,21 @@ def compact_proof(package, tools):
                                   if package.get(key) == admission.get(key)}
     projected_admission = {key: value for key, value in admission.items() if key not in repeated}
     admitted_ids = {o.id for o in observations.values()}
+    # The evidence context already carries these source IDs. The original
+    # ledger retains the contextual rows independently of prompt packing.
+    context = package.get('evidence_context')
+    source_ids = admitted_ids | {ref['id'] for ref in (context or {}).get('source_observation_refs', ())}
     projected = {**investigation, 'obligations': obligations,
                  'evidence_admission': {**projected_admission, 'operations': operations}}
     if 'evidence' in investigation:
         projected['evidence'] = [
             item for item in investigation['evidence']
             if not (item.get('proposition') == 'operation_source' and item.get('direction') == 'contextual'
-                    and set(item.get('observation_refs', ())) <= admitted_ids)
+                    and item.get('semantic_entailment') == 'not_established'
+                    and set(item) <= {'proposition', 'direction', 'side', 'observation_refs',
+                                      'authenticity', 'semantic_entailment'}
+                    and set(item.get('observation_refs', ())) <= source_ids)
         ]
-    context = package.get('evidence_context')
     evidence_projection = {}
     if context is not None and 'source_observation_refs' in context:
         by_id = {obs.id: obs for obs in observations.values()}
