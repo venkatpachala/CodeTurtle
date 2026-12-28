@@ -11,7 +11,9 @@ from pathlib import PurePosixPath
 from core.input.snapshot import InputError
 from core.repository_knowledge.graph_artifacts import GraphUnavailable, check_deadline
 from core.domain.observations import SourceObservation, observation_id
-from core.repository_knowledge.snapshot_graph import SnapshotLeadRetrieval, definitions, relationship_anchors_source
+from core.repository_knowledge.snapshot_graph import (
+    SnapshotLeadRetrieval, definitions, initializer_owner, relationship_anchors_source,
+)
 from core.review.admission import get
 
 
@@ -458,6 +460,7 @@ def _role_candidates(tools,q,result,owner_tree,retrieval,deadline):
 
 
 def _select_role_candidates(tools,q,result,owner_tree,retrieval,deadline):
+    owner_class = initializer_owner(owner_tree, q.symbol) if q.relation == 'callers' else None
     sources={}
     candidates=[]
     visited=set()
@@ -476,6 +479,8 @@ def _select_role_candidates(tools,q,result,owner_tree,retrieval,deadline):
                 for node in ast.walk(tree):
                     check_deadline(deadline)
                     if isinstance(node,ast.Call):
+                        callee = _call_name(node.func)
+                        class_call = bool(owner_class and _refers(callee, path, tree, q.path, owner_class, bindings))
                         owners=[]
                         for f in scopes:
                             check_deadline(deadline)
@@ -487,10 +492,9 @@ def _select_role_candidates(tools,q,result,owner_tree,retrieval,deadline):
                         inherited = inherited_call(node,scope,tree,path,q.path,q.symbol)
                         constructor = constructor or inherited
                         callback=False
-                        callee=_call_name(node.func)
                         if node.args and isinstance(node.args[0],(ast.Name,ast.Attribute)) and _refers(callee,path,tree,'functools.py','partial',bindings):
                             callback=_refers(_call_name(node.args[0]),path,tree,q.path,q.symbol,bindings) and not _shadowed(scope,_call_name(node.args[0]).split('.')[0]) and not _shadowed(scope,callee.split('.')[0])
-                        if not (receiver or constructor or callback or _refers(callee,path,tree,q.path,q.symbol,bindings)):continue
+                        if not (class_call or receiver or constructor or callback or _refers(callee,path,tree,q.path,q.symbol,bindings)):continue
                         if not (receiver or constructor or callback) and any(_shadowed(f,callee.split('.')[0]) for f in owners):continue
                         uncertain_decorator = False
                         if constructor:
@@ -506,6 +510,9 @@ def _select_role_candidates(tools,q,result,owner_tree,retrieval,deadline):
                             uncertain_decorator = bool(target[0].decorator_list)
                         nav={'path':path,'side':q.side,'owner':next((name for name,first,last in definitions(source.content.decode('utf-8')) if first==scope.lineno and last==scope.end_lineno),getattr(scope,'name','')),
                              'line':node.lineno,'relation':'callback_reference' if callback else 'inherited_member' if inherited else 'constructor_member' if constructor else 'syntactic_call','runtime_dispatch':'unestablished'}
+                        if class_call:
+                            # Navigation to a class invocation never proves initializer dispatch.
+                            nav['relation'] = 'class_invocation'
                         if uncertain_decorator:
                             nav['binding_uncertainty'] = 'decorated_member'
                         rows=result.setdefault('source_navigation',[])
@@ -597,6 +604,8 @@ def _retrieve_questions(tools, questions):
             if q.relation=='callees' and any(_shadowed(n,q.callee.split('.')[0]) for n in enclosing):
                 record.update(role_status='ambiguous',reason='locally_shadowed_call_binding');packets.append(record);continue
             lexical=q.callee.split('.')[-1] if q.relation=='callees' else ''
+            if q.relation == 'callers' and q.symbol.endswith('.__init__'):
+                lexical = initializer_owner(owner_tree, q.symbol) or ''
             native=isinstance(retrieval,SnapshotLeadRetrieval)
             mode=('graph' if retrieval.graph is not None else 'lexical') if native and conditional_fallback(retrieval) else 'both'
             # When only one non-reserved query remains, follow a failed graph

@@ -50,6 +50,20 @@ def definitions(body):
     return [(name,node.lineno,node.end_lineno) for name,nodes in runtime.items() for node in nodes]
 
 
+def initializer_owner(tree, symbol):
+    """Only bridge an unambiguous, directly declared initializer to its class."""
+    if not symbol.endswith('.__init__'):
+        return None
+    from core.intelligence.python_symbols import definitions_by_name
+    runtime, _ = definitions_by_name(tree)
+    name = symbol.rsplit('.', 1)[0]
+    classes, methods = runtime.get(name, []), runtime.get(symbol, [])
+    if (len(classes) == len(methods) == 1 and isinstance(classes[0], ast.ClassDef)
+            and isinstance(methods[0], ast.FunctionDef) and methods[0] in classes[0].body):
+        return name
+    return None
+
+
 def relationship_anchors_source(edge, relation, path, first, last):
     if relation == 'callees':
         return (edge.get('target_path') == path and edge.get('target_first') == first
@@ -216,11 +230,20 @@ class SnapshotGraphProvider:
                 rows.append({'path': node['path'], 'line': node['first'], 'symbol': node['name'],
                              'node_id': nid, 'artifact_id': artifact.id, 'resolution': 'source_anchored_lead'})
             else:
+                # Graphify anchors ordinary construction at the class, not the
+                # initializer. Scan both ids once, retaining the original endpoint.
+                seeds = {nid}
+                if kind in {'callers', 'tests'} and symbol.endswith('.__init__'):
+                    owner = initializer_owner(ast.parse(sources[node['path']].content.decode('utf-8')), symbol)
+                    owners = [key for key, members in nodes.items() for member in members
+                              if member['path'] == node['path'] and member['name'] == owner]
+                    if len(owners) == 1 and owners[0] not in conflicts:
+                        seeds.add(owners[0])
                 for edge in raw['edges']:
                     check_deadline(deadline)
                     if edge.get('relation') not in ({'imports', 'imports_from'} if kind == 'imports' else {'calls'}):
                         continue
-                    if edge.get('target' if kind in {'callers', 'tests'} else 'source') != nid:
+                    if edge.get('target' if kind in {'callers', 'tests'} else 'source') not in seeds:
                         continue
                     try:
                         src_id, tgt_id = edge['source'], edge['target']
