@@ -1,3 +1,7 @@
+# Iterative source investigation — R13D
+
+A semantic hypothesis retains a trace of completed navigation actions and their current-request delivery. Adaptive proof can use several bounded source actions through the existing budget and tool lifecycle. A source-only constructor/consumer check independently reconstructs a fresh receiver when exact origin, consumer and compatibility declaration are available. Source navigation still leaves runtime relationships unresolved. [Qualification and decisions](tasks/20261228-r13cd-iterative-investigation.md).
+
 # Claim-directed repository intelligence — R13B
 
 The existing snapshot coordinator ranks distinct source operations and treats graph/syntax relationships as navigation. Bounded receiver clues and changed-attribute reads can nominate a contextual consumer. Its original source must authenticate, fit a request and receive a claim/prompt-specific delivery receipt before it can contribute to analysis. Acquiring source never satisfies a behavioral obligation automatically.

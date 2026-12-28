@@ -1,3 +1,7 @@
+# R13D claim iteration and consumer evidence
+
+`run_investigation` repacks from its prepacking proof state, including the latest exact registered tool feedback. Adaptive claims have at most five proof calls including repair and share existing review, provider and retrieval reservations. Typed stop reasons and actual delivery survive protocol failures. `inspect_consumer_delivery` checks exact original source for the unchanged method in the current proof. A missing delivery blocks the scoped candidate, and only authenticated return-value claims proceed to `verify_constructor_consumer`, whose decisions can be replayed from stored evidence. [Detailed trace](tasks/20261228-r13cd-iterative-investigation.md).
+
 # R13B source navigation and exact delivery
 
 `SnapshotImpactIndex._search` caches Python call/owner sites, prefers distinct operation matches and keeps the existing four-per-file/twenty-total defaults. `rank_candidates` adds source-qualified receiver confidence; ambiguous graph candidates permit bounded lexical fallback. Graph diagnostics distinguish extraction quarantine, definition mismatches, directional exclusions and conflicts.

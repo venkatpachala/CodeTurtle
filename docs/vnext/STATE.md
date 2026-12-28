@@ -1,3 +1,9 @@
+# R13B closure, R13C offline baseline and R13D investigation
+
+PARTIAL engineering qualification on `feat/iterative-review-investigation`. R13B `730351b` and the original R13/R13A remain preserved. The previously blocked R13B wheel installed and passed offline CLI smoke. All 50 original scenarios have explicit dispositions. Canonical fixtures now demonstrate result-directed source reads, stop reasons, and independent verification of a narrowly scoped changed constructor and unchanged consumer.
+
+Prompt identity `semantic-contract-v14-iterative-investigation`. All four Click proof requests and delivered witness coverage match the frozen baseline. Fresh evaluation is still offline and evaluator-separated. Native quality, broad transitive flow and callback closure remain open. See [Engineering record](tasks/20261228-r13cd-iterative-investigation.md) and the private exact-tree qualification receipt.
+
 # R13B claim-directed source navigation — 2026-12-28
 
 PARTIAL engineering checkpoint on `feat/claim-directed-repository-intelligence`, based on accepted `f98a426`. Reviewer identity is `semantic-contract-v13-claim-context`. Initializer/class navigation, uncertain receiver clues, distinct lexical operation ranking and bounded changed-value consumer capture feed the existing canonical investigation/proof path. Independent verification and financial authority remain separate.
