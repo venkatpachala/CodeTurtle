@@ -20,6 +20,8 @@ def review_config() -> dict:
             "model": (os.environ.get("OPENAI_MODEL") or settings.openai_model) if settings.llm_backend == "openai" else settings.ollama_model,
             "context_tokens": settings.ollama_context_tokens if settings.llm_backend == "ollama" else None,
             "context_character_limit": settings.context_character_limit,
+            "openai_proof_character_limit": settings.openai_proof_character_limit,
+            "proof_decomposition_enabled": settings.proof_decomposition_enabled,
             "retrieval_profile": settings.retrieval_profile,
             "rules": settings.rules_enabled, "verification": settings.verification_enabled,
             "endpoint_fingerprint": digest(settings.ollama_base_url) if settings.llm_backend == "ollama" else None}

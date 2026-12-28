@@ -102,6 +102,11 @@ class ReviewBudget:
         return "admissible", held
 
     @synchronized
+    def remaining_prompt_characters(self) -> int:
+        """Snapshot for packing. Actual consumption must still reserve atomically."""
+        return max(0, self.max_prompt_chars - self.prompt_chars)
+
+    @synchronized
     def assess(self, prompt: str, *, lane: Lane = "general") -> AdmissionAdvice:
         if self.is_cancelled():
             return AdmissionAdvice(False, "cancelled")

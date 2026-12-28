@@ -1,0 +1,70 @@
+"""Compact the model-visible projection only. Never alter a proof ledger or citation."""
+from __future__ import annotations
+
+import hashlib
+import json
+
+
+def _span_reference(span, observation):
+    """Reference only a selectable span inside the mandatory operation in this packet."""
+    first, last = span['start_line'], span['end_line']
+    if (span['path'] != observation.path or span['side'] != observation.revision_side
+            or not observation.start_line <= first <= last <= observation.end_line
+            or last - first >= 6):
+        return span
+    provenance = (observation.snapshot_id, observation.revision_sha, observation.revision_side,
+                  observation.path, observation.file_sha256, first, last)
+    identity = 'S-' + hashlib.sha256(json.dumps(provenance).encode()).hexdigest()[:16]
+    quoted = '\n'.join(observation.text.splitlines()[first-observation.start_line:last-observation.start_line+1])
+    if identity != span['span_id'] or quoted != span.get('text'):
+        return span
+    return {'span_id': identity, 'side': span['side'], 'observation_id': observation.id,
+            'start_line': first, 'end_line': last}
+
+
+def compact_proof(package, tools):
+    """Project repeated citation text and trace-only metadata onto admitted sources.
+
+    The six-line span catalog and the original full investigation packet stay
+    with the caller. The packer retains both operation bodies atomically.
+    """
+    view = getattr(tools, 'evidence_view', None)
+    investigation = package.get('investigation', {})
+    admission = investigation.get('evidence_admission', {})
+    if not admission.get('admitted') or view is None:
+        return package
+
+    observations = {}
+    operations = []
+    for operation in admission['operations']:
+        obs = view.observations.get(operation['observation_id'])
+        if (obs is None or obs.path != package['path'] or obs.snapshot_id != admission['snapshot_id']
+                or obs.revision_side != operation['side'] or obs.revision_sha != operation['revision_sha']
+                or obs.start_line != operation['start_line'] or obs.end_line != operation['end_line']
+                or not view.authenticate(obs, (obs.path,))
+                or obs.model_dump(mode='json') not in package['context_observations']):
+            raise ValueError('proof operation does not match authenticated source')
+        observations[obs.revision_side] = obs
+        compact = {key: value for key, value in operation.items()
+                   if key not in {'start_line', 'end_line', 'revision_sha'}}
+        # Dependencies can be independently reconstructed from original bytes.
+        # Keep them when they differ from the observation's recorded metadata.
+        if compact.get('dependencies') == list(obs.unresolved_dependencies):
+            del compact['dependencies']
+        operations.append(compact)
+    if len(operations) != 2 or set(observations) != {'base', 'head'}:
+        raise ValueError('proof requires both directional operation observations')
+
+    obligations = []
+    for original in investigation['obligations']:
+        row = {key: value for key, value in original.items() if key != 'id' and value not in ('', [])}
+        if row['role'] == 'evidence:' + row.get('reason', ''):
+            row.pop('reason', None)
+        obligations.append(row)
+    return {
+        **package,
+        'investigation': {**investigation, 'obligations': obligations,
+                          'evidence_admission': {**admission, 'operations': operations}},
+        'source_spans': [_span_reference(span, observations[span['side']])
+                         for span in package['source_spans']],
+    }

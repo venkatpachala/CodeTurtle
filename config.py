@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     openai_qualification_limit_nano: int = 20_000_000
     openai_sol_baseline_limit_nano: int = 250_000_000
     openai_sol_graph_limit_nano: int = 100_000_000
+    # Opt-in OpenAI proof overflow ceiling. The default admits the original cap.
+    openai_proof_character_limit: int | None = Field(default=None, ge=1000, le=44_000)
+    proof_decomposition_enabled: bool = False
     context_character_limit: int = Field(default=22000, ge=1000, le=200_000)
     # auto follows graphify_enabled. lexical and graph_assisted are explicit profiles.
     retrieval_profile: str = "graph_assisted"  # combined is an explicit alias

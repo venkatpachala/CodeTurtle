@@ -802,6 +802,13 @@ def mark_request_delivery(tools, prompt, stage):
     packets=package.get('impact_context',[]) if stage in {'semantic_discovery','assessment_repair'} else package.get('contract_context',[])
     present={o['id']:o for packet in packets for o in packet.get('observations',())}
     present.update((o['id'], o) for o in package.get('context_observations', ()))
+    present.update((o['id'], o) for o in package.get('changed_source') or ())
+    for entry in package.get('source_results', ()):
+        if getattr(tools, 'navigation_packets', {}).get(entry.get('id')) != json.dumps(entry, sort_keys=True):
+            continue
+        observation = entry.get('result', {}).get('observation')
+        if isinstance(observation, dict) and 'id' in observation:
+            present[observation['id']] = observation
     for packet in packets:
         row=getattr(tools,'context_questions',{}).get(packet.get('question',{}).get('id'))
         if row is None or not row['observation_refs']:
@@ -828,7 +835,7 @@ def validate_question_records(tools, record):
     return all(isinstance(r,dict) and r.get('question')==expected.get(r.get('question',{}).get('id')) for r in rows) and len({r['question']['id'] for r in rows})==len(expected)
 
 
-def pack_request_context(package, *, instruction, tools=None, stage='semantic_discovery', limit=None):
+def pack_request_context(package, *, instruction, tools=None, stage='semantic_discovery', limit=None, overflow_limit=None):
     if limit is None:
         from core.review.context_budget import context_character_limit
         limit = context_character_limit()
@@ -838,7 +845,7 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
     required source. Full omission identities live in the existing run ledger.
     """
     import copy
-    from core.review.budget import BudgetExceeded
+    from core.review.context_budget import MandatoryContextOverflow
     package=copy.deepcopy(package)
     optional=[]
     omissions=[]
@@ -865,7 +872,16 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
     for field in ('call_binding_facts','behavioral_examples','related_tests','review_focus','repository_map'):
         if field=='repository_map' and field not in package:continue
         if field=='call_binding_facts' and field not in package:continue
+        negative_facts = set()
         for index,value in enumerate(package.pop(field,[])):
+            if (field == 'call_binding_facts' and isinstance(value, dict)
+                    and value.get('status') == 'unsupported'):
+                # Same path/side/reason may be emitted once per fragment.
+                # Differing anchors, sides and claims remain independent.
+                identity = json.dumps(value, sort_keys=True)
+                if identity in negative_facts:
+                    continue
+                negative_facts.add(identity)
             optional.append((field,index,value))
         package[field]=[]
     structural=package.get('structural_context')
@@ -889,6 +905,10 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
     def omit(field,index,value,reason,required=False):
         identity={'field':field,'index':index,'sha256':hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()}
         if isinstance(value,dict):
+            if field == 'context_observations' and 'id' in value:
+                identity['observation_id'] = value['id']
+            if 'observation_refs' in value:
+                identity['observation_refs'] = value['observation_refs']
             for name in ('path','side','revision_sha','snapshot_id','unit_id'):
                 if name in value:identity[name]=value[name]
             if 'question' in value:identity['question']=value['question']
@@ -905,14 +925,43 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
                 authenticated.append(obs)
             else:omit('changed_source',index,obs,'unauthenticated_changed_operation',True)
         package['changed_source']=authenticated
-    if size(package)>limit:
+    mandatory_characters = size(package)
+    if limit < mandatory_characters <= (overflow_limit or limit):
+        # Borrow only enough for the required packet. Optional context cannot
+        # expand the fixed stage ceiling.
+        limit = mandatory_characters
+    if mandatory_characters > limit:
         omit('mandatory_base',0,package,'mandatory_packet_overflow',True)
         if tools is not None:
             tools.context_packing=getattr(tools,'context_packing',[])+[dict(stage=stage,omissions=omissions,status='unavailable')]
             if hasattr(tools,'record_context'):tools.record_context('request_packing',{'truncated':True,'error':'mandatory_packet_overflow'},stage=stage)
-        raise BudgetExceeded('semantic prompt budget exhausted: mandatory context exceeds unchanged limit')
+        raise MandatoryContextOverflow(mandatory_characters, limit)
     seen={obs['id'] for obs in package.get('context_observations', [])} if adaptive else set()
     supplied={o['id']:o for r in rows for o in r.get('observations',())}
+    # Requested feedback takes priority over automatic relationship rows after
+    # mandatory operations. Its exact registered packet must reach the model.
+    # Give newly requested feedback first claim on remaining room, then
+    # present the accepted history in chronological order.
+    accepted_navigation = []
+    for index, entry in reversed(list(enumerate(navigation))):
+        if tools is not None and getattr(tools,'navigation_packets',{}).get(entry.get('id'))!=json.dumps(entry,sort_keys=True):
+            omit('source_results',index,entry,'unauthenticated_navigation_result',True)
+            continue
+        trial=copy.deepcopy(package);trial.setdefault('source_results',[]).append(entry)
+        if size(trial)<=limit:
+            package=trial
+            accepted_navigation.append((index, entry))
+            observation = entry.get('result', {}).get('observation')
+            if isinstance(observation, dict) and tools is not None:
+                canonical = getattr(tools, 'source_observations', {}).get(observation.get('id'))
+                view = getattr(tools, 'evidence_view', None)
+                if (canonical is not None and view is not None
+                        and canonical.model_dump(mode='json') == observation
+                        and view.authenticate(canonical, (canonical.path,))):
+                    seen.add(canonical.id)
+        else:omit('source_results',index,entry,'navigation_request_omission',True)
+    if accepted_navigation:
+        package['source_results'] = [entry for _, entry in reversed(accepted_navigation)]
     metadata_packets=[]
     for index,row in sorted(enumerate(rows),key=lambda item:not bool(item[1].get('observation_refs') or item[1].get('observations'))):
         if 'question' not in row:
@@ -971,22 +1020,6 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
         else:
             omit(context_key,index,row,'required_question_request_omission',True)
             row.update(role_status='clipped',reason='required_question_request_omission')
-    # Directed lookups are useful evidence, but cannot evict already fitting
-    # changed operations or required relationship witnesses.
-    # Give newly requested feedback first claim on remaining room, then
-    # present the accepted history in chronological order.
-    accepted_navigation = []
-    for index, entry in reversed(list(enumerate(navigation))):
-        if tools is not None and getattr(tools,'navigation_packets',{}).get(entry.get('id'))!=json.dumps(entry,sort_keys=True):
-            omit('source_results',index,entry,'unauthenticated_navigation_result',True)
-            continue
-        trial=copy.deepcopy(package);trial.setdefault('source_results',[]).append(entry)
-        if size(trial)<=limit:
-            package=trial
-            accepted_navigation.append((index, entry))
-        else:omit('source_results',index,entry,'navigation_request_omission',True)
-    if accepted_navigation:
-        package['source_results'] = [entry for _, entry in reversed(accepted_navigation)]
     for index, observation in supplementary:
         if observation['id'] in seen:
             continue
@@ -1024,7 +1057,18 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
                     # ambiguity while the separate packing record tracks loss.
                     continue
                 by_id[qid].update(role_status=row['role_status'],reason=row['reason'])
+        def source_ids(value):
+            if isinstance(value, dict):
+                if {'id', 'text', 'excerpt_sha256'} <= value.keys():
+                    yield value['id']
+                for nested in value.values():
+                    yield from source_ids(nested)
+            elif isinstance(value, list):
+                for nested in value:
+                    yield from source_ids(nested)
+        retained = sorted(set(source_ids(package)))
         tools.context_packing=getattr(tools,'context_packing',[])+[dict(stage=stage,omissions=omissions,
+            hypothesis_id=package.get('hypothesis_id'), retained_observation_ids=retained,
             packed_navigation=[entry['id'] for entry in package.get('source_results', ())],
             prompt_characters=size(package),status='clipped' if package['context_omissions']['present'] else 'prepared')]
         if omissions and hasattr(tools,'record_context'):

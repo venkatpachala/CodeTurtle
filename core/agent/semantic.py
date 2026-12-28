@@ -137,6 +137,7 @@ property for the supplied trigger. Same failure in BASE is not introduced by HEA
 Select a supplied span_id for each observed BASE and HEAD outcome. The backend
 resolves the exact lines. Do not copy a hunk, invent IDs, or claim tests executed.
 Missing context, unsupported actual behavior, or uncertain attribution is unresolved.
+Evidence IDs without original source bytes in this request are audit references only.
 Select violation_refuted only for this specific alleged failure, not universal correctness.
 """
 
@@ -190,7 +191,7 @@ def _capture_changed_files(tools, units, view, paths, budget, rows):
     import ast
     from core.input.snapshot import InputError
     from core.intent.observations import collect_observations
-    from core.review.context_selection import plan_context_questions, _function
+    from core.review.context_selection import plan_context_questions, _function, changed_lines, capture_window
 
     provider, snapshot = tools.provider, tools.snapshot
     gaps = tools.operation_capture_omissions
@@ -206,6 +207,7 @@ def _capture_changed_files(tools, units, view, paths, budget, rows):
     cache = getattr(tools, "operation_captures", {})
     tools.operation_captures = cache
     questions=plan_context_questions(units,tools.bundle.change_context,snapshot=snapshot,index=tools.index)
+    unit_by_id = {_unit(unit, 'id'): unit for unit in units}
     for q in questions:
         key=(q.path,q.side,q.symbol)
         if key in cache:
@@ -215,9 +217,39 @@ def _capture_changed_files(tools, units, view, paths, budget, rows):
             budget.remaining()
             source=provider.read(snapshot,q.path,q.side)
             budget.remaining()
-            if len(_function(ast.parse(source.content.decode('utf-8')),q.symbol))!=1:
+            definitions = _function(ast.parse(source.content.decode('utf-8')), q.symbol)
+            if len(definitions) != 1:
                 gaps.append({'path':q.path,'side':q.side,'symbol':q.symbol,'reason':'operation_unavailable'});continue
             budget.remaining()
+            node = definitions[0]
+            if budget.ceilings and isinstance(node, ast.ClassDef):
+                # A class has no function excerpt. Falling back to arbitrary
+                # statements from its module can exhaust the entire review.
+                # Only retain changed class-level declarations or contracts.
+                from core.intelligence.python_symbols import first_line, DEFINITION
+                touched = set()
+                for owner in questions:
+                    if (owner.path, owner.side, owner.symbol) == key:
+                        touched.update(changed_lines(unit_by_id[owner.unit_id], tools.index)[q.side])
+                header = (first_line(node), max(node.lineno, first_line(node.body[0]) - 1)
+                          if isinstance(node.body[0], DEFINITION) else max(node.lineno, node.body[0].lineno - 1))
+                ranges = [header] + [(stmt.lineno, stmt.end_lineno) for stmt in node.body
+                                     if not isinstance(stmt, DEFINITION)]
+                for first, last in ranges:
+                    if not any(first <= line <= last for line in touched):
+                        continue
+                    budget.remaining()
+                    obs, status = capture_window(tools, q.path, q.side, first, last, tools.impact, source)
+                    if obs is not None:
+                        cache[key].append(obs.model_dump(mode='json'))
+                    else:
+                        gaps.append(dict(path=q.path, side=q.side, symbol=q.symbol,
+                                         reason='class_statement_' + status))
+                if not cache[key]:
+                    gaps.append(dict(path=q.path, side=q.side, symbol=q.symbol,
+                                     reason='class_statement_unavailable'))
+                rows.extend(cache[key])
+                continue
             prior_ids=set(tools.source_observations);prior_view_ids=set(view.observations)
             result=tools.read_source(q.path,symbol=q.symbol,side=q.side)
             for obs in list(tools.source_observations.values()):
@@ -401,7 +433,7 @@ def run_semantic(agent, bundle, tools):
     admitted, admission = plan_admission(list(bundle.units or []),
         max_units=len(bundle.units or []) if adaptive else min(12, agent.max_steps*2),
         max_chars=agent.budget.max_prompt_chars if adaptive and agent.budget else 9500)
-    from core.review.context_budget import context_character_limit
+    from core.review.context_budget import MandatoryContextOverflow, context_character_limit, proof_overflow_limit
     prompt_cap = context_character_limit()
     emit("discovery.admission", bundle_id=bundle.id, admission=admission,
          prompt_character_cap=prompt_cap, units_per_request=2, hypotheses_per_bundle=2)
@@ -420,7 +452,9 @@ def run_semantic(agent, bundle, tools):
             if discovery_attempts >= agent.max_steps:
                 raise BudgetExceeded("bundle discovery step budget exhausted")
             discovery_attempts += 1
-        if len(prompt) > prompt_cap:
+        limit = (proof_overflow_limit(agent.budget, prompt_cap)
+                 if adaptive and stage.startswith("semantic_proof") else prompt_cap)
+        if len(prompt) > limit:
             raise BudgetExceeded("semantic prompt admission budget exhausted")
         attempts += 1
         try:
@@ -687,7 +721,7 @@ def run_semantic(agent, bundle, tools):
                 spans=[s for side in ('base','head') for s in [x for x in spans if x['side']==side][:5]]
                 record['omitted_span_count']=original-len(spans)
             schema = span_proof_schema(spans)
-            package={"hypothesis_id":hyp.id,"path":hyp.file,"trigger":lead.trigger,"expected":lead.expected.model_dump(),
+            package={"hypothesis_id":hyp.id,"path":hyp.file,"symbol":hyp.symbol,"trigger":lead.trigger,"expected":lead.expected.model_dump(),
                      "suspected":lead.suspected.model_dump(),"source_spans":spans}
             package["investigation"] = investigation.packet(ledger)
             if unit_id in directed or hyp.id in directed:
@@ -697,10 +731,36 @@ def run_semantic(agent, bundle, tools):
             if resolved is not None:
                 package['evidence_context'] = resolved.packet()
                 package['context_observations'] = [o.model_dump(mode='json') for o in resolved.observations]
-            from core.review.context_selection import pack_request_context
-            package=pack_request_context(package,instruction=proof_instruction,tools=tools,stage="semantic_proof")
+            full_proof_package = package
+            if adaptive and len(proof_instruction + "\nPACKAGE\n" + json.dumps(package)) > prompt_cap:
+                from core.review.proof_context import compact_proof
+                package = compact_proof(package, tools)
+
+            def pack_proof(payload, stage="semantic_proof"):
+                from core.review.context_selection import pack_request_context
+
+                return pack_request_context(payload, instruction=proof_instruction, tools=tools, stage=stage,
+                    limit=prompt_cap, overflow_limit=proof_overflow_limit(agent.budget, prompt_cap) if adaptive else None)
+
+            decomposed = None
             try:
-                answer = schema.model_validate(complete_proof(proof_instruction + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof"))
+                package = pack_proof(package)
+            except MandatoryContextOverflow:
+                from config import settings
+                if not adaptive or not settings.proof_decomposition_enabled:
+                    raise
+                from core.review.proof_packets import assess_directionally
+
+                try:
+                    decomposed = assess_directionally(full_proof_package, tools,
+                        limit=prompt_cap,
+                        complete=complete_proof, final_schema=schema, record=record)
+                except ValueError as exc:
+                    record['decomposition'] = {'status': 'unavailable', 'reason': str(exc)[:240]}
+                    record['context_disposition'] = 'proof_context_unavailable'
+                    raise
+            try:
+                answer = decomposed or schema.model_validate(complete_proof(proof_instruction + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof"))
             except ValueError as exc:
                 if record["attempts"] and call_failure != "provider":
                     record["attempts"][-1]["assessment"] = disposition_for("invalid_response",reported=reported_conclusion,
@@ -710,7 +770,7 @@ def run_semantic(agent, bundle, tools):
                     raise
                 proof_repair_available = False
                 package["validation_feedback"] = str(exc)[:500]
-                package=pack_request_context(package,instruction=proof_instruction,tools=tools,stage="semantic_proof_repair")
+                package = pack_proof(package, "semantic_proof_repair")
                 record["repair_attempted"] = True
                 answer = schema.model_validate(complete_proof(proof_instruction + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof_repair"))
             # Reuse the second proof slot. Schema repair and exploration cannot
@@ -721,8 +781,7 @@ def run_semantic(agent, bundle, tools):
                 if followup:
                     package["source_results"] = history(unit_id) + history(hyp.id)
                     package["source_turns_remaining"] = 0
-                    package = pack_request_context(package, instruction=proof_instruction,
-                                                   tools=tools, stage="semantic_proof")
+                    package = pack_proof(package)
                     prompt = proof_instruction + "\nPACKAGE\n" + json.dumps(package)
                     if navigation_feedback_in_prompt(prompt, followup):
                         answer = schema.model_validate(complete_proof(prompt, schema, "semantic_proof"))
@@ -800,10 +859,16 @@ def run_semantic(agent, bundle, tools):
         except (ValueError,RuntimeError) as error:
             rejection("semantic_proof", error, bundle_id=bundle.id, hypothesis_id=hyp.id)
             reason=str(error)[:900]
-            failure = ("budget_exhausted" if isinstance(error, BudgetExceeded)
+            failure = ("context_unavailable" if isinstance(error, MandatoryContextOverflow)
+                       else "budget_exhausted" if isinstance(error, BudgetExceeded)
                        else "context_unavailable" if not record["attempts"]
                        else "invalid_response" if has_both_sides else "context_unavailable")
             record.update(reason=reason, status=failure)
+            if isinstance(error, MandatoryContextOverflow):
+                record["context_disposition"] = "proof_context_unavailable"
+                record['context_limit'] = dict(gate='production_prompt_characters',
+                    characters=error.size, limit=error.limit, excess=error.excess,
+                    response_schema_included=False)
             typed_status = "provider_error" if call_failure == "provider" else failure
             record["assessment"] = disposition_for(typed_status,reported=reported_conclusion,
                 protocol=(proof_protocol if proof_protocol == "valid" else call_protocol) if call_failure != "provider" else "not_checked",
@@ -891,7 +956,8 @@ def run_semantic(agent, bundle, tools):
             package["source_results"] = [item for uid in selected for item in history(uid)]
         selected_questions = [q for q in question_plan if q.unit_id in selected]
         if planned_context:tools.reserve_context_exploration=True
-        package['changed_source']=_authenticate_changed_files(tools,[by_id[uid] for uid in selected if _unit(by_id[uid],'kind')=='source']) if planned_context else []
+        package['changed_source']=_authenticate_changed_files(tools,[by_id[uid] for uid in selected if _unit(by_id[uid],'kind')=='source' or
+            (adaptive and _unit(by_id[uid], 'kind') == 'test' and _unit(by_id[uid], 'path').endswith('.py'))]) if planned_context else []
         package["impact_context"] = contract_context(
             str(symbol) for uid in selected for symbol in _unit(by_id[uid], "symbols", []))
         if adaptive and planned_context:
@@ -1042,7 +1108,8 @@ def run_semantic(agent, bundle, tools):
                 next_stage = "semantic_discovery"
         except (ValueError,RuntimeError) as error:
             rejection("assessment", error, bundle_id=bundle.id)
-            errors.append({"stage":"assessment","error":str(error)[:700]})
+            errors.append({"stage":"assessment","error":str(error)[:700],
+                           "category":"budget" if isinstance(error, BudgetExceeded) else "protocol"})
             if recovery_unit is not None:
                 recovery_attempt.update(status='unresolved',reason='reassessment_failed')
                 pending=[uid for uid in pending if uid!=recovery_unit];recovery_unit=None
@@ -1109,7 +1176,7 @@ def run_semantic(agent, bundle, tools):
             investigate(hyp, priority="after_discovery")
     finalize_navigation(tools, calls)
     incomplete = bool(rejections) or any(a['status']=='unknown' for a in assessments) or any(r['status']!='completed' or r.get('investigation',{}).get('disposition') in {'unresolved','deferred'} for r in proof_runs)
-    status = ("BUDGET_EXHAUSTED" if not valid and any("budget exhausted" in e.get("error", "") for e in errors)
+    status = ("BUDGET_EXHAUSTED" if not valid and any(e.get('category') == 'budget' or "budget exhausted" in e.get("error", "") for e in errors)
               else "INVALID_SCHEMA" if admitted and not valid
               else "PARTIAL" if incomplete else "VALID_CANDIDATES" if candidates else "VALID_EMPTY")
     return AgentRunResult(status=status,candidates=candidates,raw_outputs=raw,tool_calls=calls,hypotheses=hypotheses,

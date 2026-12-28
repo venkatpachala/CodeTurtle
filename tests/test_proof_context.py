@@ -49,3 +49,61 @@ def test_large_constructor_keeps_one_copy_per_direction_and_all_citations(tmp_pa
         assert span['side'] == obs['revision_side'] and 'text' not in span
         assert obs['start_line'] <= span['start_line'] <= span['end_line'] <= obs['end_line']
     assert not result.candidates
+
+
+def _packet(tmp_path):
+    from core.agent.semantic import evidence_spans
+    from tests.test_investigation_evidence_admission import captured_case, admit
+
+    _, tools, context = captured_case(tmp_path)
+    resolved, admission = admit(tools, context)
+    spans = []
+    for side in ('base', 'head'):
+        source = tools.read_source('app.py', symbol='request', side=side, anchor=2)
+        spans.extend(evidence_spans({'id': 'EV-' + side, 'result': source}, 2, 'request'))
+    return tools, {
+        'path': 'app.py', 'source_spans': spans,
+        'context_observations': [obs.model_dump(mode='json') for obs in resolved.observations],
+        'investigation': {'obligations': [{'id': 'IO-1', 'role': 'comparison',
+                                           'status': 'unresolved', 'required': False}],
+                          'evidence_admission': admission.packet()},
+    }
+
+
+def test_compaction_keeps_original_catalog_and_independent_dependencies(tmp_path):
+    from core.review.proof_context import compact_proof
+
+    tools, packet = _packet(tmp_path)
+    packet['investigation']['evidence_admission']['operations'][0]['dependencies'].append('extra')
+    original = json.dumps(packet)
+    compact = compact_proof(packet, tools)
+    assert original == json.dumps(packet)
+    assert compact['investigation']['obligations'][0]['required'] is False
+    assert 'extra' in compact['investigation']['evidence_admission']['operations'][0]['dependencies']
+    assert len(compact['source_spans']) == len(packet['source_spans']) > 0
+    assert all('text' in span for span in packet['source_spans'])
+    assert all('observation_id' in span for span in compact['source_spans'])
+
+
+def test_reference_requires_executable_span_to_match_exact_admitted_range(tmp_path):
+    from core.review.proof_context import compact_proof
+
+    tools, packet = _packet(tmp_path)
+    for change in ({'text': 'wrong text'}, {'span_id': 'S-wrong'}, {'path': 'other.py'},
+                   {'side': 'head'}, {'end_line': 100}):
+        span = {**packet['source_spans'][0], **change}
+        compact = compact_proof({**packet, 'source_spans': [span]}, tools)
+        assert compact['source_spans'] == [span]
+        assert 'observation_id' not in compact['source_spans'][0]
+
+
+def test_mismatched_operation_bytes_or_revision_never_become_span_reference(tmp_path):
+    import pytest
+    from core.review.proof_context import compact_proof
+
+    tools, packet = _packet(tmp_path)
+    for change in ({'revision_sha': 'f' * 40}, {'text': 'truncated'}, {'snapshot_id': '0' * 64}):
+        obs, *others = packet['context_observations']
+        tampered = {**packet, 'context_observations': [{**obs, **change}, *others]}
+        with pytest.raises(ValueError, match='authenticated source'):
+            compact_proof(tampered, tools)
