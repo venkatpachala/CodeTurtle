@@ -526,7 +526,8 @@ class SnapshotLeadRetrieval:
                         return source
                     except GraphUnavailable as exc:
                         raise InputError('retrieval_deadline') from exc
-            self._lexical[side] = SnapshotImpactIndex(SelectedSide(), self.snapshot, self.changed)
+            self._lexical[side] = SnapshotImpactIndex(SelectedSide(), self.snapshot, self.changed,
+                                                      check_remaining=self.budget.remaining)
         return self._lexical[side]
 
     @active_retrieval
