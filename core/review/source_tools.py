@@ -40,7 +40,7 @@ If no turns remain, preserve the gap. Only use source supplied in this request.
 class SourceRequest(DomainRecord):
     tool: Literal["search_code", "find_file", "read_source", "read_diff", "graph_neighbors", "resolve_symbol",
                   "find_symbol", "find_callers", "find_callees", "resolve_import", "resolve_receiver",
-                  "compare_signatures", "find_related_tests"]
+                  "compare_signatures", "find_related_tests", "find_value_consumers"]
     side: Literal["base", "head"]
     path: StrictStr = Field(max_length=256)
     query: StrictStr = Field(max_length=128)
@@ -111,7 +111,7 @@ def _lookup(tools, request, retrieval):
     else:
         if not budget.reserve():
             return {"status": "deferred", "error": "shared_query_budget"}
-        if request.tool in {"find_symbol","find_callers","find_callees","compare_signatures","resolve_receiver","resolve_import"}:
+        if request.tool in {"find_symbol","find_callers","find_callees","compare_signatures","resolve_receiver","resolve_import","find_value_consumers"}:
             from core.review.navigation import structural_lookup
             return structural_lookup(tools,request,retrieval,deadline)
         metadata, line = {}, request.line
@@ -221,20 +221,20 @@ def _attach_provenance(retrieval, request, result):
 
 
 def explore(tools, request, *, calls, review_budget, origin, question, capacity,
-            defer_reason="exploration_budget", stage=None):
+            defer_reason="exploration_budget", stage=None, model_directed=True):
     """Bound distinct lookups per review and retain failures and delivery separately."""
     if defer_reason == "unsupported_navigation":
         return _explore(tools, request, None, calls, review_budget, origin, question, False,
-                        defer_reason, stage)
+                        defer_reason, stage, model_directed)
     retrieval = ensure_retrieval(tools)
     with retrieval._lock:
         return _explore(tools, request, retrieval, calls, review_budget, origin, question, capacity,
-                        defer_reason, stage)
+                        defer_reason, stage, model_directed)
 
 
 def _query_identity(request):
     fields = ['tool', 'side', 'path', 'query']
-    if request.tool in {'read_source', 'read_diff', 'find_callees', 'resolve_receiver'}:
+    if request.tool in {'read_source', 'read_diff', 'find_callees', 'resolve_receiver', 'find_value_consumers'}:
         fields.append('line')
     if request.tool == 'graph_neighbors':
         fields.append('direction')
@@ -296,7 +296,7 @@ def _outcome(result, reused=False):
 
 
 def _explore(tools, request, retrieval, calls, review_budget, origin, question, capacity,
-             defer_reason, stage):
+             defer_reason, stage, model_directed):
     start = time.monotonic()
     payload = request.model_dump(mode="json")
     snapshot = getattr(tools, "snapshot", None)
@@ -304,7 +304,7 @@ def _explore(tools, request, retrieval, calls, review_budget, origin, question, 
     request_key = hashlib.sha256(json.dumps((getattr(snapshot, "id", None), getattr(tools.bundle, "id", None),
                                              origin, question, key)).encode()).hexdigest()
     occurrence = 1 + sum(row.get("request_key") == request_key for row in calls)
-    record = {"model_directed": True, "request": payload, "origin": origin, "stage": stage,
+    record = {"model_directed": model_directed, "request": payload, "origin": origin, "stage": stage,
               "question": question, "delivered": False, "attempted": False,
               "request_key": request_key, "id": f"NAV-{request_key[:24]}-{occurrence}"}
     calls.append(record)

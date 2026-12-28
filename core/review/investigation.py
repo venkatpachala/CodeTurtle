@@ -366,12 +366,54 @@ def blocked(row):
     return bool(_candidate_blockers(row))
 
 
-def delivered_roles(row,tools):
+def recover_claim_context(tools, ledger, hypothesis, changes, *, calls, review_budget):
+    """Seek one downstream operation, within the existing shared lookup limits."""
+    from core.review.source_tools import SourceRequest, explore
+
+    obligation = next((item for item in ledger['obligations']
+                       if item['role'] == 'introduced_behavior' and item['status'] == 'unresolved'), None)
+    recovery = ledger['context_recovery'] = {'attempts': [], 'stop_reason': 'no_applicable_obligation'}
+    if obligation is None or '.' not in hypothesis.symbol:
+        return None
+    recovery['obligation_id'] = obligation['id']
+    recovery['stop_reason'] = 'no_changed_source_anchor'
+    for side in ('head', 'base'):
+        if not changes[side]:
+            continue
+        budget = tools.impact.budget
+        try:
+            request = SourceRequest(tool='find_value_consumers', side=side, path=hypothesis.file,
+                                    query=hypothesis.symbol, line=min(changes[side]), direction='callees')
+        except ValueError:
+            recovery['stop_reason'] = 'unsupported_operation_identity'
+            return None
+        with tools.impact._lock:
+            if budget.queries >= budget.max_queries - 1:
+                recovery['stop_reason'] = 'reserve_last_query_for_directed_exploration'
+                return None
+            entry = explore(tools, request, calls=calls, review_budget=review_budget,
+                            origin=hypothesis.id, question='Where is the changed value read downstream?',
+                            capacity=True, stage='semantic_proof', model_directed=False)
+        outcome = entry['result']
+        recovery['attempts'].append({'tool_id': entry['id'], 'side': side,
+                                    'status': outcome['status'], 'reason': outcome.get('error', '')})
+        if outcome['status'] == 'captured':
+            recovery['stop_reason'] = 'one_contextual_consumer_captured'
+            obligation['resolution_attempts'].append({'action': 'recover_downstream_source',
+                'status': 'available_uninspected', 'observation_id': outcome['observation']['id'],
+                'reason': 'syntactic_consumer_only'})
+            return entry
+        recovery['stop_reason'] = outcome.get('error', 'no_supported_consumer')
+    return None
+
+
+def delivered_roles(row,tools,*,prompt_sha256=None):
     """Role fulfillment comes from authenticated request transport, not citations."""
     for ob in row['obligations']:
         if not ob['role'].startswith('relationship:'):continue
         q=getattr(tools,'context_questions',{}).get(ob['role'].split(':',1)[1],{})
-        if q.get('role_status')=='fulfilled' and any(s.startswith('semantic_proof') for s in q.get('delivered_to',())):
+        receipt = (row.get('hypothesis_id'), prompt_sha256)
+        if prompt_sha256 and receipt in q.get('proof_delivery_receipts', ()):
             ob['status']='satisfied'
         elif q.get('role_status') in {'clipped','deferred','unavailable','ambiguous'}:
             ob['status']=q['role_status']

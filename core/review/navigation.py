@@ -1,6 +1,7 @@
 """Bounded syntax leads over pinned source. No imports or target execution."""
 import ast
 import hashlib
+from dataclasses import asdict
 
 from core.input.impact import context_path
 from core.intelligence.python_symbols import definitions_by_name, FUNCTION, first_line, signature_delta, symbol_identity
@@ -151,11 +152,44 @@ def structural_lookup(tools, request, retrieval, deadline):
         if not choices:
             return uncertain | {'omitted':result.get('truncated',False)}
         from core.change_units import unit_kind
-        choices.sort(key=lambda c: (unit_kind(c[0]) == 'test', c[0] in retrieval.changed))
+        quality = result.get('candidate_quality', {})
+        choices.sort(key=lambda c: (quality.get(c, 0), unit_kind(c[0]) == 'test',
+                                    c[0] in retrieval.changed))
         path, first, last = choices[0]
         source = sources[path]
         meta.update(locations=choices[:6], omitted=len(choices)>6 or result.get('truncated',False),
                     relationships=result.get('source_navigation',[])[:6])
+        if quality.get((path, first, last)):
+            meta['resolution'] = 'ambiguous_receiver_lead'
+    elif request.tool == 'find_value_consumers':
+        from core.review.context_selection import changed_lines
+        from core.review.value_navigation import changed_value_seeds, consumer_leads
+
+        changes = [lines for unit in tools.bundle.units
+                   if (unit.get('path') if isinstance(unit, dict) else unit.path) == path
+                   for lines in [changed_lines(unit, tools.index)[side]] if request.line in lines]
+        if len(changes) != 1:
+            return dict(status='unavailable', error='ambiguous_or_missing_changed_anchor')
+        seeds = changed_value_seeds(tree, name, changes[0], deadline=deadline)
+        leads = [lead for lead in consumer_leads(tree, name, seeds, deadline=deadline)
+                 if lead.symbol != name]
+        if not leads:
+            return dict(status='unavailable', error='no_bounded_downstream_consumer')
+        lines = source.content.decode('utf-8').splitlines()
+        lead = next((item for item in leads if item.end_line - item.start_line < 100
+                     and len('\n'.join(lines[item.start_line-1:item.end_line])) <= 4000), None)
+        if lead is None:
+            return dict(status='unavailable', error='source_clipped')
+        first, last = lead.start_line, lead.end_line
+        complete = len('\n'.join(lines[first-1:last])) <= 700
+        if not complete:
+            # Preserve the anchored use even when its enclosing operation
+            # would crowd the proof. This is explicitly a partial window.
+            first, last = max(first, lead.line - 2), min(last, lead.line + 2)
+            while last > lead.line and not lines[last - 1]:
+                last -= 1
+        meta.update(resolution='attribute_consumer_lead', relationship=asdict(lead),
+                    complete_operation=complete, omitted=not complete or len(leads) > 1)
     else:
         if request.tool in {'resolve_import','resolve_receiver','find_callees'}:
             if request.tool == 'find_callees':
@@ -195,6 +229,21 @@ def structural_lookup(tools, request, retrieval, deadline):
                 return uncertain | {'locations':sorted(targets)[:6]}
             path,name=targets[0]
             source,tree=source_tree(tools,path,side)
+            # Follow a single explicit re-export through a pinned package
+            # initializer. A second hop, duplicate destination or rebinding
+            # remains unavailable.
+            if (request.tool == 'resolve_import' and path.endswith('/__init__.py')
+                    and not _function(tree, name) and name.split('.')[0] in _imports(tree, path)):
+                exports = destination(tree, path, name, paths)
+                if len(exports) != 1 or exports[0][0] == path:
+                    return uncertain
+                check_deadline(deadline)
+                exported_path, exported_name = exports[0]
+                exported_source, exported_tree = source_tree(tools, exported_path, side)
+                if len(_function(exported_tree, exported_name)) != 1:
+                    return uncertain
+                meta['reexport'] = {'path': path, 'symbol': name, 'revision_sha': source.revision_sha}
+                path, name, source, tree = exported_path, exported_name, exported_source, exported_tree
         runtime, declarations=definitions_by_name(tree)
         if len(runtime.get(name,()))!=1:
             return uncertain | {'locations':[(first_line(n),n.end_lineno) for n in runtime.get(name,())[:6]]}

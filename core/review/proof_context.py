@@ -66,10 +66,32 @@ def compact_proof(package, tools):
     repeated = {'snapshot_id'} | {key for key in ('path', 'symbol')
                                   if package.get(key) == admission.get(key)}
     projected_admission = {key: value for key, value in admission.items() if key not in repeated}
+    admitted_ids = {o.id for o in observations.values()}
+    projected = {**investigation, 'obligations': obligations,
+                 'evidence_admission': {**projected_admission, 'operations': operations}}
+    if 'evidence' in investigation:
+        projected['evidence'] = [
+            item for item in investigation['evidence']
+            if not (item.get('proposition') == 'operation_source' and item.get('direction') == 'contextual'
+                    and set(item.get('observation_refs', ())) <= admitted_ids)
+        ]
+    context = package.get('evidence_context')
+    evidence_projection = {}
+    if context is not None and 'source_observation_refs' in context:
+        by_id = {obs.id: obs for obs in observations.values()}
+        refs = []
+        for original in context['source_observation_refs']:
+            obs = by_id.get(original['id'])
+            if obs is not None:
+                repeated_source = {'side': obs.revision_side, 'path': obs.path, 'scope': obs.scope}
+                original = {key: value for key, value in original.items()
+                            if key not in repeated_source or value != repeated_source[key]}
+            refs.append(original)
+        evidence_projection['evidence_context'] = {**context, 'source_observation_refs': refs}
     return {
         **package,
-        'investigation': {**investigation, 'obligations': obligations,
-                          'evidence_admission': {**projected_admission, 'operations': operations}},
+        **evidence_projection,
+        'investigation': projected,
         'source_spans': [_span_reference(span, observations[span['side']])
                          for span in package['source_spans']],
     }

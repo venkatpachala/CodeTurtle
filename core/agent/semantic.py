@@ -569,6 +569,11 @@ def run_semantic(agent, bundle, tools):
         return [{k: entry[k] for k in ("id", "question", "request", "result")}
                 for entry in directed.get(origin, ())]
 
+    def proof_history(unit_id, claim_id):
+        entries = [*directed.get(unit_id, ()), *directed.get(claim_id, ())]
+        entries.sort(key=lambda entry: entry['model_directed'])
+        return [{key: entry[key] for key in ('id', 'question', 'request', 'result')} for entry in entries]
+
     considered = set()
     correction_parents = {}
 
@@ -688,8 +693,10 @@ def run_semantic(agent, bundle, tools):
         ledger=investigation.prepare(hyp,lead,assessments_by_lead[hyp.id],tools,bundle,selected_questions,resolved,admission=proof_admission,source_resolution=source_resolution)
         record['investigation']=ledger
         proof_protocol = "not_checked"
+        proof_prompt_sha256 = None
 
         def complete_proof(prompt, schema, stage):
+            nonlocal proof_prompt_sha256
             if adaptive:
                 if agent.llm is None:
                     from core.gateway.gateway import AIGateway
@@ -707,13 +714,24 @@ def run_semantic(agent, bundle, tools):
                         mark_navigation_delivery(tools, calls, prompt, stage, delivered=False,
                                                  reason=advice.reason)
                         raise BudgetExceeded(advice.reason)
-            return complete(prompt, schema, stage)
+            result = complete(prompt, schema, stage)
+            if stage != 'semantic_proof_directional':
+                proof_prompt_sha256 = hashlib.sha256(prompt.encode()).hexdigest()
+            return result
 
         try:
             if proof_admission is not None and not proof_admission.admitted:
                 raise ValueError(proof_admission.reason)
             if any(o['role']=='expectation_authority' and o['required'] and o['status']=='unavailable' for o in ledger['obligations']):
                 raise ValueError("original requirement authority unavailable")
+            if adaptive and can_navigate and proof_admission is not None:
+                from core.review.context_selection import changed_lines
+                from core.review.investigation import recover_claim_context
+
+                recovered = recover_claim_context(tools, ledger, hyp, changed_lines(unit, tools.index),
+                                                  calls=calls, review_budget=agent.budget)
+                if recovered:
+                    directed.setdefault(hyp.id, []).insert(0, recovered)
             # Use a balanced, anchor-ranked subset of *existing* selectable
             # spans for large operations. Never widen the six-line proof scope.
             if adaptive and sum(len(json.dumps(s)) for s in spans)>4000:
@@ -725,7 +743,7 @@ def run_semantic(agent, bundle, tools):
                      "suspected":lead.suspected.model_dump(),"source_spans":spans}
             package["investigation"] = investigation.packet(ledger)
             if unit_id in directed or hyp.id in directed:
-                package["source_results"] = history(unit_id) + history(hyp.id)
+                package["source_results"] = proof_history(unit_id, hyp.id)
             package["behavioral_examples"] = [item for item in bundle.change_context.get("behavioral_examples", []) if item["path"] == hyp.file]
             package["contract_context"] = contract_context([lead.symbol])
             if resolved is not None:
@@ -779,7 +797,7 @@ def run_semantic(agent, bundle, tools):
                 followup = navigate(answer, hyp.id, len(record["attempts"]) == 1,
                                     stage="semantic_proof", defer_reason="proof_turn_limit")
                 if followup:
-                    package["source_results"] = history(unit_id) + history(hyp.id)
+                    package["source_results"] = proof_history(unit_id, hyp.id)
                     package["source_turns_remaining"] = 0
                     package = pack_proof(package)
                     prompt = proof_instruction + "\nPACKAGE\n" + json.dumps(package)
@@ -795,7 +813,7 @@ def run_semantic(agent, bundle, tools):
             typed=DispositionAssessment(work_status="completed",reported_conclusion=proof.conclusion,
                 protocol_status="valid",evidence_status="valid" if head_code else "not_checked",
                 disposition="source_supported" if head_code else "unresolved")
-            investigation.delivered_roles(ledger,tools)
+            investigation.delivered_roles(ledger,tools,prompt_sha256=proof_prompt_sha256)
             disposition=investigation.conclude(ledger,proof,typed,spans=spans,validated_support=head_code is not None)
             if hyp.id not in correction_parents:
                 corrected = investigation.corrected_expected_outcome(ledger, proof, lead)

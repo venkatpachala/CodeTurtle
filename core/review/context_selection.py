@@ -134,6 +134,12 @@ def _module(path):
 
 def _imports(tree,path):
     bindings={}
+    def add(name, value):
+        if name in bindings and bindings[name] != value:
+            bindings[name] = (None, None)
+        else:
+            bindings[name] = value
+
     for node in tree.body:
         if isinstance(node,ast.ImportFrom):
             parent=_module(path).split('.') if path.endswith('/__init__.py') else _module(path).split('.')[:-1]
@@ -144,9 +150,9 @@ def _imports(tree,path):
                 module='.'.join([*parent,*((node.module or '').split('.') if node.module else [])])
             else:module=node.module or ''
             for alias in node.names:
-                if alias.name!='*':bindings[alias.asname or alias.name]=(module,alias.name)
+                if alias.name!='*':add(alias.asname or alias.name,(module,alias.name))
         elif isinstance(node,ast.Import):
-            for alias in node.names:bindings[alias.asname or alias.name]=(alias.name,'')
+            for alias in node.names:add(alias.asname or alias.name,(alias.name,''))
     for node in tree.body:
         if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)) and node.name in bindings:
             bindings[node.name]=(None,None)
@@ -460,6 +466,10 @@ def _role_candidates(tools,q,result,owner_tree,retrieval,deadline):
 
 
 def _select_role_candidates(tools,q,result,owner_tree,retrieval,deadline):
+    from core.intelligence.python_symbols import definitions_by_name
+    from core.review.navigation import inherited_call
+    from core.review.receiver_navigation import receiver_hint
+
     owner_class = initializer_owner(owner_tree, q.symbol) if q.relation == 'callers' else None
     sources={}
     candidates=[]
@@ -472,9 +482,12 @@ def _select_role_candidates(tools,q,result,owner_tree,retrieval,deadline):
             visited.add(path)
             source=_read(tools,path,q.side,retrieval)
             sources[path]=source
-            tree=ast.parse(source.content.decode('utf-8'))
+            text = source.content.decode('utf-8')
+            tree=ast.parse(text)
             if q.relation=='callers':
                 bindings=_imports(tree,path)
+                runtime, _ = definitions_by_name(tree)
+                names = {node: name for name, nodes in runtime.items() for node in nodes}
                 scopes=[f for f in ast.walk(tree) if isinstance(f,(ast.FunctionDef,ast.AsyncFunctionDef))]
                 for node in ast.walk(tree):
                     check_deadline(deadline)
@@ -488,14 +501,20 @@ def _select_role_candidates(tools,q,result,owner_tree,retrieval,deadline):
                         scope=min(owners,key=lambda f:f.end_lineno-f.lineno) if owners else node
                         receiver=_same_class_receiver(_call_name(node.func),tree,scope,path,q.path,q.symbol)
                         constructor=_constructor_member(node,scope,tree,path,q.path,q.symbol)
-                        from core.review.navigation import inherited_call
                         inherited = inherited_call(node,scope,tree,path,q.path,q.symbol)
                         constructor = constructor or inherited
                         callback=False
                         if node.args and isinstance(node.args[0],(ast.Name,ast.Attribute)) and _refers(callee,path,tree,'functools.py','partial',bindings):
                             callback=_refers(_call_name(node.args[0]),path,tree,q.path,q.symbol,bindings) and not _shadowed(scope,_call_name(node.args[0]).split('.')[0]) and not _shadowed(scope,callee.split('.')[0])
-                        if not (class_call or receiver or constructor or callback or _refers(callee,path,tree,q.path,q.symbol,bindings)):continue
-                        if not (receiver or constructor or callback) and any(_shadowed(f,callee.split('.')[0]) for f in owners):continue
+                        direct = class_call or _refers(callee,path,tree,q.path,q.symbol,bindings)
+                        if direct and any(_shadowed(f,callee.split('.')[0]) for f in owners):
+                            direct = class_call = False
+                        hint = None
+                        if not (direct or receiver or constructor or callback):
+                            hint = receiver_hint(node, scope, tree, path, q.path, q.symbol,
+                                                 refers=_refers, shadowed=_shadowed)
+                            if hint is None:
+                                continue
                         uncertain_decorator = False
                         if constructor:
                             target=_function(owner_tree,q.symbol);classes=_function(owner_tree,q.symbol.rsplit('.',1)[0])
@@ -508,19 +527,25 @@ def _select_role_candidates(tools,q,result,owner_tree,retrieval,deadline):
                             descriptor=any(_call_name(d)=='property' for d in target[0].decorator_list)
                             if module_mutation or member_mutation or descriptor:continue
                             uncertain_decorator = bool(target[0].decorator_list)
-                        nav={'path':path,'side':q.side,'owner':next((name for name,first,last in definitions(source.content.decode('utf-8')) if first==scope.lineno and last==scope.end_lineno),getattr(scope,'name','')),
+                        nav={'path':path,'side':q.side,'owner':names.get(scope,getattr(scope,'name','')),
                              'line':node.lineno,'relation':'callback_reference' if callback else 'inherited_member' if inherited else 'constructor_member' if constructor else 'syntactic_call','runtime_dispatch':'unestablished'}
                         if class_call:
                             # Navigation to a class invocation never proves initializer dispatch.
                             nav['relation'] = 'class_invocation'
                         if uncertain_decorator:
                             nav['binding_uncertainty'] = 'decorated_member'
+                        if hint:
+                            nav['relation'], nav['certainty'] = hint
+                            nav['binding_uncertainty'] = 'receiver_dispatch_unresolved'
                         rows=result.setdefault('source_navigation',[])
                         if nav not in rows and len(rows)<16:rows.append(nav)
-                        first,last=_caller_span(tree,path,source.content.decode('utf-8'),scope,node)
+                        first,last=_caller_span(tree,path,text,scope,node)
                         if callback and isinstance(scope,(ast.FunctionDef,ast.AsyncFunctionDef)):
                             first=min([first,*(d.lineno for d in scope.decorator_list)])
                         candidates.append((path,first,last))
+                        quality = result.setdefault('candidate_quality', {})
+                        key = (path, first, last)
+                        quality[key] = min(quality.get(key, 2), int(bool(hint or uncertain_decorator)))
             else:
                 # Raw graph rows still describe the source call site, not target source.
                 for edge in hit.get('relationships',()):
@@ -552,9 +577,11 @@ def _candidate_fits(candidate,sources):
     return (last-first<100 and len('\n'.join(sources[path].content.decode('utf-8').splitlines()[first-1:last]))<=4000)
 
 
-def rank_candidates(candidates,sources,tools,retrieval,side):
-    # Fitting source first, then exact reuse; source order remains a stable tie-break.
+def rank_candidates(candidates,sources,tools,retrieval,side,quality=None):
+    # Rank meaningful bindings ahead of ambiguous observations within fitting source.
+    quality = quality or {}
     return sorted(candidates,key=lambda c:(not _candidate_fits(c,sources),
+        quality.get(c, 0),
         _reusable_source(tools,retrieval,c[0],side,c[1],c[2],sources.get(c[0])) is None))
 
 
@@ -622,7 +649,7 @@ def _retrieve_questions(tools, questions):
             if native and selected_capture:
                 def select(provisional):
                     selected,sources=_role_candidates(tools,q,provisional,owner_tree,retrieval,deadline)
-                    selected=rank_candidates(selected,sources,tools,retrieval,q.side)
+                    selected=rank_candidates(selected,sources,tools,retrieval,q.side,provisional.get('candidate_quality'))
                     if q.relation=='callees' and len(selected)>1:
                         provisional['selection_ambiguous']=True
                         return []
@@ -636,7 +663,8 @@ def _retrieve_questions(tools, questions):
             if result.get('lexical_status')=='budget_exhausted' and not result.get('matches'):
                 record.update(role_status='deferred',reason='shared_query_budget');packets.append(record);continue
             candidates,sources=_role_candidates(tools,q,result,owner_tree,retrieval,deadline)
-            if mode == "graph" and (not any(_candidate_fits(c,sources) for c in candidates) or result.get('candidate_errors') or result.get('graph_status')=='ambiguous' or (q.relation=='callees' and len(candidates)>1)):
+            quality = result.get('candidate_quality', {})
+            if mode == "graph" and (not any(_candidate_fits(c,sources) and not quality.get(c) for c in candidates) or result.get('candidate_errors') or result.get('graph_status')=='ambiguous' or (q.relation=='callees' and len(candidates)>1)):
                 if getattr(tools,'reserve_context_exploration',False) and budget.queries>=budget.max_queries-1:
                     fallback={'matches':[],'lexical_status':'reserved_source_exploration','truncated':True}
                 else:
@@ -661,7 +689,13 @@ def _retrieve_questions(tools, questions):
             elif candidates:
                 # One bounded source witness per role; further witnesses remain a limitation.
                 # Prefer already captured exact source, then fitting ranges; stable original order breaks ties.
-                candidates=rank_candidates(candidates,sources,tools,retrieval,q.side)
+                candidates=rank_candidates(candidates,sources,tools,retrieval,q.side,result.get('candidate_quality'))
+                record['candidate_selection'] = [
+                    {'path': candidate[0], 'range': list(candidate[1:]),
+                     'reason': 'selected' if index == 0 else 'bounded_role_alternative',
+                     'receiver_uncertain': bool(result.get('candidate_quality', {}).get(candidate))}
+                    for index, candidate in enumerate(candidates[:8])
+                ]
                 path,first,last=candidates[0]
                 obs,status=_capture(tools,path,q.side,first,last,retrieval,source=sources.get(path))
                 record['capture_status']=status
@@ -673,6 +707,8 @@ def _retrieve_questions(tools, questions):
                                   if lead['path'] == path and first <= lead['line'] <= last]
                     if navigation and all(lead.get('binding_uncertainty') == 'decorated_member' for lead in navigation):
                         record.update(role_status='ambiguous', reason='decorated_member_dispatch_unresolved')
+                    elif result.get('candidate_quality', {}).get((path, first, last)):
+                        record.update(role_status='ambiguous', reason='receiver_dispatch_unresolved')
                     record['observation_refs']=[obs.id];record['observations']=[obs.model_dump(mode='json')]
                     origins = source_origins(result, path, first, last, q.relation)
                     record['source_provenance'] = [{'observation_id': obs.id, 'origins': origins}]
@@ -692,7 +728,8 @@ def _retrieve_questions(tools, questions):
 
 
 def _request_fields(row):
-    return {k: v for k, v in row.items() if k not in {'delivered_to', 'evidence_lifecycle', 'source_provenance'}}
+    return {k: v for k, v in row.items() if k not in {'delivered_to', 'evidence_lifecycle', 'source_provenance',
+                                                   'candidate_selection', 'proof_delivery_receipts'}}
 
 def packet_for_request(records, *, stage, remaining):
     """Only this task's selected evidence: retain it or emit an explicit omission."""
@@ -760,16 +797,20 @@ def _explore_missing_context(tools, questions, unit_id, retrieval, allowed, revi
         if len(_function(owner,seed_symbol))!=1:raise ValueError('ambiguous_exploration_seed')
         def select(result):
             cs,sources=_role_candidates(tools,question,result,owner,retrieval,budget.deadline())
-            return [c for c in rank_candidates(cs,sources,tools,retrieval,q.side) if _candidate_fits(c,sources)][:1]
+            return [c for c in rank_candidates(cs,sources,tools,retrieval,q.side,result.get('candidate_quality'))
+                    if _candidate_fits(c,sources)][:1]
         result=tools._graph_leads(seed_symbol,'callers',side=q.side,path=seed_path,providers='lexical',capture_previews=True,selector=select,selection_id=question.id)
         cs,sources=_role_candidates(tools,question,result,owner,retrieval,budget.deadline())
-        cs=rank_candidates(cs,sources,tools,retrieval,q.side)
+        cs=rank_candidates(cs,sources,tools,retrieval,q.side,result.get('candidate_quality'))
         attempt['source_navigation']=result.get('source_navigation',[])
         if cs:
             path,first,last=cs[0];obs,status=_capture(tools,path,q.side,first,last,retrieval,source=sources[path])
             if obs and obs.id not in before:
                 row['observations'].append(obs.model_dump(mode='json'));row['observation_refs'].append(obs.id)
-                if row['role_status'] != 'ambiguous':
+                if result.get('candidate_quality', {}).get(cs[0]) or seed_symbol != q.symbol or seed_path != q.path:
+                    if not row.get('delivered_to'):
+                        row.update(role_status='ambiguous',reason='exploration_binding_unresolved')
+                elif row['role_status'] != 'ambiguous':
                     row['role_status']='retrieved'
                 attempt.update(status='captured',reason='new_authenticated_source',new_observation_refs=[obs.id]);return attempt
         attempt.update(status='unresolved',reason='no_new_authenticated_source')
@@ -811,11 +852,21 @@ def mark_request_delivery(tools, prompt, stage):
             present[observation['id']] = observation
     for packet in packets:
         row=getattr(tools,'context_questions',{}).get(packet.get('question',{}).get('id'))
-        if row is None or not row['observation_refs']:
+        if (row is None or not row['observation_refs'] or row['question'] != packet.get('question')
+                or set(packet.get('observation_refs', ())) != set(row['observation_refs'])):
             continue
         if all(ref in present and present[ref]==tools.source_observations[ref].model_dump(mode='json') for ref in row['observation_refs']):
             if stage not in row['delivered_to']:row['delivered_to'].append(stage)
-            if row['role_status']=='retrieved':row['role_status']='fulfilled'
+            claim = package.get('hypothesis_id')
+            if row['role_status']=='retrieved' or (
+                    row['role_status']=='clipped' and row.get('witness_status') == 'relevant'
+                    and row.get('reason') == 'required_question_request_omission'):
+                row['role_status']='fulfilled'
+            if claim and stage.startswith('semantic_proof') and row['role_status'] == 'fulfilled':
+                receipt = (claim, hashlib.sha256(prompt.encode()).hexdigest())
+                delivered = row.setdefault('proof_delivery_receipts', [])
+                if receipt not in delivered:
+                    delivered.append(receipt)
             lifecycle = row.get('evidence_lifecycle')
             if lifecycle is not None and stage not in lifecycle['serialized_to']:
                 lifecycle['serialized_to'].append(stage)
@@ -828,7 +879,7 @@ def validate_question_records(tools, record):
     rows=record.get('context_questions')
     # Exploration includes additional charged work. Never attest it from a
     # legacy question-only checkpoint; recapture under the current run budget.
-    if any(call.get('model_directed') for call in record.get('tool_calls', ())):
+    if any(call.get('model_directed') or call.get('lifecycle') for call in record.get('tool_calls', ())):
         return False
     if isinstance(rows,list) and any(r.get('exploration') for r in rows if isinstance(r,dict)):return False
     if not isinstance(rows,list) or len(rows)!=len(expected):return False
@@ -869,6 +920,13 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             unique_refs[ref['id']] = ref
         if 'source_observation_refs' in evidence:
             evidence['source_observation_refs'] = list(unique_refs.values())
+        investigation = package['investigation']
+        if 'unsupported_relationships' in investigation:
+            # Unsupported binding diagnostics cannot displace original source.
+            # Directional evidence and obligation records remain mandatory.
+            optional.extend(('investigation.unsupported_relationships', index, value)
+                            for index, value in enumerate(investigation['unsupported_relationships']))
+            investigation['unsupported_relationships'] = []
     for field in ('call_binding_facts','behavioral_examples','related_tests','review_focus','repository_map'):
         if field=='repository_map' and field not in package:continue
         if field=='call_binding_facts' and field not in package:continue
@@ -959,7 +1017,9 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
                         and canonical.model_dump(mode='json') == observation
                         and view.authenticate(canonical, (canonical.path,))):
                     seen.add(canonical.id)
-        else:omit('source_results',index,entry,'navigation_request_omission',True)
+        else:
+            contextual = entry.get('request', {}).get('tool') == 'find_value_consumers'
+            omit('source_results',index,entry,'navigation_request_omission',not contextual)
     if accepted_navigation:
         package['source_results'] = [entry for _, entry in reversed(accepted_navigation)]
     metadata_packets=[]
@@ -1041,7 +1101,11 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             row.update(role_status='clipped',reason='required_question_request_omission')
     for field,index,value in optional:
         trial=copy.deepcopy(package)
-        destination=trial['structural_context']['changes'] if field=='structural_context.changes' else trial[field]
+        if '.' in field:
+            parent, key = field.split('.', 1)
+            destination = trial[parent][key]
+        else:
+            destination = trial[field]
         destination.append(value)
         if size(trial)<=limit:package=trial
         else:omit(field,index,value,'optional_context_request_omission')

@@ -161,12 +161,13 @@ def test_unsupported_invocation_and_budget_deferral_are_distinct(tmp_path):
 
 
 def test_role_delivery_cannot_be_forged_by_observation_presence():
-    row={'obligations':[dict(role='relationship:q',required=True,status='available_uninspected')]}
+    row={'hypothesis_id':'H-1','obligations':[dict(role='relationship:q',required=True,status='available_uninspected')]}
     tools=SimpleNamespace(context_questions={'q':dict(role_status='retrieved',observation_refs=['obs'],delivered_to=[])})
-    investigation.delivered_roles(row,tools)
+    investigation.delivered_roles(row,tools,prompt_sha256='a'*64)
     assert investigation.blocked(row)
-    tools.context_questions['q'].update(role_status='fulfilled',delivered_to=['semantic_proof'])
-    investigation.delivered_roles(row,tools)
+    tools.context_questions['q'].update(role_status='fulfilled',delivered_to=['semantic_proof'],
+                                        proof_delivery_receipts=[('H-1','a'*64)])
+    investigation.delivered_roles(row,tools,prompt_sha256='a'*64)
     assert not investigation.blocked(row)
 
 
