@@ -110,3 +110,29 @@ def test_canonical_iteration_stops_at_first_terminal_boundary(tmp_path, monkeypa
     assert iteration['actions'][0]['delivered'] == (failure != 'budget_exhausted')
     assert proof_calls == (1 if failure == 'budget_exhausted' else 2)
     assert not result.product_findings
+
+
+def test_class_configuration_default_reaches_discovery_without_establishing_use(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, 'retrieval_profile', 'lexical')
+    before = 'class ExportOptions:\n    chunk_limit = 40\n'
+    after = before.replace('40', '80')
+    provider, snapshot, _, _, _ = setup_case(tmp_path, before, after, {})
+    observations = []
+
+    def complete(prompt):
+        packet = json.loads(prompt.split('\nPACKAGE\n', 1)[1])
+        observations.extend(packet['changed_source'])
+        return json.dumps({'assessments': [dict(assessment(unit['unit_id'], regression=False),
+            outcome='unassessed', missing_evidence=['Configuration consumers are unknown'])
+            for unit in packet['units']]})
+
+    result = ReviewRuntime(agent=BundleAgent(llm=complete, discovery_protocol='semantic'),
+        rule_engine=lambda *args, **kwargs: []).run(SimpleNamespace(review_snapshot=snapshot,
+        input_provider=provider, pr_base_sha=snapshot.base_sha, pr_head_sha=snapshot.head_sha,
+        full_diff=provider.diff(snapshot), files_changed=['app.py']))
+    assert any('chunk_limit = 40' in o['text'] and o['revision_sha'] == snapshot.base_sha
+               for o in observations)
+    assert any('chunk_limit = 80' in o['text'] and o['revision_sha'] == snapshot.head_sha
+               for o in observations)
+    assert result.agent_runs[0]['status'] == 'PARTIAL'
+    assert not result.product_findings and not result.approval_eligible
