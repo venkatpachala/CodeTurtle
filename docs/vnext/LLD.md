@@ -1,3 +1,13 @@
+# R13A proof projection and stage admission
+
+`compact_proof` reauthenticates the admitted BASE/HEAD bodies and uses stable span references only for exact source already present in the same request. Original spans and ledger retain response-resolution and verification authority. `pack_request_context` prioritizes registered requested feedback, deduplicates shared canonical observations, and records retained IDs and omitted-source identities. `mark_request_delivery` recognizes a registered navigation body only after exact canonical equality. Class contract collection captures changed declarations rather than arbitrary module fragments; changed Python tests can supply authenticated source.
+
+`Settings.openai_proof_character_limit` defaults to `None` (opt-in ceiling at most 44,000); `proof_decomposition_enabled` defaults to false. `proof_overflow_limit` uses a shared aggregate snapshot only for packing. `ReviewBudget.reserve` still charges atomically. Optional context cannot expand the fixed cap. OpenAI's existing capacity/estimated-cost gates and Ollama's independent context contract remain in force. `MandatoryContextOverflow` retains size, cap and excess and projects to `proof_context_unavailable` for proof.
+
+`directional_packets` accepts uniquely reconstructed dependency-free top-level operations, rejects joint opposing evidence, and preflights both original-source packets before calls. `assess_directionally` combines only compatible anchored outcomes without missing evidence or assumptions, then rejoins the original transition, investigation, qualification and final-verification path. A failed or denied second packet cannot produce a combined conclusion.
+
+Initializer callers can seed an authenticated directly declaring class node; actual graph endpoints remain unchanged and source navigation declares dispatch unestablished. Missing initializer nodes and ambiguous identities retain fallback/unavailable behavior. [Exact qualification](tasks/20261228-r13a-context-evidence-delivery.md).
+
 # Retrieval timing, constructed method evidence and advisories
 
 `RetrievalBudget.active` charges each worker once across nested operations and sums overlapping worker time. Graph preparation accounts for BASE and HEAD independently. Directed tool traces retain completed captures even when deadline checks withhold delivery. `ReviewBudget` records provider intervals by lane, while investigation and verification retain separate wall intervals. These stage measurements can overlap.

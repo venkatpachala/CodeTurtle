@@ -1,3 +1,9 @@
+# R13A engineering checkpoint — 2026-12-28
+
+The accepted R8–R12 published baseline remains `503e418`; original R13 is immutable. R13A implements bounded context projection and delivery corrections on a separate feature branch. The exact code checkpoint passed 1,756 tests with 21 unchanged skips. All four Click mechanical cells transmit proof under the existing default cap; remaining source gaps and native quality remain open. Independent reviews and controls are recorded in the [R13A task report](tasks/20261228-r13a-context-evidence-delivery.md).
+
+No paid inference, $0.20 evaluation admission, publication or R14 transition is authorized. R13A remains PARTIAL at owner acceptance for its documented completeness and measurement limits. Prior roadmap records are historical and preserved below.
+
 # R10.5, R11 and R12 deterministic acceptance boundary
 
 The feature branch qualifies bounded receiver reconstruction, active retrieval timing, graph and lexical evidence delivery, and nonblocking advisories. The next owner decision is whether to authorize a frozen native development diagnostic. Broader receiver resolution, cross-process caller reachability and native analytical quality remain open. [Qualification and remaining scope](tasks/20261227-r105-r12-qualification.md).

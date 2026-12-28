@@ -1,3 +1,11 @@
+# Bounded context delivery — R13A
+
+The semantic reviewer keeps the full authenticated audit ledger while constructing a smaller model-visible projection. Required directional operations remain atomic; repeated selectable source spans can reference those same in-request bodies. Requested repository-tool results take priority over automatic relationship metadata and retain source/provider provenance through deduplication.
+
+The default prompt cap remains fixed. An opt-in OpenAI proof ceiling borrows only mandatory capacity from the unchanged shared aggregate; actual provider and financial reservations remain authoritative. An opt-in two-question fallback is limited to independent dependency-free top-level operations, preserves original source and never bypasses final verification. Unsafe or unavailable splits remain explicit unresolved context.
+
+The original R13 reviewer remains frozen; the new prompt identity is `semantic-contract-v12-context-delivery`. Mechanical admission improves without establishing native analytical accuracy. [Implementation and limitations](tasks/20261228-r13a-context-evidence-delivery.md).
+
 # Claim-specific verification and developer feedback
 
 The review runtime shares a monotonic wall deadline and an active retrieval allowance across workers. Provider waiting remains part of total review time. Graph and lexical results guide authenticated source capture, and the evidence ledger records delivery and omission.
