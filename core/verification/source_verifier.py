@@ -289,6 +289,13 @@ class SourceFindingVerifier:
                 r['requirement']['acceptance_criterion'] != claim.invariant for r in authenticated
             )
             method_decision = None if conflicting_authority else verify_method(candidate, observations)
+            if method_decision is None and not conflicting_authority:
+                from core.verification.constructor_consumer_contract import (
+                    RULE_ID as CONSUMER_RULE, verify_constructor_consumer,
+                )
+                method_decision = verify_constructor_consumer(candidate, observations)
+                if method_decision is not None:
+                    METHOD_RULE = CONSUMER_RULE
             if method_decision is not None:
                 validate_finding_decision(method_decision, candidate, {obs.id: obs for obs in observations}, gaps)
                 decision, verdict, status, reason = method_decision, 'supported', 'completed', method_decision.rationale

@@ -518,7 +518,19 @@ class FindingVerificationRecord(DomainRecord):
             expected_rule = RULE_ID
             if self.source_rule_id == 'python-constructed-method-contract-v1':
                 from core.verification.method_contract import RULE_ID as expected_rule, verify_method as verifier
-            checked = verifier(Candidate(bundle_id="source-recheck", **self.claim.model_dump(mode="json")), tuple(permitted.values()))
+            elif self.source_rule_id == 'python-constructor-consumer-contract-v1':
+                from core.verification.constructor_consumer_contract import (
+                    RULE_ID as expected_rule, verify_constructor_consumer as verifier,
+                )
+            replay_candidate = Candidate(bundle_id="source-recheck", **self.claim.model_dump(mode="json"))
+            if self.source_rule_id == 'python-constructor-consumer-contract-v1':
+                anchors = [citation.start_line for citation in self.decision.supporting_citations
+                           if citation.validate_against(permitted).revision_side == 'head'
+                           and citation.quote == self.claim.existing_code]
+                if len(anchors) != 1:
+                    raise ValueError('constructor-consumer claim needs one exact changed assignment citation')
+                replay_candidate.start_line = anchors[0]
+            checked = verifier(replay_candidate, tuple(permitted.values()))
             if self.source_rule_id != expected_rule or checked is None or checked != self.decision:
                 raise ValueError("source-rule verdict cannot be reproduced from its recorded observations")
         support = [(citation, citation.validate_against(permitted)) for citation in self.decision.supporting_citations]

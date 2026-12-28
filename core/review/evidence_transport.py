@@ -76,7 +76,8 @@ def operation_capture(view, obs, *, paths, path, symbol, anchor=None):
             'dependency_completeness': 'unresolved' if dependencies else 'not_established'}
 
 
-def admit_investigation(context, resolved, view, *, paths, path, symbol, max_chars=16000):
+def admit_investigation(context, resolved, view, *, paths, path, symbol, max_chars=16000,
+                        prefer_operation=False):
     """Authenticate complete operation text independently of dependency closure.
 
     Only complete files or canonical whole Python function captures qualify.
@@ -119,7 +120,8 @@ def admit_investigation(context, resolved, view, *, paths, path, symbol, max_cha
         return finish(False, 'required investigation evidence unavailable')
     for side in ('base', 'head'):
         covered = None
-        for obs in resolved.observations:
+        ordered = sorted(resolved.observations, key=lambda obs: obs.scope != 'python_function') if prefer_operation else resolved.observations
+        for obs in ordered:
             if obs.revision_side != side:
                 continue
             covered = operation_capture(view, obs, paths=paths, path=path, symbol=symbol)

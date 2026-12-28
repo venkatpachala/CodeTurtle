@@ -17,6 +17,23 @@ from core.review.evidence_transport import operation_capture
 def _id(value):return hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()[:24]
 
 
+def consumer_target(symbol, trigger):
+    """Identify a proposed two-operation scope, without establishing dispatch."""
+    owner, dot, member = symbol.partition('.')
+    prefix = f'Construct {owner}(); call '
+    if not dot or member != '__init__' or not owner.isidentifier() or not trigger.startswith(prefix):
+        return None
+    try:
+        call = ast.parse(trigger[len(prefix):].removesuffix('.'), mode='eval').body
+        if (isinstance(call, ast.Call) and not call.args and not call.keywords
+                and isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name)
+                and call.func.attr.isidentifier() and not call.func.attr.startswith('__')):
+            return owner + '.' + call.func.attr
+    except (ValueError, SyntaxError, RecursionError):
+        pass
+    return None
+
+
 def authenticated_sources(tools, path=None, ids=None):
     view=getattr(tools,'evidence_view',None)
     if view is None:return []
@@ -240,6 +257,11 @@ def prepare(hyp,lead,assessment,tools,bundle,questions,resolved,*,admission=None
         obligation('expectation_authority','unresolved',required=False,reason='source_inference_is_not_authoritative_requirement')
     obligation('trigger_and_expected_outcome','unresolved',reason='semantic_interpretation_required')
     obligation('introduced_behavior','unresolved',reason='BASE_HEAD_attribution_required')
+    target = consumer_target(hyp.symbol, lead.trigger)
+    if target:
+        row['consumer_target'] = target
+        obligation('consumer_source', 'unresolved', side='head', scope='complete_consumer_operation',
+                   reason='exact_downstream_source_must_be_delivered')
     from core.intelligence.call_binding import binding_facts
     facts=binding_facts(observations,sid,view=getattr(tools,'evidence_view',None)) if snapshot else []
     relevant=[f for f in facts if f.get('status')=='resolved' and
@@ -358,7 +380,8 @@ def packet(row):
 def _candidate_blockers(row):
     return [o for o in row['obligations'] if o['required'] and o.get('validation_stage', 'candidate') == 'candidate'
         and (o['status'] in {'unavailable', 'ambiguous', 'clipped', 'deferred', 'unsupported', 'conflicting'}
-             or (o['role'].startswith(('relationship:', 'evidence:')) and o['status'] != 'satisfied'))
+             or ((o['role'] == 'consumer_source' or o['role'].startswith(('relationship:', 'evidence:')))
+                 and o['status'] != 'satisfied'))
     ]
 
 
@@ -421,6 +444,50 @@ def delivered_roles(row,tools,*,prompt_sha256=None):
         if q:
             ob.setdefault('resolution_attempts', []).append({'action':'inspect_role_delivery',
                 'status':ob['status'], 'reason':ob.get('reason', ''), 'question_id':q.get('id', ob['role'].split(':', 1)[1])})
+
+
+def inspect_consumer_delivery(row, tools, package):
+    """Require exact current-request consumer bytes; acquisition alone is insufficient."""
+    target = row.get('consumer_target')
+    if not target:
+        return
+    from core.intelligence.python_symbols import definitions_by_name
+    view = tools.evidence_view
+    path = next(o['path'] for o in row['obligations'] if o['role'] == 'consumer_source')
+    sources = [o for o in authenticated_sources(tools, path) if o.status == 'success' and o.scope == 'file']
+    contracts = {}
+    declarations = {}
+    for side in ('base', 'head'):
+        whole = [o for o in sources if o.revision_side == side]
+        if len(whole) != 1:
+            return
+        try:
+            tree = ast.parse(whole[0].text)
+            definitions, _ = definitions_by_name(tree)
+            matches = definitions.get(target, ())
+            owner = definitions.get(target.rpartition('.')[0], ())
+            if len(matches) != 1 or not isinstance(matches[0], ast.FunctionDef) or len(owner) != 1:
+                return
+            node = matches[0]
+            declarations[side] = (node.lineno, node.end_lineno)
+            contracts[side] = ast.get_docstring(owner[0]) or ''
+        except (SyntaxError, ValueError, RecursionError, TypeError):
+            return
+    candidates = list(package.get('context_observations', ()))
+    candidates.extend(entry['result']['observation'] for entry in package.get('source_results', ())
+                      if entry.get('result', {}).get('observation'))
+    first, last = declarations['head']
+    for raw in candidates:
+        obs = view.observations.get(raw.get('id'))
+        if (obs and obs.model_dump(mode='json') == raw and obs.path == path and obs.revision_side == 'head'
+                and obs.start_line <= first <= last <= obs.end_line and view.authenticate(obs, (path,))):
+            obligation = next(o for o in row['obligations'] if o['role'] == 'consumer_source')
+            obligation.update(status='satisfied', observation_refs=[obs.id], reason='exact_current_request_source')
+            row['consumer_delivery'] = {'observation_id': obs.id, 'range': [first, last],
+                                        'runtime_dispatch': 'unestablished'}
+            if contracts['base'] == contracts['head']:
+                row['consumer_contract'] = contracts['head']
+            return
 
 
 def inspect_guard(row,hyp,lead,tools,head_code):
