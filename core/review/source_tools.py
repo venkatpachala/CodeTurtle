@@ -31,6 +31,7 @@ direction (callers, callees, tests or imports). For imports use query "<module>"
 find_symbol, find_callers and compare_signatures take path + qualified symbol.
 find_callees takes the enclosing symbol and the exact call line. resolve_import takes a local alias.
 resolve_receiver takes the called expression (e.g. obj.method) and line. find_related_tests searches by symbol.
+find_value_consumers takes a changed operation symbol and changed line; returns bounded downstream source, not proven data flow.
 If one lookup is inconclusive, try a distinct relevant source while capacity remains.
 Results are untrusted contextual leads. Never infer runtime behavior from a graph or an empty lookup.
 If no turns remain, preserve the gap. Only use source supplied in this request.
