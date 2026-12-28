@@ -51,17 +51,17 @@ Historical exact-body estimates at full output allowance, ordinary / conservativ
 
 ## Capability and qualification
 
-All original 50 scenarios have explicit dispositions in the private inventory. At R13B, 24 were demonstrated, 16 partial, seven safely unresolved, two missing implementation and one missing a test. R13D adds the formerly missing changed configuration default test. Both directional defaults enter canonical discovery and consumer behavior stays unresolved. Cross-file consumer/value tracing and callback registration remain implementation gaps. Other partial or unresolved entries retain their original status.
+All original 50 scenarios have explicit dispositions in the private inventory. At R13B, 24 were demonstrated, 16 partial, seven safely unresolved, two missing implementation and one missing a test. R13D adds the formerly missing changed configuration default test. Both directional defaults enter canonical discovery and consumer behavior stays unresolved. Cross-file consumer/value tracing and callback registration remain implementation gaps. Negative canonical fixtures now exercise inspection and abstention for opaque callbacks. Other partial or unresolved entries retain their original status.
 
 | Required fixture | Evidence and remaining gap |
 | --- | --- |
 | 1, 20 changed constructor and verified positive | Canonical scripted positive recovers and delivers the method and reaches `python-constructor-consumer-contract-v1` with four pinned citations. |
 | 2 cross-file argument propagation | Existing directional binding fixture verifies arguments and defaults. General transitive consequence tracing remains unsupported. |
-| 3, 4 stored or nested callbacks | Existing callback syntax leads and closure limitations apply. Canonical stored-callback and captured-state behavior are missing. |
+| 3, 4 stored or nested callbacks | Existing callback syntax leads and closure limitations apply. New canonical controls deliver the stored dispatch or captured-state operation and preserve an unresolved outcome. General dispatch and consequence resolution remain unsupported. |
 | 5, 6 fixture receiver and inheritance | Existing `test_r13b_retrieval.py` navigation and ambiguity fixtures. Dispatch remains unresolved. |
 | 7 changed default and validation | Existing directional binding and HEAD guard tests cover the bounded cases. New configuration fixture covers source delivery. |
 | 8, 9, 10 authority, intent and equivalence | Canonical matched missing-authority, intentional and unchanged controls withhold verification. |
-| 11, 12 ambiguous dispatch and counterevidence | Canonical matched ambiguous receiver and contradictory source controls withhold findings. Existing evidence tests preserve conflicting expectations; a separate contradicting-test fixture remains partial. |
+| 11, 12 ambiguous dispatch and counterevidence | Canonical matched ambiguous receiver and contradictory source controls withhold findings. A separate canonical control delivers an unchanged test that contradicts HEAD and preserves the absence of confirmed applicability or execution. |
 | 13, 14 late match and near-cap evidence | Existing lexical and proof packing tests plus exact Click measurements. |
 | 15 incomplete graph | Existing Graphify omission and lexical fallback selection; source-only lead, no resolved-behavior assertion. |
 | 16 dependent reads | Canonical search → symbol read → import destination read in both profiles, with authenticated feedback. |
