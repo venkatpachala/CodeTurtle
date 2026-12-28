@@ -106,3 +106,27 @@ def test_contract_is_directional_and_duplicate_owner_abstains():
     assert changed_value_seeds(duplicate, 'configure', [2, 5]) == ()
     with pytest.raises(GraphUnavailable):
         changed_value_seeds(tree, 'configure', [2], deadline=0)
+
+
+@pytest.mark.parametrize('binding', [
+    'import replacement as option', 'from replacement import option',
+    'def option():\n    return "different"', 'class option:\n    pass',
+])
+def test_direct_name_binding_stops_local_to_attribute_projection(binding):
+    source = ('class Config:\n    def initialize(self):\n        option = "changed"\n'
+              + ''.join('        ' + line + '\n' for line in binding.splitlines())
+              + '        self.mode = option\n    def consume(self):\n        return self.mode\n')
+    tree = ast.parse(source)
+    seeds = changed_value_seeds(tree, 'Config.initialize', [3])
+    assert [(seed.name, seed.kind) for seed in seeds] == [('option', 'local')]
+    assert consumer_leads(tree, 'Config.initialize', seeds) == ()
+
+
+def test_late_consumer_reports_operation_limit_instead_of_no_consumer():
+    source = ('class Config:\n    def initialize(self):\n        self.mode = "changed"\n'
+              + ''.join(f'    def irrelevant_{i}(self):\n        return {i}\n' for i in range(32))
+              + '    def consume(self):\n        return self.mode\n')
+    tree = ast.parse(source)
+    seeds = changed_value_seeds(tree, 'Config.initialize', [3])
+    with pytest.raises(GraphUnavailable, match='value_navigation_operation_limit'):
+        consumer_leads(tree, 'Config.initialize', seeds)

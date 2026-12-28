@@ -27,3 +27,14 @@ def other():
     if limit > 1:
         assert hits[1] == 11
     assert len(hits) <= limit
+
+
+def test_nested_operations_keep_distinct_match_priority(tmp_path):
+    client = ('from app import render\ndef outer():\n'
+              '    def first():\n        render(1)\n        render(2)\n'
+              '    def second():\n        render(3)\n    return first, second\n')
+    _, _, _, tools, _ = setup_case(tmp_path, extras={'client.py': client})
+    index = tools.impact._lexical_index('head')
+    index.matches_per_file = 3
+    hits = [hit['line'] for hit in index.search('render')['matches'] if hit['path'] == 'client.py']
+    assert hits[:2] == [4, 7]

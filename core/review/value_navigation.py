@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from itertools import islice
 
 from core.intelligence.python_symbols import DEFINITION, FUNCTION, definitions_by_name, first_line
-from core.repository_knowledge.graph_artifacts import check_deadline
+from core.repository_knowledge.graph_artifacts import GraphUnavailable, check_deadline
 
 
 _SCOPE_BOUNDARIES = (*DEFINITION, ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
@@ -171,11 +171,23 @@ def _local_reads(seed, operation, rows, parents):
     def matches(node):
         return isinstance(node, ast.Name) and node.id == seed.name
 
-    next_store = min((node.lineno for node, parent in rows if matches(node)
+    stores = [node.lineno for node, parent in rows if matches(node)
                       and isinstance(node.ctx, (ast.Store, ast.Del))
                       and isinstance(parent, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Delete))
                       and parents.get(parent) is operation
-                      and node.lineno > seed.source_end_line), default=float('inf'))
+                      and node.lineno > seed.source_end_line]
+    for statement in operation.body:
+        if statement.lineno <= seed.source_end_line:
+            continue
+        if isinstance(statement, (ast.Import, ast.ImportFrom)):
+            if any((alias.asname or (alias.name.split('.')[0] if isinstance(statement, ast.Import)
+                                    else alias.name)) == seed.name or alias.name == '*'
+                   for alias in statement.names):
+                stores.append(statement.lineno)
+        elif isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if statement.name == seed.name:
+                stores.append(statement.lineno)
+    next_store = min(stores, default=float('inf'))
     return (node for node, _ in rows if matches(node) and isinstance(node.ctx, ast.Load)
             and seed.source_end_line < node.lineno < next_store)
 
@@ -217,15 +229,17 @@ def consumer_leads(tree, symbol, seeds, *, deadline=None):
         return ()
     owner = _owner(definitions, symbol)
     targets = [(symbol, operation)]
+    operations_omitted = False
     if owner is not None and any(seed.kind == 'receiver_attribute' for seed in seeds):
         prefix = symbol.rpartition('.')[0]
         for node in owner.body:
-            if len(targets) >= _MAX_OPERATIONS:
-                break
             check_deadline(deadline)
             if isinstance(node, FUNCTION) and node is not operation:
                 name = prefix + '.' + node.name
                 if _function(definitions, name) is node:
+                    if len(targets) >= _MAX_OPERATIONS:
+                        operations_omitted = True
+                        break
                     targets.append((name, node))
     leads = []
     for name, target in targets:
@@ -250,4 +264,6 @@ def consumer_leads(tree, symbol, seeds, *, deadline=None):
                 use, line = best
                 leads.append(ConsumerLead(name, first_line(target), target.end_lineno, line, seed, use))
     leads.sort(key=lambda lead: (lead.symbol == symbol, _USE_ORDER[lead.use], lead.start_line, lead.seed.anchor))
+    if not leads and operations_omitted:
+        raise GraphUnavailable('value_navigation_operation_limit')
     return tuple(leads[:_MAX_LEADS])

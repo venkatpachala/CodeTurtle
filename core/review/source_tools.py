@@ -364,7 +364,8 @@ def _explore(tools, request, retrieval, calls, review_budget, origin, question, 
     except GraphUnavailable as exc:
         reason = str(exc)
         result = {"status": "unavailable", "error": reason if reason in
-                  {"retrieval_deadline", "side_inventory_unavailable"} else "source_lookup_failed"}
+                  {"retrieval_deadline", "side_inventory_unavailable", "value_navigation_operation_limit"}
+                  else "source_lookup_failed"}
     except (InputError, OSError, ValueError, UnicodeError, RecursionError, SyntaxError):
         result = {"status": "unavailable", "error": "source_lookup_failed"}
     if record["attempted"] and "executed" not in lifecycle.states:

@@ -65,14 +65,20 @@ def test_role_delivery_cannot_satisfy_another_claim(tmp_path):
         assert obligation['status'] == expected
 
 
-def test_changed_value_consumer_is_delivered_in_semantic_proof(tmp_path):
+@pytest.mark.parametrize('expanded_budget', [False, True])
+def test_changed_value_consumer_is_delivered_in_semantic_proof(tmp_path, expanded_budget):
     before = ('class Formatter:\n    def __init__(self):\n        self.mode = "plain"\n'
               '\n    def serialize(self):\n        if self.mode == "plain":\n'
               '            return "source"\n        return "encoded"\n')
     provider, snapshot, bundle, tools, _ = setup_case(tmp_path, before,
                                                 before.replace('mode = "plain"', 'mode = "compact"'), {})
     tools.evidence_view = EvidenceView(provider, snapshot)
-    tools.impact.budget.ceilings = (64, 256, 500000, 4)
+    if expanded_budget:
+        tools.impact.budget.ceilings = (64, 256, 500000, 4)
+    else:
+        from config import settings
+        from core.repository_knowledge.retrieval_profile import development_budget
+        tools.impact.budget = development_budget(settings)
     packets = []
 
     def complete(prompt):
