@@ -522,13 +522,19 @@ class FindingVerificationRecord(DomainRecord):
                 from core.verification.constructor_consumer_contract import (
                     RULE_ID as expected_rule, verify_constructor_consumer as verifier,
                 )
+            elif self.source_rule_id == 'python-default-consumer-contract-v1':
+                from core.verification.default_consumer_contract import (
+                    RULE_ID as expected_rule, verify_default_consumer as verifier,
+                )
             replay_candidate = Candidate(bundle_id="source-recheck", **self.claim.model_dump(mode="json"))
-            if self.source_rule_id == 'python-constructor-consumer-contract-v1':
+            if self.source_rule_id in {'python-constructor-consumer-contract-v1',
+                                       'python-default-consumer-contract-v1'}:
                 anchors = [citation.start_line for citation in self.decision.supporting_citations
                            if citation.validate_against(permitted).revision_side == 'head'
+                           and citation.validate_against(permitted).path == self.claim.file
                            and citation.quote == self.claim.existing_code]
                 if len(anchors) != 1:
-                    raise ValueError('constructor-consumer claim needs one exact changed assignment citation')
+                    raise ValueError('consumer claim needs one exact changed origin citation')
                 replay_candidate.start_line = anchors[0]
             checked = verifier(replay_candidate, tuple(permitted.values()))
             if self.source_rule_id != expected_rule or checked is None or checked != self.decision:

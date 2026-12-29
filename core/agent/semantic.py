@@ -851,6 +851,13 @@ def run_semantic(agent, bundle, tools):
                 disposition="source_supported" if head_code else "unresolved")
             investigation.delivered_roles(ledger,tools,prompt_sha256=proof_prompt_sha256)
             investigation.inspect_consumer_delivery(ledger, tools, delivered_proof_package or {})
+            default_consumer = None
+            if head_code is not None and proof.head.kind == 'return_value':
+                default_consumer = investigation.inspect_default_delivery(
+                    ledger, tools, hyp, lead, delivered_proof_package or {})
+            if ledger.get('default_consumer_required') and default_consumer is None:
+                ledger['default_consumer_gate'] = 'authenticated_cross_file_transition_unavailable'
+                head_code = None
             disposition=investigation.conclude(ledger,proof,typed,spans=spans,validated_support=head_code is not None)
             if hyp.id not in correction_parents:
                 corrected = investigation.corrected_expected_outcome(ledger, proof, lead)
@@ -894,15 +901,21 @@ def run_semantic(agent, bundle, tools):
                     if not ledger['requirement'] and provenance and provenance['base']['contract'] == provenance['head']['contract']:
                         invariant = provenance['base']['contract'] or invariant
                 execution_path = [hyp.symbol]
+                evidence_context = hyp.evidence_context
                 if ledger.get('consumer_delivery'):
                     execution_path.append(ledger['consumer_target'])
                     invariant = ledger.get('consumer_contract') or invariant
+                elif default_consumer is not None:
+                    consumer, evidence_context, candidate_line, head_code = default_consumer
+                    execution_path.append(consumer)
+                    if not ledger['requirement']:
+                        invariant = f'Compatibility contract: {trigger} returns {lead.expected.value}.'
                 candidates.append(Candidate(bundle_id=bundle.id,file=hyp.file,symbol=hyp.symbol,
                     start_line=candidate_line,title=title,
                     claim=claim,
                     existing_code=head_code,invariant=invariant,violating_condition=trigger,
                     expected=lead.expected.value,actual=proof.head.value,execution_path=execution_path,
-                    evidence=[hyp.file],evidence_paths=[hyp.file],hypothesis_id=hyp.id,source="agent",kind="defect",confidence=0.5, evidence_context=hyp.evidence_context))
+                    evidence=[hyp.file],evidence_paths=[hyp.file],hypothesis_id=hyp.id,source="agent",kind="defect",confidence=0.5, evidence_context=evidence_context))
             record.update(status="completed",conclusion=proof.conclusion)
             record['assessment']=ledger['assessment']
             if record["attempts"]:

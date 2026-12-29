@@ -158,7 +158,10 @@ def render_review_report(result,*,finding_id=None):
     if result.schema_version!='2.6':lines.append('Historical artifact: unqualified provenance; revalidation required.')
     for stage in result.health.stages:
         if stage.status!='succeeded':lines.append(f"- {stage.stage}: {stage.status} ({stage.code})")
-    for item in result.unresolved:lines.append(f"- Unresolved obligation [{item.get('stage','analysis')}]: {item.get('reason','unknown')}")
+    for item in result.unresolved:
+        path = item.get('file')
+        location = f" in `{path}`" if path else ""
+        lines.append(f"- Unresolved obligation [{item.get('stage', 'analysis')}]{location}: {item.get('reason', 'unknown')}")
     for run in result.agent_runs:
         for proof in run.get('proof_runs',()):
             investigation=proof.get('investigation',{})

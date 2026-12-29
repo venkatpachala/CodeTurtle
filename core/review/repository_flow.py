@@ -1,0 +1,290 @@
+"""Bounded source navigation for straight-line values and cross-file consumers."""
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass
+
+from core.intelligence.call_binding import BindingUnsupported, _arrange, select_callable_from_tree
+from core.intelligence.python_symbols import FUNCTION, first_line
+from core.repository_knowledge.graph_artifacts import check_deadline
+from core.repository_knowledge.python_index import PythonFile
+from core.review.context_selection import _call_name
+from core.review.default_flow import _defaults
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    file: PythonFile
+    name: str
+    operation: ast.AST
+    line: int
+
+
+def _location(endpoint, node):
+    source = endpoint.file.source
+    return dict(path=source.path, symbol=endpoint.name, revision_sha=source.revision_sha,
+                file_sha256=source.content_sha256, line=node.lineno, end_line=node.end_lineno,
+                column=node.col_offset, end_column=node.end_col_offset)
+
+
+def _reads(expression, names, receiver, attribute):
+    """Return a direct syntactic dependency only for supported value expressions."""
+    if isinstance(expression, ast.Name):
+        return expression.id in names
+    if isinstance(expression, ast.Attribute):
+        return (attribute is not None and expression.attr == attribute and isinstance(expression.value, ast.Name)
+                and expression.value.id == receiver)
+    if isinstance(expression, ast.IfExp):
+        return any(_reads(branch, names, receiver, attribute) for branch in (expression.body, expression.orelse))
+    if isinstance(expression, (ast.BinOp, ast.UnaryOp, ast.Compare, ast.Tuple, ast.List, ast.Subscript)):
+        return any(_reads(child, names, receiver, attribute) for child in ast.iter_child_nodes(expression))
+    return False
+
+
+def _direct_body(operation):
+    body = operation.body[1:] if ast.get_docstring(operation, clean=False) is not None else operation.body
+    if len(body) > 32 or not all(isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.Return)) for stmt in body):
+        return ()
+    for position, statement in enumerate(body):
+        if isinstance(statement, ast.Return):
+            return body[:position + 1]
+    return body
+
+
+def _forward(index, endpoint, names, *, receiver=None, attribute=None, source_statement=None, deadline=None, visited=()):
+    """Follow at most two additional calls. Unresolved calls remain visible as reads."""
+    edges = []
+    names = set(names)
+    file, operation = endpoint.file, endpoint.operation
+    for statement in _direct_body(operation):
+        check_deadline(deadline)
+        expression = statement.value
+        if expression is None:
+            continue
+        if isinstance(statement, ast.Return):
+            targets = ()
+        else:
+            targets = statement.targets if isinstance(statement, ast.Assign) else (statement.target,)
+            if any(not isinstance(target, ast.Name) or target.id == receiver for target in targets):
+                return ()
+        seeded = statement is source_statement
+        reads = _reads(expression, names, receiver, attribute)
+        if isinstance(expression, ast.Call) and len(visited) < 2:
+            arguments = [*expression.args, *(kw.value for kw in expression.keywords)]
+            forwarded = [argument for argument in arguments if _reads(argument, names, receiver, attribute)]
+            if forwarded:
+                call_name = _call_name(expression.func)
+                resolved = index.resolve_import(file, call_name, deadline, operation=operation)
+                if resolved is not None:
+                    target_file, name = resolved
+                    key = (target_file.source.path, name)
+                    if key not in visited and key != (file.source.path, endpoint.name):
+                        try:
+                            target = select_callable_from_tree(target_file.syntax.tree, name).node
+                            shape = _arrange(target.args, expression)
+                        except BindingUnsupported:
+                            break
+                        parameters = {param for param, expr in shape.expressions.items()
+                                      if expr in forwarded and shape.origins[param].kind in {'keyword', 'positional'}}
+                        if parameters:
+                            next_endpoint = Endpoint(target_file, name, target, target.lineno)
+                            continuation = _forward(index, next_endpoint, parameters, deadline=deadline,
+                                visited=(*visited, (file.source.path, endpoint.name)))
+                            if continuation:
+                                edges.append((next_endpoint, dict(kind='argument_binding',
+                                    source=_location(endpoint, expression),
+                                    destination=_location(next_endpoint, target),
+                                    parameters=sorted(parameters)), continuation))
+        for target in targets:
+            if seeded or reads:
+                names.add(target.id)
+            else:
+                names.discard(target.id)
+        if isinstance(statement, ast.Return):
+            if reads:
+                edges.append((Endpoint(file, endpoint.name, operation, statement.lineno),
+                              dict(kind='return_use', source=_location(endpoint, expression)), ()))
+            break
+    return tuple(edges)
+
+
+def _deepest(edges):
+    if not edges:
+        return ()
+    paths = [(entry, *_deepest(entry[2])) for entry in edges]
+    return max(paths, key=len)
+
+
+def trace_forward(index, origin, name, changed, deadline, *, attribute_leads=()):
+    """Produce one directional path for a changed default, assignment, or receiver field."""
+    runtime, _ = origin.syntax.definitions
+    operations = runtime.get(name, ())
+    if len(operations) != 1 or not isinstance(operations[0], FUNCTION):
+        return None
+    operation = operations[0]
+    start = Endpoint(origin, name, operation, first_line(operation))
+    paths = []
+    if attribute_leads:
+        from core.review.value_navigation import _owner, _receiver
+
+        for lead in attribute_leads:
+            if lead.seed.kind != 'receiver_attribute':
+                continue
+            consumers = runtime.get(lead.symbol, ())
+            if len(consumers) != 1:
+                continue
+            consumer = consumers[0]
+            receiver = _receiver(consumer, _owner(runtime, lead.symbol), deadline=deadline)
+            if receiver is None:
+                continue
+            endpoint = Endpoint(origin, lead.symbol, consumer, lead.line)
+            chain = _deepest(_forward(index, endpoint, (), receiver=receiver,
+                                      attribute=lead.seed.name, deadline=deadline))
+            if chain and chain[0][1]['kind'] == 'argument_binding':
+                first_edge = dict(kind='receiver_attribute_read', path=origin.source.path,
+                                  revision_sha=origin.source.revision_sha, file_sha256=origin.source.content_sha256,
+                                  source_symbol=name, source_line=lead.seed.anchor, destination_symbol=lead.symbol,
+                                  destination_line=lead.line, attribute=lead.seed.name)
+                paths.append((chain, first_edge))
+    elif name.isidentifier():
+        from core.input.snapshot import SourceNotFound
+
+        opposite = 'base' if origin.source.side == 'head' else 'head'
+        try:
+            historical = index.read(origin.source.path, opposite, deadline=deadline, bounded=True)
+        except SourceNotFound:
+            return None
+        previous = historical.syntax.definitions[0].get(name, ())
+        if len(previous) != 1 or not isinstance(previous[0], FUNCTION):
+            return None
+        defaults, old_defaults = _defaults(operation), _defaults(previous[0])
+        names = {key for key, value in defaults.items() if key in old_defaults
+                 and any(value.lineno <= line <= value.end_lineno for line in changed)
+                 and ast.dump(value) != ast.dump(old_defaults[key])}
+        if names:
+            chain = _deepest(_forward(index, start, names, deadline=deadline))
+            if chain:
+                paths.append((chain, dict(kind='changed_default', parameters=sorted(names), path=origin.source.path,
+                                          revision_sha=origin.source.revision_sha, symbol=name)))
+        for stmt in _direct_body(operation):
+            if (not isinstance(stmt, (ast.Assign, ast.AnnAssign)) or stmt.value is None
+                    or not isinstance(stmt.value, ast.Constant)
+                    or not any(stmt.lineno <= line <= stmt.end_lineno for line in changed)):
+                continue
+            chain = _deepest(_forward(index, start, (), source_statement=stmt, deadline=deadline))
+            if chain:
+                paths.append((chain, dict(kind='changed_assignment', source=_location(start, stmt))))
+    if not paths:
+        return None
+    chain, first_edge = max(paths, key=lambda pair: len(pair[0]))
+    if not any(edge['kind'] == 'argument_binding' for _, edge, _ in chain):
+        return None
+    endpoint = chain[-1][0]
+    return endpoint.file.source, endpoint.operation, dict(
+        origin_path=origin.source.path, origin_symbol=name, symbol=endpoint.name, line=endpoint.line,
+        path=[first_edge, *(edge for _, edge, _ in chain)], runtime_dispatch='unestablished',
+        assumptions=['ordinary_import_binding', 'straight_line_operations',
+                     'conditional_expression_paths_unestablished',
+                     {'changed_default': 'origin_argument_omitted',
+                      'receiver_attribute_read': 'same_receiver_and_no_intervening_attribute_write',
+                      'changed_assignment': 'reaches_changed_assignment'}[first_edge['kind']]],
+    )
+
+
+def trace_return(index, origin, name, changed, deadline):
+    """Locate uses of an edited direct return in unchanged or updated callers."""
+    runtime, _ = origin.syntax.definitions
+    operations = runtime.get(name, ())
+    if len(operations) != 1 or not isinstance(operations[0], FUNCTION):
+        return None
+    operation = operations[0]
+    body = _direct_body(operation)
+    if not body or not isinstance(body[-1], ast.Return):
+        return None
+    returned = body[-1]
+    if not any(returned.lineno <= line <= returned.end_lineno for line in changed):
+        return None
+    callers, omitted = index.callers(origin.source.path, name, origin.source.side, deadline, direct_values=True)
+    for reference in callers:
+        caller = index.read(reference.source.path, reference.source.side, deadline=deadline, bounded=True)
+        matches = caller.syntax.definitions[0].get(reference.scope, ())
+        if len(matches) != 1 or not isinstance(matches[0], FUNCTION):
+            continue
+        target = matches[0]
+        for statement in _direct_body(target):
+            call = statement.value
+            if not isinstance(call, ast.Call) or (call.lineno, call.col_offset) != (reference.line, reference.column):
+                continue
+            endpoint = Endpoint(caller, reference.scope, target, reference.line)
+            edge = dict(kind='return_to_call_site',
+                        source=_location(Endpoint(origin, name, operation, returned.lineno), returned),
+                        destination=_location(endpoint, call))
+            continuation = _deepest(_forward(index, endpoint, (), source_statement=statement, deadline=deadline))
+            selected = continuation[-1][0] if continuation else endpoint
+            return selected.file.source, selected.operation, dict(
+                origin_path=origin.source.path, origin_symbol=name, symbol=selected.name,
+                line=selected.line, omitted=omitted, runtime_dispatch='unestablished',
+                assumptions=['ordinary_import_binding', 'conditional_expression_paths_unestablished'],
+                path=[edge, *(next_edge for _, next_edge, _ in continuation)],
+            )
+    return None
+
+
+def trace_origin(index, origin, query, line, deadline):
+    """Walk a local use back through its preceding definitions on one straight-line path."""
+    symbol, separator, name = query.rpartition('.')
+    matches = origin.syntax.definitions[0].get(symbol, ()) if separator else ()
+    if len(matches) != 1 or not isinstance(matches[0], FUNCTION):
+        return None
+    operation = matches[0]
+    body = _direct_body(operation)
+    uses = [stmt for stmt in body if stmt.value is not None
+            and stmt.lineno <= line <= stmt.end_lineno
+            and any(isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+                    and node.id == name for node in ast.walk(stmt.value))]
+    if len(uses) != 1:
+        return None
+    use = uses[0]
+    end = body.index(use)
+    endpoint = Endpoint(origin, symbol, operation, line)
+    edges = []
+    for position in range(end - 1, -1, -1):
+        check_deadline(deadline)
+        stmt = body[position]
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else (stmt.target,)
+        if any(not isinstance(target, ast.Name) for target in targets):
+            return None
+        if not any(target.id == name for target in targets):
+            continue
+        if stmt.value is None:
+            continue
+        edges.append(dict(kind='local_definition', source=_location(endpoint, stmt),
+                          destination=_location(endpoint, use), name=name))
+        if isinstance(stmt.value, ast.Name):
+            name, use = stmt.value.id, stmt
+            continue
+        if isinstance(stmt.value, ast.Call):
+            result = index.resolve_import(origin, _call_name(stmt.value.func), deadline, operation=operation)
+            if result is not None:
+                target, target_name = result
+                try:
+                    callee = select_callable_from_tree(target.syntax.tree, target_name).node
+                    _arrange(callee.args, stmt.value)
+                except BindingUnsupported:
+                    pass
+                else:
+                    callee_body = _direct_body(callee)
+                    if callee_body and isinstance(callee_body[-1], ast.Return):
+                        returned = callee_body[-1]
+                        source = Endpoint(target, target_name, callee, returned.lineno)
+                        edges.append(dict(kind='return_to_call_site', source=_location(source, returned),
+                                          destination=_location(endpoint, stmt.value)))
+                        return source, edges
+        return Endpoint(origin, symbol, operation, stmt.lineno), edges
+    args = operation.args
+    parameters = (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
+    parameter = next((arg for arg in parameters if arg is not None and arg.arg == name), None)
+    if parameter is not None:
+        edges.append(dict(kind='parameter_binding', source=_location(endpoint, parameter),
+                          destination=_location(endpoint, use), name=name))
+    return (Endpoint(origin, symbol, operation, parameter.lineno), edges) if parameter is not None else None

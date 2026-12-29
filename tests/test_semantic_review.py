@@ -93,7 +93,7 @@ def test_fix_assessment_never_becomes_defect_candidate():
     assert result.status == "VALID_EMPTY"
     assert not result.hypotheses and not result.candidates
     assert result.contract_assessments[0]["verification_level"] == "source_assessment_not_execution"
-    assert result.to_dict()["prompt_version"] == "semantic-contract-v14-iterative-investigation"
+    assert result.to_dict()["prompt_version"] == "semantic-contract-v15-repository-intelligence"
 
 
 def test_reported_missing_contract_evidence_prevents_merge_eligible_coverage():

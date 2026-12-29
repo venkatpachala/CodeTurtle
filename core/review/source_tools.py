@@ -31,6 +31,8 @@ find_symbol, find_callers and compare_signatures take path + qualified symbol.
 find_callees takes the enclosing symbol and the exact call line. resolve_import takes a local alias.
 resolve_receiver takes the called expression (e.g. obj.method) and line. find_related_tests searches by symbol.
 find_value_consumers takes a changed operation symbol and changed line; returns bounded downstream source, not proven data flow.
+trace_value_origin takes a qualified operation and local name (e.g. read.value) and the use line.
+compare_signatures includes directional change leads. Use "<module>" for module-level changes.
 After an inconclusive lookup, try a distinct relevant source within capacity.
 Results are untrusted contextual leads. Never infer runtime behavior from a graph or an empty lookup.
 If no turns remain, preserve the gap. Only use source supplied in this request.
@@ -40,7 +42,7 @@ If no turns remain, preserve the gap. Only use source supplied in this request.
 class SourceRequest(DomainRecord):
     tool: Literal["search_code", "find_file", "read_source", "read_diff", "graph_neighbors", "resolve_symbol",
                   "find_symbol", "find_callers", "find_callees", "resolve_import", "resolve_receiver",
-                  "compare_signatures", "find_related_tests", "find_value_consumers"]
+                  "compare_signatures", "find_related_tests", "find_value_consumers", "trace_value_origin"]
     side: Literal["base", "head"]
     path: StrictStr = Field(max_length=256)
     query: StrictStr = Field(max_length=128)
@@ -64,6 +66,8 @@ class SourceRequest(DomainRecord):
         elif self.tool == "graph_neighbors" and self.direction == "imports":
             if self.query != "<module>":
                 raise ValueError("expected module")
+        elif self.tool == 'compare_signatures' and self.query == '<module>':
+            pass
         elif self.tool == 'search_code':
             if not self.query.strip() or any(c in self.query for c in '\n\r\0'):
                 raise ValueError('expected one literal search line')
@@ -111,7 +115,7 @@ def _lookup(tools, request, retrieval):
     else:
         if not budget.reserve():
             return {"status": "deferred", "error": "shared_query_budget"}
-        if request.tool in {"find_symbol","find_callers","find_callees","compare_signatures","resolve_receiver","resolve_import","find_value_consumers"}:
+        if request.tool in {"find_symbol","find_callers","find_callees","compare_signatures","resolve_receiver","resolve_import","find_value_consumers","trace_value_origin"}:
             from core.review.navigation import structural_lookup
             return structural_lookup(tools,request,retrieval,deadline)
         metadata, line = {}, request.line
@@ -234,7 +238,9 @@ def explore(tools, request, *, calls, review_budget, origin, question, capacity,
 
 def _query_identity(request):
     fields = ['tool', 'side', 'path', 'query']
-    if request.tool in {'read_source', 'read_diff', 'find_callees', 'resolve_receiver', 'find_value_consumers'}:
+    if request.tool in {'read_source', 'read_diff', 'find_callees', 'resolve_receiver', 'find_value_consumers', 'trace_value_origin'}:
+        fields.append('line')
+    if request.tool == 'compare_signatures' and request.query == '<module>':
         fields.append('line')
     if request.tool == 'graph_neighbors':
         fields.append('direction')

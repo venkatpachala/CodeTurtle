@@ -450,11 +450,12 @@ def source_origins(result, path, first, last, relation):
                         'relationship': edge, 'semantic_status': 'navigation_lead'}
                 if item not in origins:
                     origins.append(item)
-        if ('lexical' in hit.get('origins', ())
-                and hit.get('path') == path and first <= hit.get('line', 0) <= last):
-            item = {'provider': 'lexical', 'semantic_status': 'navigation_lead'}
-            if item not in origins:
-                origins.append(item)
+        if hit.get('path') == path and first <= hit.get('line', 0) <= last:
+            for provider in ('lexical', 'native_python'):
+                if provider in hit.get('origins', ()):
+                    item = {'provider': provider, 'semantic_status': 'navigation_lead'}
+                    if item not in origins:
+                        origins.append(item)
     return origins[:16]
 
 
@@ -674,6 +675,25 @@ def _retrieve_questions(tools, questions):
                 result={**result,'matches':result.get('matches',[])+fallback.get('matches',[]),
                         'lexical_status':fallback.get('lexical_status'),'truncated':bool(result.get('truncated') or fallback.get('truncated'))}
                 candidates,sources=_role_candidates(tools,q,result,owner_tree,retrieval,deadline)
+            reexport_seed = any(hit.get('path', '').endswith('/__init__.py')
+                                for hit in result.get('matches', ()))
+            if (native and q.relation == 'callers' and q.symbol.isidentifier() and not candidates
+                    and reexport_seed and budget.queries < budget.max_queries - 1 and budget.reserve()):
+                with budget.active('retrieval'):
+                    references, omitted = retrieval.python_index.callers(q.path, q.symbol, q.side, budget.deadline())
+                result['truncated'] |= omitted
+                for ref in references:
+                    path = ref.source.path
+                    sources[path] = ref.source
+                    candidates.append((path, ref.first, ref.last))
+                    result.setdefault('matches', []).append({'path': path, 'line': ref.line,
+                                                             'origins': ['native_python']})
+                    result.setdefault('source_navigation', []).append({
+                        'path': path, 'side': q.side, 'owner': ref.scope, 'line': ref.line,
+                        'relation': 'explicit_import_call_site', 'runtime_dispatch': 'unestablished',
+                    })
+                record['native_lookup'] = {'status': 'located' if references else 'unresolved',
+                                           'omitted': omitted}
             record['lookup']={k:result.get(k) for k in ('graph_status','lexical_status','truncated','artifact_id','candidate_errors')}
             record['source_navigation']=result.get('source_navigation',[])
             record['lookup']['relationships']=[edge for hit in result.get('matches',[]) for edge in hit.get('relationships',[])]
@@ -729,7 +749,7 @@ def _retrieve_questions(tools, questions):
 
 def _request_fields(row):
     return {k: v for k, v in row.items() if k not in {'delivered_to', 'evidence_lifecycle', 'source_provenance',
-                                                   'candidate_selection', 'proof_delivery_receipts'}}
+                                                   'candidate_selection', 'proof_delivery_receipts', 'native_lookup'}}
 
 def packet_for_request(records, *, stage, remaining):
     """Only this task's selected evidence: retain it or emit an explicit omission."""

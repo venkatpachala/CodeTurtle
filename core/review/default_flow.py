@@ -5,12 +5,10 @@ from core.input.snapshot import SourceNotFound
 from core.intelligence.call_binding import (
     BindingUnsupported,
     _arrange,
-    _explicit_member_write,
-    _scope_binds,
     select_callable_from_tree,
 )
 from core.repository_knowledge.graph_artifacts import check_deadline
-from core.review.context_selection import _call_name, _imports, _module, _shadowed
+from core.review.context_selection import _call_name
 
 
 def _defaults(operation):
@@ -35,39 +33,12 @@ def _return_expression(operation):
     return None
 
 
-def _explicit_import(tree, path, call_name, operation):
-    root, *members = call_name.split('.')
-    imports = _imports(tree, path)
-    if not root or len(members) > 1 or not imports.get(root, (None, None))[0] or _shadowed(operation, root):
-        return False
-    declarations = [
-        statement for statement in tree.body
-        if isinstance(statement, (ast.Import, ast.ImportFrom))
-        and any((alias.asname or alias.name.split('.')[0]) == root for alias in statement.names)
-    ]
-    if len(declarations) != 1 or _scope_binds(tree.body, root, allowed=declarations):
-        return False
-    declaration = declarations[0]
-    if isinstance(declaration, ast.ImportFrom) and declaration.level:
-        package = _module(path) if path.endswith('/__init__.py') else _module(path).rpartition('.')[0]
-        if not package or declaration.level > len(package.split('.')):
-            return False
-    module, imported_member = imports[root]
-    member = members[0] if members else imported_member
-    return not any(
-        _explicit_member_write(tree, alias, member)
-        for alias, binding in imports.items() if binding == (module, '')
-    )
-
-
-def forwarded_default(tools, retrieval, origin, tree, paths, symbol, changed_lines, deadline):
+def forwarded_default(index, origin, symbol, changed_lines, deadline):
     """Return one source-backed continuation. Never assert dispatch or a call trigger."""
-    from core.review.navigation import destination, source_tree
-
-    if getattr(tools.provider, 'context_inventory_limited', False):
+    if getattr(index.provider, 'context_inventory_limited', False):
         return None
     try:
-        operation = select_callable_from_tree(tree, symbol).node
+        operation = select_callable_from_tree(origin.syntax.tree, symbol).node
         call = _return_expression(operation)
         if not isinstance(call, ast.Call):
             return None
@@ -82,26 +53,20 @@ def forwarded_default(tools, retrieval, origin, tree, paths, symbol, changed_lin
             return None
 
         check_deadline(deadline)
-        opposite = 'base' if origin.side == 'head' else 'head'
-        _, previous_tree = source_tree(tools, origin.path, opposite, syntax_cache=retrieval.python_syntax)
-        previous = _defaults(select_callable_from_tree(previous_tree, symbol).node)
+        opposite = 'base' if origin.source.side == 'head' else 'head'
+        previous_file = index.read(origin.source.path, opposite, deadline=deadline, bounded=True)
+        previous = _defaults(select_callable_from_tree(previous_file.syntax.tree, symbol).node)
         seeds = {name for name in seeds & previous.keys() if ast.dump(defaults[name]) != ast.dump(previous[name])}
         if not seeds:
             return None
 
-        call_name = _call_name(call.func)
-        if not _explicit_import(tree, origin.path, call_name, operation):
+        destination = index.resolve_import(origin, _call_name(call.func), deadline, operation=operation)
+        if destination is None:
             return None
-        targets = destination(tree, origin.path, call_name, paths)
-        if len(targets) != 1:
+        target_file, consumer = destination
+        if target_file.source.path == origin.source.path or not consumer.isidentifier():
             return None
-        path, consumer = targets[0]
-        if path == origin.path or not consumer.isidentifier():
-            return None
-
-        check_deadline(deadline)
-        source, target_tree = source_tree(tools, path, origin.side, syntax_cache=retrieval.python_syntax)
-        target = select_callable_from_tree(target_tree, consumer).node
+        target = select_callable_from_tree(target_file.syntax.tree, consumer).node
         returned = _return_expression(target)
         if returned is None:
             return None
@@ -125,8 +90,8 @@ def forwarded_default(tools, retrieval, origin, tree, paths, symbol, changed_lin
     if len(bindings) != 1:
         return None
     seed, parameter = bindings[0]
-    return source, target, dict(
-        origin_path=origin.path, origin_symbol=symbol, default_line=defaults[seed].lineno,
+    return target_file.source, target, dict(
+        origin_path=origin.source.path, origin_symbol=symbol, default_line=defaults[seed].lineno,
         call_line=call.lineno, forwarded_name=seed, symbol=consumer, parameter=parameter,
         line=returned.lineno, trigger_requirement='argument_omitted', runtime_dispatch='unestablished',
     )

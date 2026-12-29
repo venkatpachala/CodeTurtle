@@ -257,7 +257,15 @@ class SourceFindingVerifier:
                 return "UNCERTAIN"
             if self.provider is None or self.snapshot is None:
                 return "UNCERTAIN"
-            paths = tuple(dict.fromkeys((candidate.file, *self.context_paths(candidate, bundle))))
+            from core.verification.default_consumer_contract import (
+                RULE_ID as DEFAULT_RULE, target_path as default_consumer_path, verify_default_consumer,
+            )
+
+            default_path = default_consumer_path(candidate)
+            default_scope = (default_path and candidate.evidence_context is not None
+                             and default_path in candidate.evidence_context.required_paths)
+            default_paths = (default_path,) if default_scope else ()
+            paths = tuple(dict.fromkeys((candidate.file, *default_paths, *self.context_paths(candidate, bundle))))
             observations, gaps = collect_observations(self.provider, self.snapshot, paths, max_chars=10_000,
                 focus_symbols={candidate.file: candidate.symbol}, focus_lines={candidate.file: candidate.start_line})
             gaps += tuple(f"required HEAD context absent: {obs.path}" for obs in observations
@@ -288,6 +296,32 @@ class SourceFindingVerifier:
             conflicting_authority = any(
                 r['requirement']['acceptance_criterion'] != claim.invariant for r in authenticated
             )
+            if default_scope:
+                if conflicting_authority or resolved is None or any(
+                    not any(o.path == default_path and o.revision_side == side and o.status == 'success'
+                            and o.scope == 'file' for o in resolved.observations)
+                    for side in ('base', 'head')
+                ):
+                    reason = 'cross-file default claim requires authenticated consumer source on both revisions'
+                    return 'UNCERTAIN'
+                from core.repository_knowledge.python_index import SnapshotPythonIndex
+
+                deadline = self.budget.started + self.budget.max_wall_seconds
+                python_index = SnapshotPythonIndex(self.provider, self.snapshot)
+                module = default_path.removesuffix('.py')
+                if (getattr(self.provider, 'context_inventory_limited', False) or
+                        any(python_index.inventory(side, deadline)[1].get(module) != [default_path]
+                            for side in ('base', 'head'))):
+                    reason = 'cross-file default claim has ambiguous module resolution'
+                    return 'UNCERTAIN'
+                checked = verify_default_consumer(candidate, observations)
+                if checked is None:
+                    reason = 'cross-file default claim lacks a replayable transition and unchanged authority'
+                    return 'UNCERTAIN'
+                validate_finding_decision(checked, candidate, {o.id: o for o in observations}, gaps)
+                decision, verdict, status, reason = checked, 'supported', 'completed', checked.rationale
+                method, rule_id = 'source_rule', DEFAULT_RULE
+                return 'VERIFIED'
             method_decision = None if conflicting_authority else verify_method(candidate, observations)
             if method_decision is None and not conflicting_authority:
                 from core.verification.constructor_consumer_contract import (

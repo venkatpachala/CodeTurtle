@@ -1,6 +1,5 @@
 """Bounded syntax leads over pinned source. No imports or target execution."""
 import ast
-import hashlib
 from dataclasses import asdict
 
 from core.input.impact import context_path
@@ -8,26 +7,6 @@ from core.intelligence.python_symbols import definitions_by_name, FUNCTION, firs
 from core.review.context_selection import (_imports, _module, _call_name, _shadowed, _constructor_member,
                                            _role_candidates, ContextQuestion, capture_window, _function)
 from core.repository_knowledge.graph_artifacts import GraphUnavailable, inventory_paths, check_deadline
-
-
-def source_tree(tools, path, side, *, syntax_cache=None):
-    source = tools.provider.read(tools.snapshot, path, side)
-    if (source.path != path or source.side != side or source.snapshot_id != tools.snapshot.id
-            or source.revision_sha != tools.snapshot.revision(side)
-            or hashlib.sha256(source.content).hexdigest() != source.content_sha256):
-        raise ValueError('foreign source')
-    if syntax_cache is None:
-        return source, ast.parse(source.content.decode('utf-8'))
-    if len(source.content) > 64_000:
-        raise GraphUnavailable('value_navigation_source_limit')
-    key = source.content_sha256
-    if key not in syntax_cache:
-        tree = ast.parse(source.content.decode('utf-8'))
-        if len(syntax_cache) >= 16:
-            syntax_cache.popitem(last=False)
-        syntax_cache[key] = tree
-    syntax_cache.move_to_end(key)
-    return source, syntax_cache[key]
 
 
 def destination(tree, path, name, paths):
@@ -144,11 +123,13 @@ def dispatch_hints(tree):
 
 def structural_lookup(tools, request, retrieval, deadline):
     path, side, name = request.path, request.side, request.query
-    paths = inventory_paths(tools.provider, tools.snapshot, side)
+    index = retrieval.python_index
+    paths, _ = index.inventory(side, deadline)
     if path not in paths or not path.endswith('.py'):
         return dict(status='denied', error='outside_python_inventory')
-    syntax_cache = retrieval.python_syntax if request.tool == 'find_value_consumers' and name.isidentifier() else None
-    source, tree = source_tree(tools, path, side, syntax_cache=syntax_cache)
+    origin = index.read(path, side, deadline=deadline,
+                        bounded=request.tool == 'find_value_consumers' and name.isidentifier())
+    source, tree = origin.source, origin.syntax.tree
     meta = {'resolution':'syntactic_lead', 'runtime_dispatch':'unestablished'}
     uncertain = dict(status='unavailable', error='ambiguous_or_unsupported_binding',
                      hint='Search a specific import, assignment or consumer on this revision.')
@@ -162,17 +143,58 @@ def structural_lookup(tools, request, retrieval, deadline):
         result = retrieval._lexical_index(side).search(name)
         choices, sources = _role_candidates(tools,question,result,tree,retrieval,deadline)
         if not choices:
-            return uncertain | {'omitted':result.get('truncated',False)}
-        from core.change_units import unit_kind
-        quality = result.get('candidate_quality', {})
-        choices.sort(key=lambda c: (quality.get(c, 0), unit_kind(c[0]) == 'test',
-                                    c[0] in retrieval.changed))
-        path, first, last = choices[0]
-        source = sources[path]
-        meta.update(locations=choices[:6], omitted=len(choices)>6 or result.get('truncated',False),
-                    relationships=result.get('source_navigation',[])[:6])
-        if quality.get((path, first, last)):
-            meta['resolution'] = 'ambiguous_receiver_lead'
+            references, omitted = index.callers(path, name, side, deadline) if name.isidentifier() else ([], False)
+            if not references:
+                return uncertain | {'omitted': omitted or result.get('truncated', False)}
+            chosen = references[0]
+            source = chosen.source
+            path, first, last = source.path, chosen.first, chosen.last
+            meta.update(resolution='explicit_import_call_site', omitted=omitted or len(references) > 6,
+                        locations=[(ref.source.path, ref.first, ref.last) for ref in references[:6]],
+                        relationships=[dict(line=ref.line, scope=ref.scope, source_path=ref.source.path,
+                                            target_path=ref.target_path, target_symbol=ref.target_symbol,
+                                            runtime_dispatch='unestablished') for ref in references[:6]])
+        else:
+            from core.change_units import unit_kind
+            quality = result.get('candidate_quality', {})
+            choices.sort(key=lambda c: (quality.get(c, 0), unit_kind(c[0]) == 'test',
+                                        c[0] in retrieval.changed))
+            path, first, last = choices[0]
+            source = sources[path]
+            meta.update(locations=choices[:6], omitted=len(choices)>6 or result.get('truncated',False),
+                        relationships=result.get('source_navigation',[])[:6])
+            if quality.get((path, first, last)):
+                meta['resolution'] = 'ambiguous_receiver_lead'
+    elif request.tool == 'compare_signatures' and name == '<module>':
+        from core.intelligence.change_impact import operation_impact
+
+        if path not in retrieval.changed or getattr(tools.provider, 'context_inventory_limited', False):
+            return uncertain
+        other = 'base' if side == 'head' else 'head'
+        other_paths, _ = index.inventory(other, deadline)
+        pair = {side: tree, other: None}
+        revisions = {side: dict(sha=source.revision_sha, file_sha256=source.content_sha256)}
+        if path in other_paths:
+            opposite = index.read(path, other, deadline=deadline, bounded=True)
+            pair[other] = opposite.syntax.tree
+            revisions[other] = dict(sha=opposite.source.revision_sha, file_sha256=opposite.source.content_sha256)
+        size = len(source.content.splitlines())
+        if request.line > size:
+            return uncertain
+        first, last = max(1, request.line - 2), min(size, request.line + 2)
+        meta.update(resolution='module_impact_lead', revisions=revisions,
+                    change_impact=operation_impact(pair['base'], pair['head'],
+                                                   deadline_check=lambda: check_deadline(deadline)))
+    elif request.tool == 'trace_value_origin':
+        from core.review.repository_flow import trace_origin
+
+        found = trace_origin(index, origin, name, request.line, deadline)
+        if found is None:
+            return dict(status='unavailable', error='no_bounded_value_origin')
+        endpoint, edges = found
+        source = endpoint.file.source
+        path, first, last = source.path, first_line(endpoint.operation), endpoint.operation.end_lineno
+        meta.update(resolution='value_origin_lead', relationship=dict(path=edges, line=endpoint.line))
     elif request.tool == 'find_value_consumers':
         from core.review.context_selection import changed_lines
         from core.review.value_navigation import changed_value_seeds, consumer_leads
@@ -182,23 +204,35 @@ def structural_lookup(tools, request, retrieval, deadline):
                    for lines in [changed_lines(unit, tools.index)[side]] if request.line in lines]
         if len(changes) != 1:
             return dict(status='unavailable', error='ambiguous_or_missing_changed_anchor')
+        from core.review.repository_flow import trace_forward, trace_return
+
+        flow = None
+        resolution = 'value_flow_lead'
         if name.isidentifier():
             from core.review.default_flow import forwarded_default
 
-            flow = forwarded_default(tools, retrieval, source, tree, paths, name, changes[0], deadline)
-            if flow is None:
-                return dict(status='unavailable', error='no_bounded_downstream_consumer')
+            flow = forwarded_default(index, origin, name, changes[0], deadline)
+            if flow is not None:
+                resolution = 'default_argument_consumer_lead'
+            else:
+                flow = trace_forward(index, origin, name, changes[0], deadline)
+                if flow is None:
+                    flow = trace_return(index, origin, name, changes[0], deadline)
+        else:
+            seeds = changed_value_seeds(tree, name, changes[0], deadline=deadline)
+            leads = [lead for lead in consumer_leads(tree, name, seeds, deadline=deadline)
+                     if lead.symbol != name]
+            flow = trace_forward(index, origin, name, changes[0], deadline, attribute_leads=leads)
+        if flow is not None:
             source, node, relationship = flow
             path, first, last = source.path, first_line(node), node.end_lineno
             text = source.content.decode('utf-8').splitlines()
             if len('\n'.join(text[first-1:last])) > 700:
                 return dict(status='unavailable', error='source_clipped')
-            meta.update(resolution='default_argument_consumer_lead', relationship=relationship,
-                        complete_operation=True)
+            meta.update(resolution=resolution, relationship=relationship, complete_operation=True)
+        elif name.isidentifier():
+            return dict(status='unavailable', error='no_bounded_downstream_consumer')
         else:
-            seeds = changed_value_seeds(tree, name, changes[0], deadline=deadline)
-            leads = [lead for lead in consumer_leads(tree, name, seeds, deadline=deadline)
-                     if lead.symbol != name]
             if not leads:
                 return dict(status='unavailable', error='no_bounded_downstream_consumer')
             lines = source.content.decode('utf-8').splitlines()
@@ -248,54 +282,76 @@ def structural_lookup(tools, request, retrieval, deadline):
                 targets = [(p,n) for p,n in set(options)
                            if _constructor_member(calls[0],scope,tree,path,p,n)]
             else:
-                if request.tool=='resolve_import' and name.split('.')[0] not in _imports(tree,path):
-                    return uncertain
-                targets = destination(tree,path,name,paths)
-            if len(targets)!=1:
-                return uncertain | {'locations':sorted(targets)[:6]}
-            path,name=targets[0]
-            source,tree=source_tree(tools,path,side)
-            # Follow a single explicit re-export through a pinned package
-            # initializer. A second hop, duplicate destination or rebinding
-            # remains unavailable.
-            if (request.tool == 'resolve_import' and path.endswith('/__init__.py')
-                    and not _function(tree, name) and name.split('.')[0] in _imports(tree, path)):
-                exports = destination(tree, path, name, paths)
-                if len(exports) != 1 or exports[0][0] == path:
-                    return uncertain
-                check_deadline(deadline)
-                exported_path, exported_name = exports[0]
-                exported_source, exported_tree = source_tree(tools, exported_path, side)
-                if len(_function(exported_tree, exported_name)) != 1:
-                    return uncertain
-                meta['reexport'] = {'path': path, 'symbol': name, 'revision_sha': source.revision_sha}
-                path, name, source, tree = exported_path, exported_name, exported_source, exported_tree
-        runtime, declarations=definitions_by_name(tree)
-        if len(runtime.get(name,()))!=1:
-            return uncertain | {'locations':[(first_line(n),n.end_lineno) for n in runtime.get(name,())[:6]]}
-        node=runtime[name][0]
-        if request.tool == 'resolve_receiver':
-            classes=runtime.get(name.rpartition('.')[0],[])
-            if (len(classes)!=1 or not isinstance(classes[0],ast.ClassDef) or classes[0].decorator_list
-                    or classes[0].bases or classes[0].keywords or node.decorator_list or
-                    any(isinstance(x, FUNCTION) and x.name in {'__new__','__getattr__','__getattribute__'}
-                        for x in classes[0].body)):
+                imported = name.split('.')[0] in _imports(tree, path)
+                if imported or request.tool == 'resolve_import':
+                    resolved = index.resolve_import(origin, name, deadline,
+                                                    operation=owners[0] if request.tool == 'find_callees' else None,
+                                                    qualified=True)
+                    if resolved is None:
+                        return uncertain
+                    target, target_name = resolved
+                    if request.tool == 'resolve_import':
+                        initial = destination(tree, path, name, paths)
+                        if len(initial) == 1 and initial[0] != (target.source.path, target_name):
+                            meta['reexport'] = {'path': initial[0][0], 'symbol': initial[0][1],
+                                                'revision_sha': source.revision_sha}
+                    targets = [(target.source.path, target_name)]
+                else:
+                    targets = destination(tree, path, name, paths)
+            if len(targets) != 1:
+                return uncertain | {'locations': sorted(targets)[:6]}
+            path, name = targets[0]
+            origin = index.read(path, side, deadline=deadline)
+            source, tree = origin.source, origin.syntax.tree
+        runtime, declarations = origin.syntax.definitions
+        matches = runtime.get(name, ())
+        if not matches and request.tool == 'find_symbol':
+            _, sites = origin.syntax.binding_sites(name, deadline)
+            if not sites:
                 return uncertain
-        first,last=first_line(node),node.end_lineno
-        meta.update(identity=symbol_identity(tools.snapshot,source,name,node),
-                    declarations=[(first_line(n),n.end_lineno) for n in declarations.get(name,())[:12]],
-                    omitted=len(declarations.get(name,()))>12)
-        if request.tool=='compare_signatures':
-            other='base' if side=='head' else 'head'
-            if path not in inventory_paths(tools.provider,tools.snapshot,other):
-                return uncertain
-            opposite,other_tree=source_tree(tools,path,other)
-            nodes=_function(other_tree,name)
-            if len(nodes)!=1 or not isinstance(node,FUNCTION) or not isinstance(nodes[0],FUNCTION):
-                return uncertain
-            pair={side:node,other:nodes[0]}
-            meta.update(comparison=signature_delta(pair['base'],pair['head']),
-                        other_identity=symbol_identity(tools.snapshot,opposite,name,nodes[0]))
+            _, first_site = next((r for r in sites if r[0] in {'parameter', 'write', 'import'}), sites[0])
+            first = first_site.lineno
+            last = first_site.end_lineno
+            meta.update(resolution='lexical_scope_sites', omitted=len(sites) > 8,
+                        locations=[dict(kind=kind, line=site.lineno, end_line=site.end_lineno,
+                                        column=site.col_offset) for kind, site in sites[:8]])
+        elif len(matches) != 1:
+            return uncertain | {'locations': [(first_line(n), n.end_lineno) for n in matches[:6]]}
+        else:
+            node=runtime[name][0]
+            if request.tool == 'resolve_receiver':
+                classes=runtime.get(name.rpartition('.')[0],[])
+                if (len(classes)!=1 or not isinstance(classes[0],ast.ClassDef) or classes[0].decorator_list
+                        or classes[0].bases or classes[0].keywords or node.decorator_list or
+                        any(isinstance(x, FUNCTION) and x.name in {'__new__','__getattr__','__getattribute__'}
+                            for x in classes[0].body)):
+                    return uncertain
+            first,last=first_line(node),node.end_lineno
+            meta.update(identity=symbol_identity(tools.snapshot,source,name,node),
+                        declarations=[(first_line(n),n.end_lineno) for n in declarations.get(name,())[:12]],
+                        omitted=len(declarations.get(name,()))>12)
+            if request.tool == 'compare_signatures':
+                from core.intelligence.change_impact import operation_impact
+
+                other = 'base' if side == 'head' else 'head'
+                other_paths, _ = index.inventory(other, deadline)
+                complete = not getattr(tools.provider, 'context_inventory_limited', False)
+                if not isinstance(node, FUNCTION) or not complete:
+                    return uncertain
+                pair = {side: node, other: None}
+                if path in other_paths:
+                    other_file = index.read(path, other, deadline=deadline)
+                    nodes, stubs = other_file.syntax.definitions
+                    others = nodes.get(name, ())
+                    if (len(others) > 1 or (not others and name in stubs)
+                            or (others and not isinstance(others[0], FUNCTION))):
+                        return uncertain
+                    if others:
+                        pair[other] = others[0]
+                        meta.update(comparison=signature_delta(pair['base'], pair['head']),
+                                    other_identity=symbol_identity(tools.snapshot, other_file.source, name, others[0]))
+                meta['change_impact'] = operation_impact(pair['base'], pair['head'],
+                                                         deadline_check=lambda: check_deadline(deadline))
     check_deadline(deadline)
     obs,status=capture_window(tools,path,side,first,last,retrieval,source)
     if not obs or not tools.evidence_view.authenticate(obs,(path,)):
@@ -322,8 +378,9 @@ def impact_map(tools, questions, records):
                 try:
                     with retrieval.budget.active("retrieval"):
                         check_deadline(retrieval.budget.deadline())
-                        source, tree = source_tree(tools,path,side)
-                        runtime, stubs = definitions_by_name(tree)
+                        indexed = retrieval.python_index.read(path, side, deadline=retrieval.budget.deadline())
+                        source, tree = indexed.source, indexed.syntax.tree
+                        runtime, stubs = indexed.syntax.definitions
                         if len(runtime.get(name,())) != 1:
                             entry['omissions'][side] = 'operation_identity_unavailable'
                             continue

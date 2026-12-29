@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import ast
-from collections import Counter, OrderedDict, defaultdict
+from collections import Counter, defaultdict
 import copy
 from dataclasses import dataclass, field
 import hashlib
@@ -499,7 +499,9 @@ class SnapshotLeadRetrieval:
         self.navigation = {}
         self.roles = {}
         self.capture_cache = {}
-        self.python_syntax = OrderedDict()
+        from core.repository_knowledge.python_index import SnapshotPythonIndex
+
+        self.python_index = SnapshotPythonIndex(provider, snapshot, self.changed)
 
     def search(self, symbol, *, tests_only=False):
         try:

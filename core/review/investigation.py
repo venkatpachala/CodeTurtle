@@ -425,6 +425,8 @@ def recover_claim_context(tools, ledger, hypothesis, changes, *, calls, review_b
         recovery['attempts'].append({'tool_id': entry['id'], 'side': side,
                                     'status': outcome['status'], 'reason': outcome.get('error', '')})
         if outcome['status'] == 'captured':
+            if outcome.get('resolution') == 'default_argument_consumer_lead':
+                ledger['default_consumer_required'] = True
             recovery['stop_reason'] = 'one_contextual_consumer_captured'
             obligation['resolution_attempts'].append({'action': 'recover_downstream_source',
                 'status': 'available_uninspected', 'observation_id': outcome['observation']['id'],
@@ -493,6 +495,76 @@ def inspect_consumer_delivery(row, tools, package):
                 row['consumer_contract'] = contracts['head']
             return
 
+
+
+def inspect_default_delivery(row, tools, hyp, lead, package):
+    """Authorize a small verification capture only after exact consumer delivery."""
+    from core.intent.observations import collect_observations
+    from core.review.budget import BudgetExceeded
+    from core.review.evidence_transport import merge_contexts
+    from core.repository_knowledge.graph_artifacts import GraphUnavailable
+    from core.verification.default_consumer_contract import compare_default_consumer
+
+    if not hyp.symbol.isidentifier() or lead.trigger != f'{hyp.symbol}()' or lead.expected.kind != 'return_value':
+        return None
+    view = tools.evidence_view
+    for entry in package.get('source_results', ()):
+        result = entry.get('result', {})
+        if result.get('resolution') != 'default_argument_consumer_lead':
+            continue
+        relationship = result.get('relationship', {})
+        raw = result.get('observation', {})
+        obs = view.observations.get(raw.get('id'))
+        name = relationship.get('symbol', '')
+        if (obs is None or obs.model_dump(mode='json') != raw or obs.revision_side != 'head'
+                or relationship.get('origin_path') != hyp.file or relationship.get('origin_symbol') != hyp.symbol
+                or '/' in obs.path or not obs.path.endswith('.py') or not name.isidentifier()
+                or not view.authenticate(obs, (obs.path,))):
+            continue
+
+        module = obs.path.removesuffix('.py')
+        index = tools.impact.python_index
+        budget = tools.impact.budget
+        paths = (hyp.file, obs.path)
+        try:
+            with tools.impact._lock, budget.active('retrieval'):
+                if any(index.inventory(side, budget.deadline())[1].get(module) != [obs.path]
+                       for side in ('base', 'head')):
+                    return None
+                if not budget.reserve():
+                    return None
+                sources, gaps = collect_observations(tools.provider, tools.snapshot, paths,
+                    max_paths=2, max_chars=4000, max_lines=60, check_remaining=budget.remaining)
+                if gaps or any(o.status != 'success' or not view.authenticate(o, paths) for o in sources):
+                    return None
+                delivered_head = next(o for o in sources if o.path == obs.path and o.revision_side == 'head')
+                if delivered_head.file_sha256 != obs.file_sha256:
+                    return None
+                for source in sources:
+                    key = (source.snapshot_id, source.revision_side, source.path,
+                           source.start_line, source.end_line, source.file_sha256)
+                    if not budget.admit(key, len(source.text)):
+                        return None
+                facts = compare_default_consumer(sources, hyp.file, hyp.symbol, obs.path, name)
+                if facts is None:
+                    return None
+                view.register(sources)
+                tools.source_observations.update({source.id: source for source in sources})
+        except (BudgetExceeded, GraphUnavailable, StopIteration):
+            return None
+
+        line = facts['head']['line']
+        snippet = facts['head']['origin'].text.splitlines()[line - 1]
+        if tools.index.line_for_exact_snippet(hyp.file, line, snippet, added_only=True) is None:
+            return None
+        row['invocation_status'] = 'evaluated'
+        row['invocation'] = dict(symbol=hyp.symbol, inputs={},
+                                 **{side: facts[side]['outcome'] for side in ('base', 'head')})
+        row['default_consumer_delivery'] = dict(observation_id=obs.id, path=obs.path, symbol=name,
+                                               runtime_dispatch='bounded_direct_import')
+        context = view.context(paths, bundle_id=hyp.bundle_id, origin_id=hyp.id, observations=sources)
+        return f'{module}.{name}', merge_contexts(hyp.evidence_context, context), line, snippet
+    return None
 
 def inspect_guard(row,hyp,lead,tools,head_code):
     """Reuse the final verifier's narrow None-path predicate on exact HEAD bytes."""

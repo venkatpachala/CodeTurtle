@@ -114,6 +114,7 @@ def test_canonical_proof_receives_cross_file_consumer(tmp_path, monkeypatch, int
             pr_base_sha=snapshot.base_sha, pr_head_sha=snapshot.head_sha,
             full_diff=provider.diff(snapshot), files_changed=["app.py"]))
     run, = result.agent_runs
+    assert packets, run.get("exception")
     packet, = packets
     navigation, = [row for row in packet["source_results"] if row["request"]["tool"] == "find_value_consumers"]
     assert navigation["result"]["observation"]["text"].strip() == CONSUMER.strip()
@@ -121,7 +122,9 @@ def test_canonical_proof_receives_cross_file_consumer(tmp_path, monkeypatch, int
     assert any(call["id"] == navigation["id"] and call["delivered"] for call in run["tool_calls"])
     assert not result.product_findings
     assert not result.finding_verifications
-    assert "UNRESOLVED_HYPOTHESIS" in render_review_report(result)
+    report = render_review_report(result)
+    assert "UNRESOLVED_HYPOTHESIS" in report
+    assert any("Unresolved obligation" in row and "app.py" in row for row in report.splitlines())
 
 
 def test_unchanged_syntax_is_reused_without_reusing_directional_binding(tmp_path):
@@ -132,10 +135,10 @@ def test_unchanged_syntax_is_reused_without_reusing_directional_binding(tmp_path
         result = ask(tools, request("find_value_consumers", "app.py", "timeout", side, line=2))
         assert result["status"] == "captured"
         if side == "base":
-            consumer_tree = tools.impact.python_syntax[base.content_sha256]
+            consumer_tree = tools.impact.python_index.syntax[base.content_sha256]
         else:
-            assert tools.impact.python_syntax[base.content_sha256] is consumer_tree
-    assert len(tools.impact.python_syntax) == 3
+            assert tools.impact.python_index.syntax[base.content_sha256] is consumer_tree
+    assert len(tools.impact.python_index.syntax) == 3
 
     # The same origin bytes now reference a different consumer body.
     (tmp_path / "arithmetic.py").write_text("def apply(operand):\n    return 9\n")
@@ -148,3 +151,83 @@ def test_unchanged_syntax_is_reused_without_reusing_directional_binding(tmp_path
     separate.evidence_view = EvidenceView(provider, newer)
     result = ask(separate, request("find_value_consumers", "app.py", "timeout", line=2))
     assert result["status"] == "unavailable"
+
+
+@pytest.mark.parametrize('intentional', [False, True])
+def test_default_consumer_candidate_is_independently_replayed(tmp_path, monkeypatch, intentional):
+    from config import settings
+    from core.runtime.models import ReviewResult
+
+    monkeypatch.setattr(settings, 'retrieval_profile', 'lexical')
+    monkeypatch.setattr(settings, 'analysis_workers', 1)
+    before = BEFORE.replace('returns four.', 'returns 4.')
+    after = before.replace('value=2', 'value=3')
+    if intentional:
+        after = after.replace('Compatibility contract: timeout() returns 4.', 'Intentional compatibility change: returns 5.')
+    provider, snapshot, _, _, _ = setup_case(tmp_path, before, after, {
+        'arithmetic.py': CONSUMER.replace('operand * 2', 'operand + 2'),
+        'client.py': CALLER,
+    })
+    packets = []
+
+    def complete(prompt):
+        packet = json.loads(prompt.split('\nPACKAGE\n', 1)[1])
+        if 'units' in packet:
+            rows = []
+            for unit in packet['units']:
+                row = assessment(unit['unit_id'], regression=True)
+                row['hypothesis'] = dict(symbol='timeout', trigger='timeout()',
+                    expected=dict(kind='return_value', property='return', value='4'),
+                    suspected=dict(kind='return_value', property='return', value='5'))
+                rows.append(row)
+            return json.dumps(dict(assessments=rows))
+        packets.append(packet)
+        values = {}
+        for side, value in [('base', '4'), ('head', '5')]:
+            choices = [s for s in packet['source_spans'] if s['side'] == side
+                        and s['start_line'] <= 2 <= s['end_line']]
+            assert choices, packet['source_spans']
+            span = min(choices, key=lambda s: s['end_line'] - s['start_line'])
+            values[side] = dict(kind='return_value', property='return', value=value, span_id=span['span_id'])
+        return json.dumps(dict(conclusion='violation_supported', reason='The default reaches arithmetic.apply',
+                               missing_evidence=[], **values))
+
+    result = ReviewRuntime(agent=BundleAgent(llm=complete, discovery_protocol='semantic'),
+        rule_engine=lambda *args, **kwargs: []).run(SimpleNamespace(
+            review_snapshot=snapshot, input_provider=provider, pr_base_sha=snapshot.base_sha,
+            pr_head_sha=snapshot.head_sha, full_diff=provider.diff(snapshot), files_changed=['app.py']))
+    assert packets, [run.get("exception") for run in result.agent_runs]
+    assert len(result.finding_verifications) == 1, [
+        (run.get('status'), run.get('exception'), run.get('protocol_errors'),
+         [(proof['status'], proof.get('reason'),
+           [(o['role'], o['status'], o['reason']) for o in proof.get('investigation', {}).get('obligations', [])])
+          for proof in run.get('proof_runs', [])]) for run in result.agent_runs]
+    verification, = result.finding_verifications
+    assert bool(result.product_findings) is not intentional, (verification.reason, verification.claim)
+    if intentional:
+        assert verification.verdict == 'unresolved'
+    else:
+        assert verification.source_rule_id == 'python-default-consumer-contract-v1'
+        assert len(verification.decision.supporting_citations) == 4
+        report = render_review_report(result)
+        assert 'Compatibility contract' in report
+        assert 'arithmetic.py' in report
+    ReviewResult.from_dict(result.to_dict())
+
+
+@pytest.mark.parametrize(('module', 'consumer'), [
+    ('builtins', 'def apply(operand):\n    return operand + 2\n'),
+    ('arithmetic', "# coding: latin-1\ndef apply(operand):\n    return operand[len('é'):]\n"),
+])
+def test_independent_default_rule_abstains_on_runtime_resolution_mismatch(tmp_path, module, consumer):
+    from core.intent.observations import collect_observations
+    from core.verification.default_consumer_contract import compare_default_consumer
+
+    before = BEFORE.replace('from arithmetic', f'from {module}')
+    path = f'{module}.py'
+    provider, snapshot, *_ = setup_case(tmp_path, before, before.replace('value=2', 'value=3'), {
+        path: consumer,
+    })
+    observations, gaps = collect_observations(provider, snapshot, ('app.py', path))
+    assert not gaps
+    assert compare_default_consumer(observations, 'app.py', 'timeout', path, 'apply') is None
