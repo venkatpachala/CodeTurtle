@@ -10,13 +10,24 @@ from core.review.context_selection import (_imports, _module, _call_name, _shado
 from core.repository_knowledge.graph_artifacts import GraphUnavailable, inventory_paths, check_deadline
 
 
-def source_tree(tools, path, side):
+def source_tree(tools, path, side, *, syntax_cache=None):
     source = tools.provider.read(tools.snapshot, path, side)
     if (source.path != path or source.side != side or source.snapshot_id != tools.snapshot.id
             or source.revision_sha != tools.snapshot.revision(side)
             or hashlib.sha256(source.content).hexdigest() != source.content_sha256):
         raise ValueError('foreign source')
-    return source, ast.parse(source.content.decode('utf-8'))
+    if syntax_cache is None:
+        return source, ast.parse(source.content.decode('utf-8'))
+    if len(source.content) > 64_000:
+        raise GraphUnavailable('value_navigation_source_limit')
+    key = source.content_sha256
+    if key not in syntax_cache:
+        tree = ast.parse(source.content.decode('utf-8'))
+        if len(syntax_cache) >= 16:
+            syntax_cache.popitem(last=False)
+        syntax_cache[key] = tree
+    syntax_cache.move_to_end(key)
+    return source, syntax_cache[key]
 
 
 def destination(tree, path, name, paths):
@@ -136,7 +147,8 @@ def structural_lookup(tools, request, retrieval, deadline):
     paths = inventory_paths(tools.provider, tools.snapshot, side)
     if path not in paths or not path.endswith('.py'):
         return dict(status='denied', error='outside_python_inventory')
-    source, tree = source_tree(tools, path, side)
+    syntax_cache = retrieval.python_syntax if request.tool == 'find_value_consumers' and name.isidentifier() else None
+    source, tree = source_tree(tools, path, side, syntax_cache=syntax_cache)
     meta = {'resolution':'syntactic_lead', 'runtime_dispatch':'unestablished'}
     uncertain = dict(status='unavailable', error='ambiguous_or_unsupported_binding',
                      hint='Search a specific import, assignment or consumer on this revision.')
@@ -170,26 +182,40 @@ def structural_lookup(tools, request, retrieval, deadline):
                    for lines in [changed_lines(unit, tools.index)[side]] if request.line in lines]
         if len(changes) != 1:
             return dict(status='unavailable', error='ambiguous_or_missing_changed_anchor')
-        seeds = changed_value_seeds(tree, name, changes[0], deadline=deadline)
-        leads = [lead for lead in consumer_leads(tree, name, seeds, deadline=deadline)
-                 if lead.symbol != name]
-        if not leads:
-            return dict(status='unavailable', error='no_bounded_downstream_consumer')
-        lines = source.content.decode('utf-8').splitlines()
-        lead = next((item for item in leads if item.end_line - item.start_line < 100
-                     and len('\n'.join(lines[item.start_line-1:item.end_line])) <= 4000), None)
-        if lead is None:
-            return dict(status='unavailable', error='source_clipped')
-        first, last = lead.start_line, lead.end_line
-        complete = len('\n'.join(lines[first-1:last])) <= 700
-        if not complete:
-            # Preserve the anchored use even when its enclosing operation
-            # would crowd the proof. This is explicitly a partial window.
-            first, last = max(first, lead.line - 2), min(last, lead.line + 2)
-            while last > lead.line and not lines[last - 1]:
-                last -= 1
-        meta.update(resolution='attribute_consumer_lead', relationship=asdict(lead),
-                    complete_operation=complete, omitted=not complete or len(leads) > 1)
+        if name.isidentifier():
+            from core.review.default_flow import forwarded_default
+
+            flow = forwarded_default(tools, retrieval, source, tree, paths, name, changes[0], deadline)
+            if flow is None:
+                return dict(status='unavailable', error='no_bounded_downstream_consumer')
+            source, node, relationship = flow
+            path, first, last = source.path, first_line(node), node.end_lineno
+            text = source.content.decode('utf-8').splitlines()
+            if len('\n'.join(text[first-1:last])) > 700:
+                return dict(status='unavailable', error='source_clipped')
+            meta.update(resolution='default_argument_consumer_lead', relationship=relationship,
+                        complete_operation=True)
+        else:
+            seeds = changed_value_seeds(tree, name, changes[0], deadline=deadline)
+            leads = [lead for lead in consumer_leads(tree, name, seeds, deadline=deadline)
+                     if lead.symbol != name]
+            if not leads:
+                return dict(status='unavailable', error='no_bounded_downstream_consumer')
+            lines = source.content.decode('utf-8').splitlines()
+            lead = next((item for item in leads if item.end_line - item.start_line < 100
+                         and len('\n'.join(lines[item.start_line-1:item.end_line])) <= 4000), None)
+            if lead is None:
+                return dict(status='unavailable', error='source_clipped')
+            first, last = lead.start_line, lead.end_line
+            complete = len('\n'.join(lines[first-1:last])) <= 700
+            if not complete:
+                # Preserve the anchored use even when its enclosing operation
+                # would crowd the proof. This is explicitly a partial window.
+                first, last = max(first, lead.line - 2), min(last, lead.line + 2)
+                while last > lead.line and not lines[last - 1]:
+                    last -= 1
+            meta.update(resolution='attribute_consumer_lead', relationship=asdict(lead),
+                        complete_operation=complete, omitted=not complete or len(leads) > 1)
     else:
         if request.tool in {'resolve_import','resolve_receiver','find_callees'}:
             if request.tool == 'find_callees':

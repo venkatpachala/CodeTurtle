@@ -184,18 +184,21 @@ def select_callable(source, symbol):
     """
     if len(source) > 200_000:
         raise BindingUnsupported("source_size_limit")
-    parts = symbol.split(".")
-    if len(parts) not in (1, 2) or any(not part.isidentifier() for part in parts):
-        raise BindingUnsupported("unsupported_operation_scope")
     try:
-        tree = ast.parse(source)
-        if sum(1 for _ in ast.walk(tree)) > 25_000:
-            raise BindingUnsupported("syntax_size_limit")
-        runtime, declarations = definitions_by_name(tree)
+        return select_callable_from_tree(ast.parse(source), symbol)
     except BindingUnsupported:
         raise
     except (SyntaxError, ValueError, RecursionError):
         raise BindingUnsupported("bounded_syntax_unavailable") from None
+
+def select_callable_from_tree(tree, symbol):
+    """Reuse the same declaration checks with an already authenticated parse."""
+    parts = symbol.split(".")
+    if len(parts) not in (1, 2) or any(not part.isidentifier() for part in parts):
+        raise BindingUnsupported("unsupported_operation_scope")
+    if sum(1 for _ in ast.walk(tree)) > 25_000:
+        raise BindingUnsupported("syntax_size_limit")
+    runtime, declarations = definitions_by_name(tree)
     occurrences = runtime.get(symbol, ())
     if len(occurrences) != 1 or not isinstance(occurrences[0], ast.FunctionDef):
         raise BindingUnsupported("unestablished_runtime_definition")

@@ -396,8 +396,12 @@ def recover_claim_context(tools, ledger, hypothesis, changes, *, calls, review_b
     obligation = next((item for item in ledger['obligations']
                        if item['role'] == 'introduced_behavior' and item['status'] == 'unresolved'), None)
     recovery = ledger['context_recovery'] = {'attempts': [], 'stop_reason': 'no_applicable_obligation'}
-    if obligation is None or '.' not in hypothesis.symbol:
+    if obligation is None:
         return None
+    if '.' not in hypothesis.symbol:
+        impact = getattr(tools, 'impact_records', {}).get((hypothesis.file, hypothesis.symbol), {})
+        if not (impact.get('signature_delta') or {}).get('changed_defaults'):
+            return None
     recovery['obligation_id'] = obligation['id']
     recovery['stop_reason'] = 'no_changed_source_anchor'
     for side in ('head', 'base'):

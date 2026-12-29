@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import ast
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 import copy
 from dataclasses import dataclass, field
 import hashlib
@@ -499,6 +499,7 @@ class SnapshotLeadRetrieval:
         self.navigation = {}
         self.roles = {}
         self.capture_cache = {}
+        self.python_syntax = OrderedDict()
 
     def search(self, symbol, *, tests_only=False):
         try:
