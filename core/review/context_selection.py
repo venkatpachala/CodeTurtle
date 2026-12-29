@@ -1098,7 +1098,7 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
         package['source_results'] = [entry for _, entry in reversed(accepted_navigation)]
     if optional_limit is not None:
         limit = max(size(package), min(optional_limit, limit))
-    if windows:
+    if windows or pending_id:
         # Protect original authority ahead of optional history. A compact
         # source lead never counts as delivery of a navigation envelope.
         for index, entry in list(contextual_documents):

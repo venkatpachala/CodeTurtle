@@ -120,7 +120,13 @@ def followup_context(package):
     if context.get('source_observation_refs'):
         # These are pointers, never source. Original selection roles remain
         # in the backend, along with snapshot and hypothesis origin.
-        context['audit_ids'] = [o['id'] for o in context.pop('source_observation_refs')]
+        represented = {ref for row in obligations for ref in row.get('observation_refs', ())}
+        context['audit_ids'] = list(dict.fromkeys(
+            o['id'] for o in context.pop('source_observation_refs') if o['id'] not in represented))
+    if context.get('snapshot_id') and context.get('origins'):
+        context['origins'] = [{k: v for k, v in row.items()
+                               if k != 'snapshot_id' or v != context['snapshot_id']}
+                              for row in context['origins']]
     result = {**package, 'evidence_context': context}
     if package.get('producer_windows'):
         # One admitted operation per side. The side and exact lines identify
