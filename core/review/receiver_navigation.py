@@ -180,18 +180,19 @@ def attribute_origin(call, scope, tree, source, target_path, symbol, owner_tree)
 
     receiver = call.func.value
     lines = [call.lineno]
+    before = call.lineno
     if isinstance(receiver, ast.Name):
         alias = assignment(scope, receiver.id, call.lineno)
         if not alias:
             return None
         receiver = alias.value
+        before = alias.lineno
         lines.append(alias.lineno)
     if not isinstance(receiver, ast.Attribute) or not isinstance(receiver.value, ast.Name):
         return None
     attr = receiver.attr
     root = receiver.value.id
     location = scope
-    before = call.lineno
     fixture = None
     if any(arg.arg == root for arg in (*scope.args.posonlyargs, *scope.args.args, *scope.args.kwonlyargs)):
         if (_scope_binds(scope.body, root) or any(isinstance(node, ast.Attribute)

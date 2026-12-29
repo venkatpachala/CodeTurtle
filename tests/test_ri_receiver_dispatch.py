@@ -63,3 +63,12 @@ def test_updated_call_accepts_required_argument(tmp_path):
                 if row['question']['side'] == 'head')
     assert head['source_navigation'][0]['receiver_path']['binding_if_dispatched'] == 'compatible'
     assert head['role_status'] == 'ambiguous'
+
+
+def test_alias_cannot_use_a_subsequent_field_write(tmp_path):
+    src = ('from app import Service\ndef use():\n    obj = Box()\n    old = obj.api\n'
+           '    obj.api = Service()\n    return old.fetch()\n')
+    _, _, _, tools, questions = setup_case(tmp_path, SERVICE, SERVICE.replace('1', '2'),
+                                          {'client.py': src})
+    for row in retrieve_context_questions(tools, questions):
+        assert all('receiver_path' not in lead for lead in row['source_navigation'])
