@@ -435,6 +435,17 @@ def structural_lookup(tools, request, retrieval, deadline):
                 meta['change_impact'] = operation_impact(pair['base'], pair['head'],
                                                          deadline_check=lambda: check_deadline(deadline))
     check_deadline(deadline)
+    if request.tool == 'find_symbol' and meta.get('identity'):
+        lines = source.content.decode('utf-8').splitlines()
+        if last - first >= 100 or len('\n'.join(lines[first-1:last])) > 4000:
+            # A declaration page is a lead. Continue by exact read_source
+            # line without changing the original operation's proof scope.
+            end = last
+            last = min(last, first + 19)
+            while last > first and len('\n'.join(lines[first-1:last])) > 1200:
+                last -= 1
+            meta.update(omitted=True, complete_operation=False, operation_end=end,
+                        continuation=dict(tool='read_source', line=last + 1))
     obs,status=capture_window(tools,path,side,first,last,retrieval,source)
     if not obs or not tools.evidence_view.authenticate(obs,(path,)):
         return dict(status='unavailable',error='source_'+status)

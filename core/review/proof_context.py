@@ -101,3 +101,24 @@ def compact_proof(package, tools):
         'source_spans': [_span_reference(span, observations[span['side']])
                          for span in package['source_spans']],
     }
+
+
+def followup_context(package):
+    """Remove audit-only copies. Keep original authority, directional evidence and all obligations."""
+    context = dict(package.get('evidence_context', {}))
+    investigation = package['investigation']
+    obligations = investigation['obligations']
+    # Remove only coverage gaps duplicated in the mandatory obligation list.
+    def repeated(gap):
+        return any(o['role'] == 'evidence:' + gap['cause'] and o['required'] == gap['required']
+                   and (gap['reference'] in o.get('observation_refs', ())
+                        or gap['reference'] == o.get('side', '') + ':' + package['path'])
+                   for o in obligations)
+
+    if context.get('gaps'):
+        context['gaps'] = [g for g in context['gaps'] if not repeated(g)]
+    if context.get('source_observation_refs'):
+        # These are pointers, never source. Original selection roles remain
+        # in the backend, along with snapshot and hypothesis origin.
+        context['audit_ids'] = [o['id'] for o in context.pop('source_observation_refs')]
+    return {**package, 'evidence_context': context}

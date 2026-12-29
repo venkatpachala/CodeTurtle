@@ -917,7 +917,7 @@ def validate_question_records(tools, record):
     return all(isinstance(r,dict) and r.get('question')==expected.get(r.get('question',{}).get('id')) for r in rows) and len({r['question']['id'] for r in rows})==len(expected)
 
 
-def pack_request_context(package, *, instruction, tools=None, stage='semantic_discovery', limit=None, overflow_limit=None, compact_json=False, optional_limit=None):
+def pack_request_context(package, *, instruction, tools=None, stage='semantic_discovery', limit=None, overflow_limit=None, compact_json=False, optional_limit=None, pending_id=None):
     if limit is None:
         from core.review.context_budget import context_character_limit
         limit = context_character_limit()
@@ -1045,6 +1045,11 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             package = trial
         else:
             omit('producer_windows', 0, windows, 'paired_producer_overflow', True)
+    # Mandatory work, claim groups and pending feedback can borrow from the
+    # soft reserve. Old navigation history must not spend it.
+    hard_limit = limit
+    if optional_limit is not None:
+        limit = max(size(package), min(optional_limit, limit))
     accepted_navigation = []
     contextual_documents = []
     for index, entry in reversed(list(enumerate(navigation))):
@@ -1055,8 +1060,9 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             contextual_documents.append((index, entry))
             continue
         trial=copy.deepcopy(package);trial.setdefault('source_results',[]).append(entry)
-        if size(trial)<=limit:
+        if size(trial) <= (hard_limit if pending_id and entry.get('id') == pending_id else limit):
             package=trial
+            limit = max(limit, size(package))
             accepted_navigation.append((index, entry))
             observation = entry.get('result', {}).get('observation')
             if isinstance(observation, dict) and tools is not None:
@@ -1073,6 +1079,22 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
         package['source_results'] = [entry for _, entry in reversed(accepted_navigation)]
     if optional_limit is not None:
         limit = max(size(package), min(optional_limit, limit))
+    if windows:
+        # Protect original authority ahead of optional history. A compact
+        # source lead never counts as delivery of a navigation envelope.
+        for index, entry in list(contextual_documents):
+            raw = entry['result'].get('observation', {})
+            obs = getattr(tools, 'source_observations', {}).get(raw.get('id'))
+            if (obs and obs.model_dump(mode='json') == raw
+                    and tools.evidence_view.authenticate(obs, (obs.path,))):
+                trial = copy.deepcopy(package)
+                trial.setdefault('document_leads', []).append(raw)
+                if size(trial) <= hard_limit:
+                    package = trial
+                    limit = max(limit, size(package))
+                    seen.add(obs.id)
+                    contextual_documents.remove((index, entry))
+                    omit('source_results', index, entry, 'navigation_metadata_omitted_source_retained')
     metadata_packets=[]
     admitted_roles = []
     for index,row in sorted(enumerate(rows),key=lambda item:not bool(item[1].get('observation_refs') or item[1].get('observations'))):

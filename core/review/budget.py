@@ -120,7 +120,11 @@ class ReviewBudget:
         available = max(0, self.max_model_calls - self.calls - held)
         limit = min(cap, remaining)
         reserve = min(cap // 2, remaining // 3) if remaining >= cap and held else 0
-        return PacketPlan(limit, min(limit, remaining - reserve), remaining, available, reason)
+        target = min(limit, remaining - reserve)
+        if lane == "investigation" and available > 1 and remaining > cap:
+            # Leave room for a dependent read and a verification decision.
+            target = min(target, max(cap * 4 // 5, remaining // 3))
+        return PacketPlan(limit, target, remaining, available, reason)
 
     @synchronized
     def remaining_prompt_characters(self) -> int:

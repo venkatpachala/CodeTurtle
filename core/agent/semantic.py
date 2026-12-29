@@ -573,7 +573,7 @@ def run_semantic(agent, bundle, tools):
         from core.review.supervisor import FOCUS
         discovery_instruction += '\n'.join(FOCUS[r] for r in getattr(tools,'specialists',()))
         proof_instruction += ("\nInvestigate the trigger independently. Challenge it with applicable HEAD guards, "
-                              "corrected callers, pre-existing failure and intentional repairs before selecting support.")
+                              "corrected callers, pre-existing failure and intentional repairs before selecting support. Separate omitted inputs, None, False and zero where relevant.")
 
     def navigate(row, origin, capacity, *, stage, defer_reason="exploration_budget"):
         if not row.source_request:
@@ -809,9 +809,14 @@ def run_semantic(agent, bundle, tools):
                     from dataclasses import asdict
                     record.setdefault("packet_plans", []).append(asdict(proposed))
                     overflow = min(proposed.remaining, overflow)
+                if adaptive and payload.get('investigation', {}).get('evidence_admission', {}).get('admitted'):
+                    from core.review.proof_context import followup_context
+                    if payload.get('producer_windows') or 'source_turns_remaining' in payload:
+                        payload = followup_context(payload)
                 return pack_request_context(payload, instruction=proof_instruction, tools=tools, stage=stage,
                     limit=limit, compact_json=compact_json, overflow_limit=overflow,
-                    optional_limit=proposed.target if proposed else None)
+                    optional_limit=proposed.target if proposed else None,
+                    pending_id=followup['id'] if 'source_turns_remaining' in payload else None)
 
             decomposed = None
             proof_state = package
@@ -862,6 +867,8 @@ def run_semantic(agent, bundle, tools):
                           'status': entry['result']['status'] if entry else 'unavailable',
                           'reason': entry['result'].get('error', '') if entry else 'no_productive_action'}
                 iteration['actions'].append(action)
+                if followup is None and action['reason'] in {'review_prompt_limit', 'review_call_limit'}:
+                    raise BudgetExceeded(action['reason'])
                 if followup is None or action['reason'] in {
                     'retrieval_deadline', 'review_deadline', 'review_cancelled_or_exhausted',
                 }:
