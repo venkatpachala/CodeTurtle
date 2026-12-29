@@ -1,3 +1,7 @@
+# Repository intelligence first slice
+
+The canonical review uses pinned Python source and existing lexical and Graphify providers. A changed top-level literal default can now yield a source-backed continuation through one explicit import. The continuation enters investigation under the existing proof and verification boundaries. See the [RI architecture decision and qualification](tasks/20261229-ri-program-first-slice.md).
+
 # Iterative source investigation — R13D
 
 A semantic hypothesis retains a trace of completed navigation actions and their current-request delivery. Adaptive proof can use several bounded source actions through the existing budget and tool lifecycle. A source-only constructor/consumer check independently reconstructs a fresh receiver when exact origin, consumer and compatibility declaration are available. Source navigation still leaves runtime relationships unresolved. [Qualification and decisions](tasks/20261228-r13cd-iterative-investigation.md).

@@ -1,3 +1,7 @@
+# Repository intelligence program
+
+RI-0 through RI-7 are partial. The first slice delivers an authenticated cross-file consumer through canonical investigation and retains Click proof coverage. The next offline boundary is independent verification for the new cross-file path. Wider indexing, historical qualification, and native effectiveness remain open. See the [RI checkpoint](tasks/20261229-ri-program-first-slice.md).
+
 # R13D bounded offline checkpoint
 
 The exact R13B baseline, wheel smoke and fresh offline broker comparisons support a bounded investigation cycle. The R13D branch demonstrates chained reads and consumer-dependent independent verification in controlled fixtures. Historical Click delivery and policy are preserved. A separately authorized native diagnostic is the next analytical gate. Broad program analysis, native usefulness and external publication remain outside this checkpoint. [Engineering and preview readiness](tasks/20261228-r13cd-iterative-investigation.md).

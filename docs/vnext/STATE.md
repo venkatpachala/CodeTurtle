@@ -1,3 +1,7 @@
+# RI first slice, 2026-12-29
+
+PARTIAL on `feat/repository-intelligence-engine` at code commit `3c18e4d`. R13D is preserved at `ri-r13d-baseline`. The lexical route recovers and delivers a direct cross-file consumer of a changed literal default. Focused restrictions yielded 92 passing tests. All four Click cells retain R13D witness coverage and proof sizes. The candidate wheel passed seven offline CLI checks. Cross-file verification and native effectiveness remain open. See the [RI task record](tasks/20261229-ri-program-first-slice.md).
+
 # R13B closure, R13C offline baseline and R13D investigation
 
 PARTIAL engineering qualification on `feat/iterative-review-investigation`. R13B `730351b` and the original R13/R13A remain preserved. The previously blocked R13B wheel installed and passed offline CLI smoke. All 50 original scenarios have explicit dispositions. Canonical fixtures now demonstrate result-directed source reads, stop reasons, and independent verification of a narrowly scoped changed constructor and unchanged consumer.

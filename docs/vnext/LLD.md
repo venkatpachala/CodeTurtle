@@ -1,3 +1,7 @@
+# Cross-file default navigation
+
+The existing directional signature delta gates automatic recovery. `find_value_consumers` selects one explicit callee and binds the forwarded name to a formal parameter. Source observations retain their existing snapshot and revision identities. Parsed syntax may be reused by content hash inside one review. Bindings are rebuilt against the selected side. See the [RI implementation details](tasks/20261229-ri-program-first-slice.md).
+
 # R13D claim iteration and consumer evidence
 
 `run_investigation` repacks from its prepacking proof state, including the latest exact registered tool feedback. Adaptive claims have at most five proof calls including repair and share existing review, provider and retrieval reservations. Typed stop reasons and actual delivery survive protocol failures. `inspect_consumer_delivery` checks exact original source for the unchanged method in the current proof. A missing delivery blocks the scoped candidate, and only authenticated return-value claims proceed to `verify_constructor_consumer`, whose decisions can be replayed from stored evidence. [Detailed trace](tasks/20261228-r13cd-iterative-investigation.md).
