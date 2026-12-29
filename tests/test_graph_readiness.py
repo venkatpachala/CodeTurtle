@@ -136,3 +136,11 @@ def test_projection_expiry_stays_visible(make_graph, monkeypatch):
     monkeypatch.setattr(store, '_projection', fail)
     graph.prepare(time.monotonic()+5)
     assert all(r['code']=='GRAPH_PROJECTION_TIMEOUT' for r in graph.availability.values())
+
+
+def test_cache_inside_reviewed_target_is_never_trusted(make_graph):
+    p, s, _, _ = make_graph()
+    store = SnapshotGraphStore(p.root / 'graphs', identity=IDENTITY)
+    with pytest.raises(GraphUnavailable, match='invalid_cache_root'):
+        store.build(p, s, extractor=RecordedExtractor(recorded('01_direct','head')))
+    assert not store.root.exists()

@@ -12,7 +12,9 @@ def _graph(tmp_path, *, initializer=True, conflicting=False, extra_edges=()):
     before = "class Invoice:\n    def __init__(self, amount):\n        self.amount = amount\n"
     after = before.replace("amount):", "amount, category):")
     caller = "from app import Invoice as Bill\ndef issue():\n    return Bill(9)\n"
-    provider, snapshot, _, tools, questions = setup_case(tmp_path, before, after, {"client.py": caller})
+    target = tmp_path / (tmp_path.name + "-target")
+    target.mkdir()
+    provider, snapshot, _, tools, questions = setup_case(target, before, after, {"client.py": caller})
     store = SnapshotGraphStore(tmp_path / "graph", identity=IDENTITY)
     raw = {
         "nodes": [

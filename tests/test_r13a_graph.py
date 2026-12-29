@@ -14,8 +14,10 @@ def initializer(tmp_path, *, shadow=False, conflict=False):
     before = "class Policy:\n    pass\nclass Quota(Policy):\n    def __init__(self, amount):\n        self.amount = amount\n"
     after = before.replace("amount):", "amount, strict):")
     caller = "from app import Quota as Limit\ndef allocate(" + ("Limit" if shadow else "") + "):\n    return Limit(7)\n"
+    target = tmp_path / (tmp_path.name + "-target")
+    target.mkdir()
     provider, snapshot, _, tools, questions = setup_case(
-        tmp_path, before, after, {"consumer.py": caller})
+        target, before, after, {"consumer.py": caller})
     store = SnapshotGraphStore(tmp_path / "graph", identity=IDENTITY)
     raw = {
         "nodes": [
