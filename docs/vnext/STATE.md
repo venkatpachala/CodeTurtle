@@ -1,3 +1,7 @@
+# RI-9A behavioral impact — 2026-12-29
+
+Frozen RI-9B candidate ri9b-reviewer-97238dc on feat/behavioral-impact-investigation. Exact code 97238dcb822057503930d4f8708d79c438aebf98 passed 1,942 tests with 21 skips and seven installed CLI checks. Both Click profiles delivered 71/146 and 25/25 lines with all four proof transmissions. Falcon and Metaflow totals stayed unchanged. Guarded default replay passed positive and intentional controls. Native effectiveness remains unqualified. Original RI-9 reviewer retained. No paid requests. [Engineering record](tasks/20261229-ri9a-behavioral-impact.md)
+
 # RI-8 reconciliation — 2026-12-29
 
 PARTIAL overall on `feat/retrieval-reconciliation`. Frozen implementation `cee16bb` preserves Click A at 68/146 in both profiles and raises combined Click B to 22/25, matching lexical. All four proofs transmit under the 22,000-character production cap. Exact restricted tests returned 1,889 passes and 21 documented skips. All seven wheel checks passed. The independent cross-file fixture verifies and the intentional control remains unresolved. RI-9 C and D ran through the offline synthetic broker with no evaluation annotations mounted. Native effectiveness and the remaining historical missing roles are unqualified. [RI-8 engineering record](tasks/20261229-ri8-retrieval-reconciliation.md)

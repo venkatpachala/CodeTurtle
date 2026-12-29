@@ -1,3 +1,7 @@
+# RI-9A behavioral impact — 2026-12-29
+
+SnapshotPythonIndex.references classifies callback paths. attribute_origin traces fixture or constructor assignments. repository_flow walks at most five argument edges per forward branch under a shared 160-statement allowance. recover_changed_contract reserves directed capacity. pack_request_context preserves admission size before compacting proof JSON and retains complete observation objects. Default-consumer replay checks a single direct import, both full revisions, binding, unchanged consumer, None guard, outcomes and authority. The prompt identity is semantic-contract-v17-behavioral-impact. [Engineering record](tasks/20261229-ri9a-behavioral-impact.md)
+
 # Provider reconciliation and delivery
 
 `SnapshotLeadRetrieval.query` merges unique lexical and graph anchors before applying its cap and retains admitted origins. `find_related_tests` ranks native references ahead of generic leads and uses the exact reference window. `find_contracts` records a bounded directional document match and leaves applicability unestablished. Candidate provenance and graph availability remain review-scoped.

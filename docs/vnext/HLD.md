@@ -1,3 +1,7 @@
+# RI-9A behavioral impact — 2026-12-29
+
+The semantic reviewer follows bounded receiver, value, callback and command relationships over authenticated snapshots. It can use a changed documentation entry as contextual evidence. A separate source rule can verify an omitted default reaching a guarded return under an unchanged compatibility declaration. Dynamic dispatch, actual process execution and applicability of informal text remain open. [Engineering record](tasks/20261229-ri9a-behavioral-impact.md)
+
 # Repository retrieval reconciliation
 
 The canonical reviewer combines bounded native, lexical and graph candidates under the shared retrieval budget. Distinct source anchors receive capacity from each admitted provider before role selection. Shared anchors retain provenance, and optional graph metadata can be omitted when it would displace original source. Claim-directed test and documentation discovery contributes contextual source. Verification continues to establish applicability and behavior independently.

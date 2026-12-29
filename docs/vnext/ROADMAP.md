@@ -1,3 +1,7 @@
+# RI-9A behavioral impact — 2026-12-29
+
+The bounded RI-9A engineering gates passed. Broader dynamic analysis remains partial. The next decision is separate authorization for the exposed Click pair under the frozen RI-9B reviewer. Keep blind cases sealed and defer public rollout until independent native evidence is available. [Engineering record](tasks/20261229-ri9a-behavioral-impact.md)
+
 # RI-8 reconciliation and RI-9 evaluation preparation
 
 The offline RI-8 candidate restores the missing Click B test in the combined profile and preserves all four Click proof transmissions. Frozen reviewer `cee16bb` passed the restricted qualification and blind synthetic broker rehearsal. Native execution requires separate owner authorization. Historical receiver and cross-process caller evidence, broader context experiment comparisons and public preview effectiveness remain open. [Engineering and evaluation record](tasks/20261229-ri8-retrieval-reconciliation.md)
