@@ -379,3 +379,18 @@ def test_changed_pure_code_policy_uses_authorized_observation_not_difference_alo
     assert assessment['blocking']==(case=='boundary')
     assert assessment['expectation_authority']=='explicit_requirement'
     assert assessment['requirement_refs']==['Scoped']
+
+
+def test_duration_and_reconciled_cost_are_reported_once():
+    result = ReviewResult(provenance={
+        "budget": {"elapsed_seconds": 2.15, "provider_attempts": 1, "provider_successes": 1},
+        "model_calls": [{"success": True, "retries": 0, "actual_cost_nano": 1400000}],
+    })
+    report = render_review_report(result)
+    assert report.count("Review duration 2.15 s") == 1
+    assert report.count("Recorded model cost $0.001400") == 1
+    result.provenance["budget"]["provider_attempts"] = 2
+    assert "Recorded model cost" not in render_review_report(result)
+    result.provenance["model_calls"][0]["actual_cost_nano"] = None
+    result.provenance["budget"]["provider_attempts"] = 1
+    assert "Recorded model cost" not in render_review_report(result)

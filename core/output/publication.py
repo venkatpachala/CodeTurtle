@@ -137,6 +137,10 @@ def render_finding_report(result,finding, *, detailed=True):
             if source:
                 lines.append("**Supporting source** — " + ", ".join(dict.fromkeys(source)))
             lines.append(record.decision.rationale)
+            if record.source_rule_id == 'python-default-consumer-contract-v1':
+                lines.append("**Suggested correction** — Restore the previous default for omitted arguments "
+                             "and test the downstream return value.")
+        lines.append(f"**Attribution** — {assessment['attribution']}")
         lines.append("Verification applies to the reported trigger and captured source.")
         return "\n\n".join(lines)
     lines=[f"### {finding.id}: {finding.title} ({finding.severity})",f"`{finding.file}:{finding.line or '?'}`",finding.render_comment(),
@@ -171,7 +175,22 @@ def render_review_report(result,*,finding_id=None):
     lines=['# CodeTurtle review',f"**Decision:** {policy.review_disposition}; compatibility recommendation: {policy.decision or 'NO VERDICT'}",
         f"**Analysis:** {result.health.status}; **Inspection:** {result.inspection.inspected}/{result.inspection.eligible}",
         f"**Reasons:** {', '.join(policy.reasons)}",f"**Revisions:** BASE `{result.target.comparison_base_sha or result.target.base_sha}`; HEAD `{result.target.head_sha}`",
-        'No-blockers-found describes the inspected scope; it is not proof that the PR is correct.']
+        'The assessment covers inspected code only and is not proof that the PR is correct.']
+    budget = result.provenance.get('budget') or {}
+    calls = result.provenance.get('model_calls') or []
+    metrics = []
+    elapsed = budget.get('elapsed_seconds') if isinstance(budget, dict) else None
+    if type(elapsed) in (int, float) and 0 <= elapsed < float('inf'):
+        metrics.append(f"Review duration {elapsed:.2f} s")
+    if (isinstance(budget, dict) and isinstance(calls, list) and calls
+            and len(calls) == budget.get('provider_attempts') == budget.get('provider_successes')
+            and all(isinstance(call, dict) and call.get('success') is True and call.get('retries') == 0
+                    and type(call.get('actual_cost_nano')) is int and call['actual_cost_nano'] >= 0
+                    for call in calls)):
+        total = sum(call['actual_cost_nano'] for call in calls)
+        metrics.append(f"Recorded model cost ${total / 1_000_000_000:.6f}")
+    if metrics:
+        lines.append(' · '.join(metrics))
     retrieval = getattr(result,'provenance',{}).get("optional_graph_context", {})
     if retrieval.get("status") == "degraded":
         lines.append("Repository context degraded. Snapshot graph unavailable on one or more revisions. "
@@ -189,10 +208,22 @@ def render_review_report(result,*,finding_id=None):
             for stage in failed
         ))
     unresolved = []
+    grouped = {}
     for item in result.unresolved:
         path = item.get('file')
+        if not detailed:
+            group = grouped.setdefault((str(item.get('stage', 'analysis')), str(item.get('reason', 'unknown'))), {})
+            if path:
+                group[str(path)] = None
+            continue
         location = f" in `{path}`" if path else ""
         unresolved.append(f"- Unresolved obligation [{item.get('stage', 'analysis')}]{location}: {item.get('reason', 'unknown')}")
+    for (stage, reason), paths in grouped.items():
+        locations = ', '.join(f'`{path}`' for path in list(paths)[:3])
+        if len(paths) > 3:
+            locations += f' and {len(paths) - 3} more files'
+        unresolved.append(f"- Unresolved obligation [{stage}] {locations} — {reason}")
+    refuted = []
     for run in result.agent_runs:
         for proof in run.get('proof_runs', ()):
             investigation = proof.get('investigation', {})
@@ -203,7 +234,9 @@ def render_review_report(result,*,finding_id=None):
                     'refuted': 'REFUTED_HYPOTHESIS'}.get(disposition, disposition)
             if detailed:
                 unresolved.append(f"- Investigation {investigation.get('hypothesis_id')}: {tier} — {investigation.get('reason', 'unknown')}")
-            elif tier in {'UNRESOLVED_HYPOTHESIS', 'REFUTED_HYPOTHESIS'}:
+            elif tier == 'REFUTED_HYPOTHESIS':
+                refuted.append(f"- {tier} — {investigation.get('reason', 'unknown')}")
+            elif tier == 'UNRESOLVED_HYPOTHESIS':
                 unresolved.append(f"- {tier} — {investigation.get('reason', 'unknown')}")
     if unresolved:
         unique = list(dict.fromkeys(unresolved))
@@ -211,6 +244,9 @@ def render_review_report(result,*,finding_id=None):
         lines.extend(unique if detailed else unique[:6])
         if not detailed and len(unique) > 6:
             lines.append(f"- {len(unique) - 6} additional items in the structured review artifact.")
+    if refuted:
+        lines.append('## Refuted hypotheses')
+        lines.extend(list(dict.fromkeys(refuted))[:3])
     published={f.verification_id for f in result.findings}
     catalog={o.id:o for o in result.source_observations}
     for record in result.finding_verifications:
