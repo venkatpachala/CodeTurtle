@@ -8,6 +8,7 @@ from core.domain.finding_verification import FindingDecision
 from core.domain.observations import SourceCitation
 from core.intelligence.behavior import compare_invocation
 from core.intelligence.call_binding import _arrange
+from core.intelligence.conditional_path import analyze_path
 from core.repository_knowledge.python_index import explicit_import
 from core.review.context_selection import _call_name
 
@@ -29,6 +30,32 @@ def _body(operation):
     return operation.body[1:] if ast.get_docstring(operation, clean=False) is not None else operation.body
 
 
+def _guarded_returns(body, parameter):
+    """Admit a single absence check and two explicit, effect-free return paths."""
+    if not body or not isinstance(body[0], ast.If):
+        return False
+    guard = body[0]
+    test = guard.test
+    if not (isinstance(test, ast.Compare) and isinstance(test.left, ast.Name)
+            and test.left.id == parameter and len(test.ops) == 1
+            and isinstance(test.ops[0], (ast.Is, ast.IsNot))
+            and isinstance(test.comparators[0], ast.Constant) and test.comparators[0].value is None):
+        return False
+    if guard.orelse and len(body) != 1:
+        return False
+    for branch in (guard.body, guard.orelse or body[1:]):
+        if len(branch) != 1 or not isinstance(branch[0], ast.Return):
+            return False
+        for node in ast.walk(branch[0]):
+            if isinstance(node, ast.Name):
+                if node.id != parameter:
+                    return False
+            elif not isinstance(node, (ast.Return, ast.Load, ast.Constant, ast.BinOp, ast.UnaryOp,
+                                       ast.Add, ast.Sub, ast.Mult, ast.Not, ast.USub)):
+                return False
+    return True
+
+
 def _direct_operation(text, symbol, *, origin=False):
     if len(text) > 4000:
         return None
@@ -40,7 +67,9 @@ def _direct_operation(text, symbol, *, origin=False):
     tree = ast.parse(text)
     module_body = _body(tree)
     if origin:
-        if len(module_body) != 2 or not isinstance(module_body[0], ast.ImportFrom) or module_body[0].level:
+        # An additional imported name may fail before the caller is defined.
+        if (len(module_body) != 2 or not isinstance(module_body[0], ast.ImportFrom)
+                or module_body[0].level or len(module_body[0].names) != 1):
             return None
     elif len(module_body) != 1:
         return None
@@ -51,8 +80,11 @@ def _direct_operation(text, symbol, *, origin=False):
     parameters = [*args.posonlyargs, *args.args]
     body = _body(operation)
     if (len(parameters) != 1 or parameters[0].annotation or operation.returns or getattr(operation, 'type_params', ())
-            or args.kwonlyargs or args.vararg or args.kwarg or len(args.defaults) != int(origin)
-            or len(body) != 1 or not isinstance(body[0], ast.Return)):
+            or args.kwonlyargs or args.vararg or args.kwarg or len(args.defaults) != int(origin)):
+        return None
+    if not origin and _guarded_returns(body, parameters[0].arg):
+        return tree, operation, None
+    if len(body) != 1 or not isinstance(body[0], ast.Return):
         return None
     if origin and (not isinstance(args.defaults[0], ast.Constant)
                    or not isinstance(body[0].value, ast.Call)):
@@ -103,11 +135,15 @@ def compare_default_consumer(observations, path, symbol, consumer_path, consumer
                    for argument in shape.expressions.values()):
                 return None
             default = operation.args.defaults[0]
-            transition = compare_invocation(downstream[side].text, downstream[side].text, consumer,
-                                            {name: default.value for name in shape.expressions})
-            if transition is None or transition['base']['kind'] != 'return_value':
+            inputs = {name: default.value for name in shape.expressions}
+            if isinstance(_body(callee)[0], ast.If):
+                outcome = analyze_path(callee, inputs)['outcome']
+            else:
+                transition = compare_invocation(downstream[side].text, downstream[side].text, consumer, inputs)
+                outcome = transition['base'] if transition else None
+            if outcome is None or outcome['kind'] != 'return_value':
                 return None
-            facts[side] = dict(outcome=transition['base'], contract=ast.get_docstring(operation),
+            facts[side] = dict(outcome=outcome, contract=ast.get_docstring(operation),
                               origin=origin[side], downstream=downstream[side], line=default.lineno,
                               contract_range=(operation.body[0].lineno, operation.body[0].end_lineno),
                               consumer_range=(callee.lineno, callee.end_lineno),

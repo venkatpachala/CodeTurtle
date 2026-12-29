@@ -154,18 +154,23 @@ def test_unchanged_syntax_is_reused_without_reusing_directional_binding(tmp_path
 
 
 @pytest.mark.parametrize('intentional', [False, True])
-def test_default_consumer_candidate_is_independently_replayed(tmp_path, monkeypatch, intentional):
+@pytest.mark.parametrize('guarded', [False, True])
+def test_default_consumer_candidate_is_independently_replayed(tmp_path, monkeypatch, intentional, guarded):
     from config import settings
     from core.runtime.models import ReviewResult
 
     monkeypatch.setattr(settings, 'retrieval_profile', 'lexical')
     monkeypatch.setattr(settings, 'analysis_workers', 1)
     before = BEFORE.replace('returns four.', 'returns 4.')
-    after = before.replace('value=2', 'value=3')
+    consumer = CONSUMER.replace('operand * 2', 'operand + 2')
+    if guarded:
+        before = before.replace('scale(value)', 'scale(operand=value)')
+        consumer = consumer.replace('    return', '    if operand is None:\n        return 5\n    return')
+    after = before.replace('value=2', 'value=None' if guarded else 'value=3')
     if intentional:
         after = after.replace('Compatibility contract: timeout() returns 4.', 'Intentional compatibility change: returns 5.')
     provider, snapshot, _, _, _ = setup_case(tmp_path, before, after, {
-        'arithmetic.py': CONSUMER.replace('operand * 2', 'operand + 2'),
+        'arithmetic.py': consumer,
         'client.py': CALLER,
     })
     packets = []
@@ -197,6 +202,8 @@ def test_default_consumer_candidate_is_independently_replayed(tmp_path, monkeypa
             review_snapshot=snapshot, input_provider=provider, pr_base_sha=snapshot.base_sha,
             pr_head_sha=snapshot.head_sha, full_diff=provider.diff(snapshot), files_changed=['app.py']))
     assert packets, [run.get("exception") for run in result.agent_runs]
+    assert any(r['result'].get('observation', {}).get('text', '').strip() == consumer.strip()
+               for packet in packets for r in packet.get('source_results', ()))
     delivered = {ref for run in result.agent_runs for row in run['context_questions']
                  if row['delivered_to'] for ref in row['observation_refs']}
     assert any(obs.id in delivered and obs.path == 'client.py' and 'configured()' in obs.text
@@ -235,3 +242,53 @@ def test_independent_default_rule_abstains_on_runtime_resolution_mismatch(tmp_pa
     observations, gaps = collect_observations(provider, snapshot, ('app.py', path))
     assert not gaps
     assert compare_default_consumer(observations, 'app.py', 'timeout', path, 'apply') is None
+
+
+@pytest.mark.parametrize('control', [
+    'replay', 'missing_authority', 'changed_authority', 'wrong_result', 'equivalent',
+    'competing_default', 'dynamic_alternative', 'invalid_import', 'exception',
+])
+def test_absence_guard_replay_requires_the_exact_path_and_authority(tmp_path, control):
+    from core.intent.observations import collect_observations
+    from core.verification.default_consumer_contract import verify_default_consumer
+
+    before = BEFORE.replace('returns four.', 'returns 4.')
+    consumer = (
+        'def apply(operand):\n'
+        '    if operand is not None:\n'
+        '        return operand * 2\n'
+        '    else:\n'
+        '        return 5\n'
+    )
+    if control == 'missing_authority':
+        before = before.replace('Compatibility contract: timeout() returns 4.', 'Implementation detail.')
+    elif control == 'competing_default':
+        consumer = consumer.replace('apply(operand)', 'apply(operand=9)')
+    elif control == 'dynamic_alternative':
+        consumer = consumer.replace('return 5', 'return compute()')
+    elif control == 'equivalent':
+        consumer = consumer.replace('return 5', 'return 4')
+    elif control == 'invalid_import':
+        before = before.replace('apply as scale', 'apply as scale, missing')
+    elif control == 'exception':
+        consumer = consumer.replace('return 5', "raise ValueError('missing')")
+    after = before.replace('value=2', 'value=None')
+    if control == 'changed_authority':
+        after = after.replace('returns 4.', 'returns 5.')
+    provider, snapshot, *_ = setup_case(tmp_path, before, after, {'arithmetic.py': consumer})
+    observations, gaps = collect_observations(provider, snapshot, ('app.py', 'arithmetic.py'))
+    assert not gaps
+    candidate = SimpleNamespace(
+        symbol='timeout', file='app.py', execution_path=('timeout', 'arithmetic.apply'),
+        violating_condition='timeout()', invariant='Compatibility contract: timeout() returns 4.',
+        start_line=2, existing_code=after.splitlines()[1], expected='4',
+        actual='7' if control == 'wrong_result' else '5',
+    )
+    decision = verify_default_consumer(candidate, observations)
+    if control == 'replay':
+        assert decision.verdict == 'supported'
+        assert sum('if operand is not None' in c.quote for c in decision.supporting_citations) == 2
+        for observation in observations:
+            assert verify_default_consumer(candidate, [o for o in observations if o != observation]) is None
+    else:
+        assert decision is None

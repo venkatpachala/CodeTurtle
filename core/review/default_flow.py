@@ -26,11 +26,29 @@ def _defaults(operation):
     }
 
 
+def _body(operation):
+    return operation.body[1:] if ast.get_docstring(operation, clean=False) is not None else operation.body
+
+
 def _return_expression(operation):
-    body = operation.body[1:] if ast.get_docstring(operation, clean=False) is not None else operation.body
+    body = _body(operation)
     if len(body) == 1 and isinstance(body[0], ast.Return):
         return body[0].value
     return None
+
+
+def _consumer_read(operation):
+    """Navigate to the predicate itself when a guard controls the return path."""
+    body = _body(operation)
+    if body and isinstance(body[0], ast.If):
+        predicate = body[0].test
+        if (isinstance(predicate, ast.Compare) and isinstance(predicate.left, ast.Name)
+                and len(predicate.ops) == 1 and isinstance(predicate.ops[0], (ast.Is, ast.IsNot))
+                and isinstance(predicate.comparators[0], ast.Constant)
+                and predicate.comparators[0].value is None):
+            return predicate.left
+        return None
+    return _return_expression(operation)
 
 
 def forwarded_default(index, origin, symbol, changed_lines, deadline):
@@ -67,12 +85,12 @@ def forwarded_default(index, origin, symbol, changed_lines, deadline):
         if target_file.source.path == origin.source.path or not consumer.isidentifier():
             return None
         target = select_callable_from_tree(target_file.syntax.tree, consumer).node
-        returned = _return_expression(target)
-        if returned is None:
+        read = _consumer_read(target)
+        if read is None:
             return None
-        # Nested calls, closures and conditional reads need a richer model.
+        # A read is a lead only. Replay must establish all effects on the selected path.
         reads = set()
-        for node in ast.walk(returned):
+        for node in ast.walk(read):
             if isinstance(node, ast.Name):
                 reads.add(node.id)
             elif not isinstance(node, (ast.BinOp, ast.UnaryOp, ast.Constant, ast.Load,
@@ -93,5 +111,5 @@ def forwarded_default(index, origin, symbol, changed_lines, deadline):
     return target_file.source, target, dict(
         origin_path=origin.source.path, origin_symbol=symbol, default_line=defaults[seed].lineno,
         call_line=call.lineno, forwarded_name=seed, symbol=consumer, parameter=parameter,
-        line=returned.lineno, trigger_requirement='argument_omitted', runtime_dispatch='unestablished',
+        line=read.lineno, trigger_requirement='argument_omitted', runtime_dispatch='unestablished',
     )
