@@ -278,13 +278,14 @@ class SnapshotPythonIndex:
     def callers(self, target_path, target_symbol, side, deadline, *, direct_values=False):
         return self.references(target_path, target_symbol, side, deadline, direct_values=direct_values)
 
-    def references(self, target_path, target_symbol, side, deadline, *, direct_values=False, callbacks=False):
+    def references(self, target_path, target_symbol, side, deadline, *, direct_values=False, callbacks=False, tests_only=False):
         """Find imported calls and, when requested, callable arguments on this side."""
         from core.change_units import unit_kind
         from core.review.context_selection import _call_name, _caller_span, _imports
 
         _, modules = self.inventory(side, deadline)
-        paths = sorted((p for paths in modules.values() for p in paths if p != target_path),
+        paths = sorted((p for paths in modules.values() for p in paths
+                        if p != target_path and (not tests_only or unit_kind(p) == 'test')),
                        key=lambda p: (unit_kind(p) == 'test', p in self.changed_paths, p))
         results = []
         locations = set()

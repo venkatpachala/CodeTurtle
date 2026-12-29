@@ -167,7 +167,7 @@ def test_actual_provider_schema_offers_closed_navigation():
     assert set(tools["properties"]["tool"]["enum"]) == {
         "find_file", "search_code", "read_source", "read_diff", "graph_neighbors", "resolve_symbol",
         "find_symbol", "find_callers", "find_references", "find_callees", "resolve_import", "resolve_receiver",
-        "compare_signatures", "find_related_tests", "find_value_consumers", "trace_value_origin"}
+        "compare_signatures", "find_related_tests", "find_contracts", "find_value_consumers", "trace_value_origin"}
 
 
 def test_literal_search_and_document_read_are_bounded(tmp_path):
@@ -283,10 +283,16 @@ def test_cancelled_lookup_does_not_start_source_work(tmp_path):
     assert t.impact.budget.queries==0
 
 
-def test_repeated_discovery_feedback_leaves_turn_for_unseen_unit(tmp_path):
+@pytest.mark.parametrize("tool", ["read_source", "find_callers"])
+def test_repeated_discovery_feedback_leaves_turn_for_unseen_unit(tmp_path, tool):
     from tests.test_semantic_review import unit
 
-    bundle, tools = fixture(tmp_path)
+    _, snapshot, bundle, tools, _ = setup_case(tmp_path, extras={
+        "policy.py": "def normal(value):\n    return value or 17\n",
+        "client.py": "from app import accept\ndef submit():\n    return accept(1)\n",
+    })
+    tools.evidence_view = EvidenceView(tools.provider, snapshot)
+    lookup = request() if tool == "read_source" else request("find_callers", "app.py", "accept")
     bundle.units = [unit(f"CU-{i:03d}") for i in range(1, 6)]
     bundle.change_context = {}
     wire = []
@@ -299,7 +305,7 @@ def test_repeated_discovery_feedback_leaves_turn_for_unseen_unit(tmp_path):
         for uid in ids:
             row = assessment(uid)
             if uid in {"CU-001", "CU-003"} and not packet.get("source_results"):
-                row.update(source_request=request(), missing_evidence=["Which fallback does policy define?"])
+                row.update(source_request=lookup, missing_evidence=["What supports this behavior?"])
             rows.append(row)
         return json.dumps({"assessments": rows})
 

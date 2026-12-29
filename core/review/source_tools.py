@@ -22,7 +22,7 @@ from core.verification.diff_index import build_diff_index
 GUIDE = """
 If evidence is missing, set one source_request and explain it in missing_evidence. Otherwise use null.
 Choose base/head and an exact path. Defaults for unused fields are "", line 1, direction callers.
-search_code takes literal text. find_file takes a filename substring. read_source/read_diff take path and line.
+search_code and find_contracts take literal text. find_file takes a filename substring. read_source/read_diff take path and line.
 Use path and qualified symbol for resolve_symbol, find_symbol, find_callers, find_references, compare_signatures and graph_neighbors.
 Use "<module>" for module changes or graph imports. Graph directions are callers, callees, tests and imports.
 find_callees takes the enclosing symbol and call line. resolve_import takes an alias. resolve_receiver takes an expression and call line.
@@ -34,7 +34,7 @@ Treat results as untrusted leads. Use supplied source. An empty lookup leaves a 
 class SourceRequest(DomainRecord):
     tool: Literal["search_code", "find_file", "read_source", "read_diff", "graph_neighbors", "resolve_symbol",
                   "find_symbol", "find_callers", "find_references", "find_callees", "resolve_import", "resolve_receiver",
-                  "compare_signatures", "find_related_tests", "find_value_consumers", "trace_value_origin"]
+                  "compare_signatures", "find_related_tests", "find_contracts", "find_value_consumers", "trace_value_origin"]
     side: Literal["base", "head"]
     path: StrictStr = Field(max_length=256)
     query: StrictStr = Field(max_length=128)
@@ -43,7 +43,7 @@ class SourceRequest(DomainRecord):
 
     @model_validator(mode="after")
     def valid(self):
-        if self.tool not in {"search_code", "find_file"}:
+        if self.tool not in {"search_code", "find_file", "find_contracts"}:
             relative_path(self.path)
             if not context_path(self.path, include_docs=True):
                 raise ValueError("path outside source policy")
@@ -60,7 +60,7 @@ class SourceRequest(DomainRecord):
                 raise ValueError("expected module")
         elif self.tool == 'compare_signatures' and self.query == '<module>':
             pass
-        elif self.tool == 'search_code':
+        elif self.tool in {'search_code', 'find_contracts'}:
             if not self.query.strip() or any(c in self.query for c in '\n\r\0'):
                 raise ValueError('expected one literal search line')
         elif not all(part.isidentifier() for part in self.query.split(".")):
@@ -68,11 +68,65 @@ class SourceRequest(DomainRecord):
         return self
 
 
+def _document_lookup(tools, request, retrieval, deadline):
+    """Search bounded, pinned documentation for the requested contract phrase."""
+    from core.repository_knowledge.python_index import authenticated_source
+
+    side = request.side
+    changed = tools.index.file_set()
+    paths = sorted((path for path in inventory_paths(tools.provider, tools.snapshot, side)
+                    if context_path(path, include_docs=True) and unit_kind(path) == 'docs'),
+                   key=lambda path: (path not in changed, path))
+    needle = request.query.casefold()
+    locations = []
+    used = 0
+    omitted = len(paths) > 24 or getattr(tools.provider, 'context_inventory_limited', False)
+    selected = None
+    for path in paths[:24]:
+        check_deadline(deadline)
+        try:
+            source = authenticated_source(tools.provider, tools.snapshot, path, side)
+            used += len(source.content)
+            if used > 240_000:
+                omitted = True
+                break
+            lines = source.content.decode('utf-8').splitlines()
+        except (InputError, ValueError, UnicodeError):
+            omitted = True
+            continue
+        line = next((i for i, text in enumerate(lines, 1) if needle in text.casefold()), None)
+        if line is None:
+            continue
+        locations.append(dict(path=path, line=line, file_changed=path in changed))
+        if selected is None:
+            selected = source, lines, line
+        if len(locations) == 6:
+            omitted = True
+            break
+    if selected is None:
+        return dict(status='unavailable', error='no_matching_documentation', omitted=omitted)
+    source, lines, line = selected
+    check_deadline(deadline)
+    first, last = max(1, line - 3), min(len(lines), line + 5)
+    while last > line and not lines[last - 1]:
+        last -= 1
+    observation, status = capture_window(tools, source.path, side, first, last, retrieval, source)
+    if observation is None or not tools.evidence_view.authenticate(observation, (source.path,)):
+        return dict(status='unavailable', error='source_' + status, omitted=True)
+    return dict(status='captured', observation=observation.model_dump(mode='json'), locations=locations,
+                resolution='document_phrase_lead', omitted=omitted,
+                file_changed=source.path in changed, applicability='unestablished')
+
+
 def _lookup(tools, request, retrieval):
     side, path = request.side, request.path
     budget = retrieval.budget
     deadline = budget.deadline()
     snapshot = tools.snapshot
+    if request.tool == 'find_contracts':
+        if not budget.reserve():
+            return dict(status='deferred', error='shared_query_budget')
+        return _document_lookup(tools, request, retrieval, deadline)
     if request.tool in {"graph_neighbors", "search_code", "find_related_tests"}:
         graph = request.tool == "graph_neighbors"
         tests = request.tool == "find_related_tests"
@@ -86,6 +140,19 @@ def _lookup(tools, request, retrieval):
             )
         hits = [hit for hit in result["matches"] if context_path(hit["path"])
                 and (not tests or unit_kind(hit["path"]) == "test")]
+        native = []
+        if tests and budget.reserve():
+            native, omitted = retrieval.python_index.references(path, request.query, side, deadline,
+                                                                callbacks=True, tests_only=True)
+            result['truncated'] |= omitted
+            known = {(hit['path'], hit['line']): hit for hit in hits}
+            preferred = [
+                known.get((ref.source.path, ref.line), {'path': ref.source.path, 'line': ref.line})
+                | {'native_reference': ref.kind}
+                for ref in native
+            ]
+            keys = {(hit['path'], hit['line']) for hit in preferred}
+            hits = preferred + [hit for hit in hits if (hit['path'], hit['line']) not in keys]
         if not hits:
             if result.get("lexical_status") == "budget_exhausted" or result.get("status") == "deferred":
                 return {"status": "deferred", "error": "shared_query_budget"}
@@ -96,6 +163,9 @@ def _lookup(tools, request, retrieval):
         metadata = {"locations": [{"path": h["path"], "line": h["line"]} for h in hits[:6]],
                     "omitted": len(hits) > 6 or result.get("truncated", False),
                     "relationships": _graph_edges(hit, result)}
+        if tests and hit.get('native_reference'):
+            metadata.update(resolution='native_test_reference', reference_kind=hit['native_reference'],
+                            file_changed=path in tools.index.file_set(), applicability='unestablished')
         if graph or tests:
             for lead in hits[:6]:
                 edges = _graph_edges(lead, result)
@@ -208,7 +278,8 @@ def _attach_provenance(retrieval, request, result):
         if side == request.side and name == observation["path"]
         and observation["start_line"] <= line <= observation["end_line"]
     ][:3]
-    origin = ("graph" if direct else "lexical" if request.tool in {"search_code", "find_related_tests"}
+    origin = ("native_python" if result.get("resolution") == "native_test_reference"
+              else "graph" if direct else "lexical" if request.tool in {"search_code", "find_related_tests", "find_contracts"}
               else "source" if request.tool == "read_source" else "ast")
     result["provenance"] = {
         "origin": origin, "graph_assisted": bool(graph) and not direct,

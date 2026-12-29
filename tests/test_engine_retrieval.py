@@ -204,3 +204,74 @@ def test_decorated_member_keeps_consumer_source_with_unresolved_dispatch(tmp_pat
     delivered = pack_request_context({'impact_context': callers}, instruction='prompt', tools=tools)
     mark_request_delivery(tools, 'prompt\nPACKAGE\n' + json.dumps(delivered), 'semantic_discovery')
     assert all(row['delivered_to'] and row['role_status'] == 'ambiguous' for row in callers)
+
+
+def test_candidate_cap_shares_space_across_providers_and_keeps_overlap(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from core.repository_knowledge.snapshot_graph import LeadResult
+
+    _, tools = fixture(tmp_path)
+    graph_rows = [{"path": "other.py", "line": n, "artifact_id": "graph", "relation": "calls"}
+                  for n in range(1, 46)]
+    graph_rows.insert(0, {"path": "policy.py", "line": 1, "artifact_id": "graph", "relation": "defines"})
+    tools.impact.graph = SimpleNamespace(query=lambda *a, **k: LeadResult(
+        "partial", "missing endpoints", "graph", json.dumps(graph_rows)))
+    tools.impact._lexical["head"] = SimpleNamespace(search=lambda *a, **k: {
+        "status": "success", "matches": [{"path": "client.py", "line": 1}, {"path": "policy.py", "line": 1}],
+    })
+    result = tools.impact.query("normal", capture_previews=False)
+    rows = {(row["path"], row["line"]): row for row in result["matches"]}
+    assert len(rows) == 40
+    assert rows[("client.py", 1)]["origins"] == ["lexical"]
+    assert rows[("policy.py", 1)]["origins"] == ["graph", "lexical"]
+    assert rows[("policy.py", 1)]["relationships"] == [graph_rows[0]]
+    assert result["truncated"]
+
+
+def test_structural_test_beats_generic_graph_neighbor(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from core.repository_knowledge.snapshot_graph import LeadResult
+
+    _, snapshot, _, tools, _ = setup_case(tmp_path, extras={
+        "test_generic.py": "def test_accept_label():\n    assert 'accept'\n",
+        "test_contract.py": "from app import accept as invoke\ndef test_result():\n    assert invoke(2) == 2\n",
+    })
+    tools.evidence_view = EvidenceView(tools.provider, snapshot)
+    tools.impact.graph = SimpleNamespace(query=lambda *a, **k: LeadResult(
+        "partial", "navigation", "graph", json.dumps([
+            {"path": "test_generic.py", "line": 2, "artifact_id": "graph", "relation": "calls"},
+        ])))
+    result = ask(tools, request("find_related_tests", "app.py", "accept"))
+    assert result["observation"]["path"] == "test_contract.py"
+    assert result["provenance"]["origin"] == "native_python"
+    assert result["applicability"] == "unestablished"
+    assert any(item["path"] == "test_generic.py" for item in result["locations"])
+
+
+def test_contract_search_preserves_selected_side_and_no_automatic_authority(tmp_path):
+    from tests.test_input_snapshot import git
+    from core.input.snapshot import GitSnapshotProvider
+
+    _, _, _, tools, _ = setup_case(tmp_path, extras={
+        "CHANGES.rst": "Compatibility\n=============\nThe previous fallback remains stable.\n",
+    })
+    base = tools.snapshot.base_sha
+    (tmp_path / "CHANGES.rst").write_text("Compatibility\n=============\nThe new fallback is intentional.\n")
+    git(tmp_path, "commit", "-am", "document behavior")
+    provider = GitSnapshotProvider(tmp_path)
+    snapshot = provider.resolve(base)
+    from core.input.tools import SnapshotBundleTools
+    from core.repository_knowledge.snapshot_graph import SnapshotLeadRetrieval
+    from core.verification.diff_index import build_diff_index
+
+    fresh = SnapshotBundleTools(tools.bundle, index=build_diff_index(provider.diff(snapshot)),
+                                provider=provider, snapshot=snapshot, impact=SnapshotLeadRetrieval(provider, snapshot))
+    fresh.evidence_view = EvidenceView(provider, snapshot)
+    result = ask(fresh, request("find_contracts", "", "fallback is intentional"))
+    assert result["observation"]["path"] == "CHANGES.rst"
+    assert result["observation"]["revision_sha"] == snapshot.head_sha
+    assert result["file_changed"] and result["authority"] == "context_only"
+    missing = ask(fresh, request("find_contracts", "", "fallback is intentional", side="base"))
+    assert missing["status"] == "unavailable"

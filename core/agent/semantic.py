@@ -1138,8 +1138,9 @@ def run_semantic(agent, bundle, tools):
                           "assessment_repair_pending" if missing else "discovery_turn_limit")
                 entry = navigate(row, uid, can_follow, stage="semantic_discovery", defer_reason=reason)
                 if entry and can_follow:
-                    already_delivered = entry.get("reused") and any(
-                        prior.get("delivered") and prior["result"] == entry["result"]
+                    feedback = json.dumps(entry["result"], sort_keys=True) if entry.get("reused") else None
+                    already_delivered = feedback is not None and any(
+                        prior.get("delivered") and json.dumps(prior["result"], sort_keys=True) == feedback
                         for prior in calls if prior is not entry
                     )
                     if pending and already_delivered:
