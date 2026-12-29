@@ -1,0 +1,89 @@
+"""Graph admission is independent of a model's assessment."""
+from types import SimpleNamespace
+import os
+import time
+
+import pytest
+
+from core.repository_knowledge.graph_artifacts import (
+    EphemeralGraphStore, GraphUnavailable, SnapshotGraphStore,
+)
+from core.runtime.review_runtime import ReviewRuntime
+from core.output.publication import render_review_report
+from tests.test_snapshot_graphify import make_graph, IDENTITY, RecordedExtractor, recorded
+
+
+def test_store_honors_orchestrator_deadline(monkeypatch):
+    deadline = time.monotonic() + 7
+    monkeypatch.setattr('core.repository_knowledge.graph_artifacts.installed_identity', lambda: IDENTITY)
+    monkeypatch.setattr(SnapshotGraphStore, 'build', lambda *a, **kw: kw['deadline'])
+    assert EphemeralGraphStore().load(None, None, 'base', deadline=deadline) == deadline
+
+
+@pytest.mark.parametrize('bad', [('head',), ('base',), ('base', 'head')])
+def test_required_graph_denies_before_discovery(make_graph, monkeypatch, bad):
+    from config import settings
+    p, s, store, _ = make_graph()
+    monkeypatch.setattr(settings, 'graphify_snapshot_artifact_dir', str(store.root))
+    monkeypatch.setattr('core.repository_knowledge.graph_artifacts.installed_identity', lambda: IDENTITY)
+    original = SnapshotGraphStore.load
+    def fault(self, provider, snapshot, side, **kw):
+        if side in bad:
+            raise GraphUnavailable('extraction_absolute_deadline')
+        return original(self, provider, snapshot, side, **kw)
+    monkeypatch.setattr(SnapshotGraphStore, 'load', fault)
+    ctx = SimpleNamespace(review_snapshot=s, input_provider=p, files_changed=['pkg/api.py'],
+                          full_diff=p.diff(s), pr_base_sha=s.base_sha, pr_head_sha=s.head_sha)
+    from core.agent.bundle_agent import BundleAgent
+    runtime = ReviewRuntime(agent=BundleAgent(discovery_protocol='semantic'))
+    monkeypatch.setattr(runtime.agent, '_complete', lambda *a, **kw: pytest.fail('model reached'))
+    result = runtime.run(ctx, require_graph=True)
+    receipt = result.provenance['repository_readiness']
+    assert receipt['status'] == 'GRAPH_TREATMENT_UNAVAILABLE'
+    assert result.health.status == 'failed' and not result.approval_eligible
+    assert result.provenance['budget']['calls'] == 0 and not result.findings
+    report = render_review_report(result)
+    assert 'Not performed' in report and 'BUDGET_EXHAUSTED' not in report
+    for side in bad:
+        assert side.upper() in report and 'GRAPH_EXTRACTION_TIMEOUT' in report
+
+
+@pytest.mark.parametrize('workers', [1, 2])
+def test_readiness_warm(make_graph, workers):
+    p, s, store, graph = make_graph()
+    graph.prepare(time.monotonic()+10, workers=workers)
+    for side in ('base','head'):
+        record = graph.availability[side]
+        assert record['diagnostic']['cache_status'] == 'hit'
+        assert record['artifact_id'] == store.load(p, s, side).id
+        assert graph._index(side)[0].id == record['artifact_id']
+
+
+def test_cache_symlink_and_untrusted_root(make_graph, tmp_path):
+    p, s, store, _ = make_graph()
+    link = tmp_path/'alias'
+    link.symlink_to(store.root)
+    with pytest.raises(GraphUnavailable):
+        SnapshotGraphStore(link, identity=IDENTITY).load(p, s)
+    store.root.chmod(0o777)
+    with pytest.raises(GraphUnavailable):
+        store.load(p, s)
+
+
+def test_interrupted_publication_and_lock(make_graph, monkeypatch):
+    import fcntl
+    p, s, store, _ = make_graph()
+    dest = store.path(p,s)
+    original = dest.read_bytes()
+    def build():
+        store.build(p, s, extractor=RecordedExtractor(recorded('01_direct','head')))
+    with dest.with_suffix('.lock').open('rb') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with pytest.raises(GraphUnavailable, match='artifact_build_busy'):
+            build()
+    def interrupt(*args):
+        raise OSError('private message')
+    monkeypatch.setattr(os,'replace',interrupt)
+    with pytest.raises((GraphUnavailable,OSError)):
+        build()
+    assert dest.read_bytes() == original and not list(store.root.glob('*.tmp'))
