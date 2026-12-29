@@ -528,7 +528,7 @@ def inspect_default_delivery(row, tools, hyp, lead, package):
         paths = (hyp.file, obs.path)
         try:
             with tools.impact._lock, budget.active('retrieval'):
-                if any(index.inventory(side, budget.deadline())[1].get(module) != [obs.path]
+                if any(not index.unique_source_module(obs.path, side, budget.deadline())
                        for side in ('base', 'head')):
                     return None
                 if not budget.reserve():

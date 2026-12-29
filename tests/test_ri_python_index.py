@@ -120,3 +120,20 @@ def test_directional_context_uses_native_alias_fallback(tmp_path):
     assert row['source_provenance'][0]['origins'] == [
         {'provider': 'native_python', 'semantic_status': 'navigation_lead'},
     ]
+
+
+@pytest.mark.parametrize('shadow', ['other.abi.so', 'other.pyd', 'other.pyc', 'other'])
+def test_verification_requires_unambiguous_module_in_full_inventory(tmp_path, shadow):
+    from core.repository_knowledge.python_index import SnapshotPythonIndex
+
+    provider, snapshot, *_ = _fixture(tmp_path)
+    index = SnapshotPythonIndex(provider, snapshot)
+    assert index.unique_source_module('other.py', 'head')
+
+    (tmp_path / shadow).write_text('tracked import collision, never executed\n')
+    git(tmp_path, 'add', shadow)
+    git(tmp_path, 'commit', '-m', 'add import collision')
+    newer = provider.resolve(snapshot.base_sha)
+    index = SnapshotPythonIndex(provider, newer)
+    assert index.unique_source_module('other.py', 'base')
+    assert not index.unique_source_module('other.py', 'head')

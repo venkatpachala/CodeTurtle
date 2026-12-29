@@ -267,7 +267,8 @@ class SourceFindingVerifier:
             default_paths = (default_path,) if default_scope else ()
             paths = tuple(dict.fromkeys((candidate.file, *default_paths, *self.context_paths(candidate, bundle))))
             observations, gaps = collect_observations(self.provider, self.snapshot, paths, max_chars=10_000,
-                focus_symbols={candidate.file: candidate.symbol}, focus_lines={candidate.file: candidate.start_line})
+                focus_symbols={candidate.file: candidate.symbol}, focus_lines={candidate.file: candidate.start_line},
+                check_remaining=self.budget.remaining if default_scope else None)
             gaps += tuple(f"required HEAD context absent: {obs.path}" for obs in observations
                           if obs.revision_side == "head" and obs.status == "absent")
             self.observations.update({obs.id: obs for obs in observations})
@@ -308,10 +309,8 @@ class SourceFindingVerifier:
 
                 deadline = self.budget.started + self.budget.max_wall_seconds
                 python_index = SnapshotPythonIndex(self.provider, self.snapshot)
-                module = default_path.removesuffix('.py')
-                if (getattr(self.provider, 'context_inventory_limited', False) or
-                        any(python_index.inventory(side, deadline)[1].get(module) != [default_path]
-                            for side in ('base', 'head'))):
+                if any(not python_index.unique_source_module(default_path, side, deadline)
+                       for side in ('base', 'head')):
                     reason = 'cross-file default claim has ambiguous module resolution'
                     return 'UNCERTAIN'
                 checked = verify_default_consumer(candidate, observations)
@@ -319,6 +318,7 @@ class SourceFindingVerifier:
                     reason = 'cross-file default claim lacks a replayable transition and unchanged authority'
                     return 'UNCERTAIN'
                 validate_finding_decision(checked, candidate, {o.id: o for o in observations}, gaps)
+                self.budget.remaining()
                 decision, verdict, status, reason = checked, 'supported', 'completed', checked.rationale
                 method, rule_id = 'source_rule', DEFAULT_RULE
                 return 'VERIFIED'

@@ -209,6 +209,31 @@ class SnapshotPythonIndex:
                 self._inventories[side] = (tuple(paths), dict(modules))
             return self._inventories[side]
 
+    def unique_source_module(self, path, side, deadline=None):
+        """Require an unambiguous top-level local Python source for bounded replay."""
+        if getattr(self.provider, 'context_inventory_limited', False):
+            return False
+        module = path.removesuffix('.py')
+        paths, modules = self.inventory(side, deadline)
+        if modules.get(module) != [path]:
+            return False
+        for entry in paths:
+            check_deadline(deadline)
+            parts = PurePosixPath(entry).parts
+            if parts[0] == 'src':
+                parts = parts[1:]
+            if not parts:
+                continue
+            root = parts[0]
+            if root == module and (len(parts) == 1 or (
+                len(parts) == 2 and parts[1].startswith('__init__.')
+                and parts[1].endswith(('.so', '.pyd', '.pyc'))
+            )):
+                return False
+            if len(parts) == 1 and root.startswith(f'{module}.') and root.endswith(('.so', '.pyd', '.pyc')):
+                return False
+        return True
+
     def resolve_import(self, origin, expression, deadline, *, operation=None, qualified=False):
         """Follow an explicit import and bounded package re-exports on one revision."""
         from core.intelligence.call_binding import _scope_binds

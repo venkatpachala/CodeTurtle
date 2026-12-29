@@ -109,6 +109,7 @@ def compare_default_consumer(observations, path, symbol, consumer_path, consumer
                 return None
             facts[side] = dict(outcome=transition['base'], contract=ast.get_docstring(operation),
                               origin=origin[side], downstream=downstream[side], line=default.lineno,
+                              contract_range=(operation.body[0].lineno, operation.body[0].end_lineno),
                               consumer_range=(callee.lineno, callee.end_lineno),
                               default=ast.dump(default))
             # Compare structure apart from the default and the independently checked contract.
@@ -147,7 +148,8 @@ def verify_default_consumer(candidate, observations):
         row = facts[side]
         first, last = row['consumer_range']
         for observation, start, end in ((row['origin'], row['line'], row['line']),
-                                         (row['downstream'], first, last)):
+                                        (row['origin'], *row['contract_range']),
+                                        (row['downstream'], first, last)):
             citations.append(SourceCitation(observation_id=observation.id, start_line=start, end_line=end,
                 quote='\n'.join(observation.text.splitlines()[start-1:end])))
     return FindingDecision(verdict='supported', checked_trigger=candidate.violating_condition,

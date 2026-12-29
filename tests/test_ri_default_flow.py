@@ -208,7 +208,7 @@ def test_default_consumer_candidate_is_independently_replayed(tmp_path, monkeypa
         assert verification.verdict == 'unresolved'
     else:
         assert verification.source_rule_id == 'python-default-consumer-contract-v1'
-        assert len(verification.decision.supporting_citations) == 4
+        assert len(verification.decision.supporting_citations) == 6
         report = render_review_report(result)
         assert 'Compatibility contract' in report
         assert 'arithmetic.py' in report
