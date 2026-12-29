@@ -87,3 +87,52 @@ def test_interrupted_publication_and_lock(make_graph, monkeypatch):
     with pytest.raises((GraphUnavailable,OSError)):
         build()
     assert dest.read_bytes() == original and not list(store.root.glob('*.tmp'))
+
+
+@pytest.mark.parametrize('field,value', [('quarantine', None), ('quarantine', {'records':None}),
+                                          ('ambiguous_node_ids', [None]), ('failed_sources', 1)])
+def test_malformed_metadata_degrades_even_with_matching_digest(make_graph, field, value):
+    import json
+    from core.repository_knowledge.graph_artifacts import digest
+    p, s, store, graph = make_graph()
+    dest = store.path(p, s)
+    envelope = json.loads(dest.read_bytes())
+    envelope['raw'][field] = value
+    envelope['output_hash'] = digest(envelope['raw'])
+    dest.write_text(json.dumps(envelope))
+    graph.prepare(time.monotonic()+10)
+    assert graph.availability['head']['code'] == 'GRAPH_ARTIFACT_INVALID'
+
+
+def test_writable_artifact_and_lock_rejected(make_graph):
+    p, s, store, _ = make_graph()
+    path = store.path(p, s)
+    path.chmod(0o666)
+    with pytest.raises(GraphUnavailable):
+        store.load(p, s)
+    path.with_suffix('.lock').chmod(0o666)
+    with pytest.raises(GraphUnavailable):
+        store.build(p, s, reuse=True, extractor=RecordedExtractor(recorded('01_direct','head')))
+
+
+def test_git_inventory_observes_remaining_deadline(make_graph, monkeypatch):
+    from core.input.snapshot import source_deadline
+    from subprocess import CompletedProcess
+    p, s, _, _ = make_graph()
+    def run(command, **kw):
+        assert 0 < kw['timeout'] <= 1
+        return CompletedProcess(command, 0)
+    monkeypatch.setattr('subprocess.run', run)
+    with source_deadline(time.monotonic()+1):
+        p._git('ls-tree', limit=1024)
+
+
+def test_projection_expiry_stays_visible(make_graph, monkeypatch):
+    p, s, store, graph = make_graph()
+    def fail(*a, **kw):
+        from core.repository_knowledge.graph_diagnostics import note
+        note(substage='projection')
+        raise GraphUnavailable('retrieval_deadline')
+    monkeypatch.setattr(store, '_projection', fail)
+    graph.prepare(time.monotonic()+5)
+    assert all(r['code']=='GRAPH_PROJECTION_TIMEOUT' for r in graph.availability.values())

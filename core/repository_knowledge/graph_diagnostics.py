@@ -26,7 +26,7 @@ _CODES = {
                      'index_source_drift'), 'SOURCE_DRIFT'),
     **dict.fromkeys(('artifact_identity','artifact_schema','artifact_field_limit','graph_size_limit',
                      'foreign_source','invalid_graph_path'), 'ARTIFACT_INVALID'),
-    **dict.fromkeys(('no_eligible_python_source','side_inventory_unavailable'), 'SOURCE_UNAVAILABLE'),
+    **dict.fromkeys(('no_eligible_python_source','side_inventory_unavailable','source_inventory_unavailable'), 'SOURCE_UNAVAILABLE'),
 }
 SAFE_CODES = {'GRAPH_' + code for code in _CODES.values()} | {
     'GRAPH_UNKNOWN_FAILURE','GRAPH_INDEX_FAILED','GRAPH_PROJECTION_FAILED',

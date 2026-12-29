@@ -5,6 +5,9 @@ import hashlib
 import json
 import subprocess
 import tempfile
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path, PurePosixPath
 from typing import Literal, Protocol
 
@@ -69,6 +72,20 @@ class ReviewInputProvider(Protocol):
     def read(self, snapshot: ReviewSnapshot, path: str, side: RevisionSide = "head") -> SourceRead: ...
 
 
+_deadline = ContextVar('source_deadline', default=None)
+
+
+@contextmanager
+def source_deadline(deadline):
+    """Narrow Git waits for the calling operation without mutating a shared provider."""
+    previous = _deadline.get()
+    token = _deadline.set(deadline if previous is None else min(previous, deadline) if deadline is not None else previous)
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
+
+
 class GitSnapshotProvider:
     """Read exact committed trees without checking out or importing PR code.
 
@@ -95,8 +112,14 @@ class GitSnapshotProvider:
         command = ["git", "--no-optional-locks", "-C", str(self.root), *args]
         try:
             with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+                timeout = self.timeout_seconds
+                deadline = _deadline.get()
+                if deadline is not None:
+                    timeout = min(timeout, deadline - time.monotonic())
+                    if timeout <= 0:
+                        raise InputError("source deadline expired")
                 result = subprocess.run(command, stdout=output, stderr=errors,
-                                        timeout=self.timeout_seconds, check=False)
+                                        timeout=timeout, check=False)
                 if result.returncode:
                     raise InputError(f"git {args[0]} failed (exit {result.returncode})")
                 if output.tell() > limit:

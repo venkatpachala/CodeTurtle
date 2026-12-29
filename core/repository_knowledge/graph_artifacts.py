@@ -12,7 +12,7 @@ import stat
 import tempfile
 import time
 
-from core.input.snapshot import InputError
+from core.input.snapshot import InputError, source_deadline
 from .graph_diagnostics import note
 
 VERSION = '0.9.50'
@@ -65,7 +65,12 @@ def relative_path(value):
     return value
 
 
-def bounded_file(path, limit):
+def _trusted_file(info):
+    return (stat.S_ISREG(info.st_mode) and info.st_uid in {0, os.geteuid()}
+            and not info.st_mode & 0o022 and info.st_nlink == 1)
+
+
+def bounded_file(path, limit, *, cache=False):
     """Nonblocking/no-follow regular-file read, including corrupt FIFO/symlink caches."""
     try:
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -74,6 +79,8 @@ def bounded_file(path, limit):
     fd = os.open(path, flags)
     with os.fdopen(fd, 'rb') as stream:
         info = os.fstat(stream.fileno())
+        if cache and not _trusted_file(info):
+            raise GraphUnavailable('invalid_cache_root')
         if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             raise GraphUnavailable('artifact_size_or_type')
         result = stream.read(limit + 1)
@@ -156,8 +163,19 @@ class SnapshotGraphStore:
                 raise GraphUnavailable('invalid_cache_root')
 
     def _projection(self, provider, snapshot, side, deadline=None):
-        note(substage="projection", provider_id=digest(self.identity))
+        note(substage='projection', provider_id=digest(self.identity))
         deadline = deadline if deadline is not None else time.monotonic() + 30
+        with source_deadline(deadline):
+            try:
+                result = self._project_sources(provider, snapshot, side, deadline)
+            except InputError as exc:
+                if time.monotonic() >= deadline:
+                    raise GraphUnavailable('retrieval_deadline') from exc
+                raise GraphUnavailable('source_inventory_unavailable') from exc
+            check_deadline(deadline)
+            return result
+
+    def _project_sources(self, provider, snapshot, side, deadline):
         check_deadline(deadline)
         if side not in {'base', 'head'}:
             raise GraphUnavailable('invalid_side')
@@ -284,7 +302,7 @@ class SnapshotGraphStore:
                     'side': side, 'revision': snapshot.revision(side), 'source_manifest_hash': digest(files),
                     'files': files, 'omissions': omissions, 'provider': self.identity,
                     'config': {'limits': asdict(self.limits), 'source_policy': 'python-regular-utf8-v1',
-                               'projection': 'changed-import-consumer-first-v2', 'normalization': 'quarantine-unanchored-v1',
+                               'projection': 'changed-import-consumer-first-v2', 'normalization': 'quarantine-unanchored-v1', 'validation': 'bounded-metadata-v2',
                                'parallel': False, 'max_workers': 1, 'extractor': 'raw-extract-v1',
                                'implementation': digest([hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
                                                          for name in ('graph_extract.py', 'graph_extract_worker.py')]), 'execution_profile': 'bwrap-2GiB-60cpu-120wall-v1'}}
@@ -343,6 +361,14 @@ class SnapshotGraphStore:
             raise GraphUnavailable('artifact_schema')
         if len(raw['nodes']) > self.limits.max_nodes or len(raw['edges']) > self.limits.max_edges:
             raise GraphUnavailable('graph_size_limit')
+        quarantine = raw.get('quarantine')
+        ambiguous = raw.get('ambiguous_node_ids')
+        if (not isinstance(quarantine, dict) or not isinstance(quarantine.get('records'), list)
+                or len(quarantine['records']) > self.limits.max_nodes + self.limits.max_edges
+                or not isinstance(ambiguous, list)
+                or any(not isinstance(value, str) or len(value) > 512 for value in ambiguous)
+                or not isinstance(raw.get('failed_sources', []), list)):
+            raise GraphUnavailable('artifact_schema')
         if digest(raw) != envelope['output_hash']:
             raise GraphUnavailable('artifact_hash')
         members = {f['path'] for f in expected['files']}
@@ -367,7 +393,7 @@ class SnapshotGraphStore:
                 raise GraphUnavailable('artifact_missing')
             expected, bodies = self._projection(provider, snapshot, side, deadline)
             note(substage='cache')
-            data = bounded_file(self.root / (digest(expected) + '.json'), self.limits.max_artifact_bytes)
+            data = bounded_file(self.root / (digest(expected) + '.json'), self.limits.max_artifact_bytes, cache=True)
             artifact = self._decode(data, expected, bodies, deadline)
             note(cache_status='hit')
             return artifact
@@ -402,7 +428,7 @@ class SnapshotGraphStore:
             raise GraphUnavailable('atomic_cache_unavailable') from exc
         fd = os.open(self.root / (key + '.lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         with os.fdopen(fd, 'a+b') as lock:
-            if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
+            if not _trusted_file(os.fstat(lock.fileno())):
                 raise GraphUnavailable('invalid_lock')
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -411,7 +437,7 @@ class SnapshotGraphStore:
             # Reuse only a fully validated envelope for this exact projection.
             if reuse:
                 try:
-                    data = bounded_file(self.root / (key + '.json'), self.limits.max_artifact_bytes)
+                    data = bounded_file(self.root / (key + '.json'), self.limits.max_artifact_bytes, cache=True)
                     artifact = self._decode(data, expected, bodies, deadline)
                     note(cache_status='hit')
                     return artifact
