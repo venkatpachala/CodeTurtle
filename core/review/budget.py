@@ -64,7 +64,7 @@ class ReviewBudget:
 
     def cancel(self, reason='owner_cancelled'):
         with self._lock:
-            self.cancellation_reason=reason if reason in {'owner_cancelled','worker_cancelled','deadline_exceeded'} else 'owner_cancelled'
+            self.cancellation_reason=reason if reason in {'owner_cancelled','worker_cancelled','deadline_exceeded','graph_treatment_unavailable','financial_admission_denied'} else 'owner_cancelled'
             self._cancelled.set()
         emit('budget.cancelled',reason=self.cancellation_reason)
 

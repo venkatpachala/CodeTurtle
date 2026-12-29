@@ -6,6 +6,7 @@ from datetime import datetime
 import hashlib
 import json
 from rich.console import Console
+from core.gateway.broker_denial import BrokerDeniedBeforeDispatch
 from core.review.budget import AdmissionAdvice, BudgetExceeded
 from core.review.diagnostics import emit
 
@@ -297,6 +298,14 @@ class AIGateway:
                 if budget is not None and not wait_recorded:
                     budget.record_provider_wait(budget_lane, time.monotonic() - waiting_since)
                 if isinstance(e,BudgetExceeded):raise
+                if isinstance(e, BrokerDeniedBeforeDispatch):
+                    if budget is not None:
+                        budget.provider_finish(success=False, returned=True)
+                        budget.cancel(e.kind)
+                    emit("broker.denied", agent_name=agent_name, attempt=attempt+1,
+                         reason=e.kind, usage="not_sent", http_attempts=0,
+                         transmission_state="confirmed_not_sent", retry_allowed=False)
+                    raise
                 if budget is not None:
                     budget.provider_finish(success=False,returned=provider_returned)
                 emit("gateway.failed" if provider_returned else "provider.failed", agent_name=agent_name, attempt=attempt+1,

@@ -15,6 +15,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StringConstraints, create_model, model_validator
 
 from core.agent.hypothesis import ReviewHypothesis
+from core.gateway.broker_denial import BrokerDeniedBeforeDispatch
 from core.agent.parse import parse_agent_document
 from core.domain.review_contracts import DomainRecord
 from core.domain.finding_verification import Outcome, DispositionAssessment, VerificationAttempt, disposition_for, response_conclusion
@@ -1196,6 +1197,9 @@ def run_semantic(agent, bundle, tools):
             else:
                 next_stage = "semantic_discovery"
         except (ValueError,RuntimeError) as error:
+            if isinstance(error, BrokerDeniedBeforeDispatch):
+                errors.append(dict(stage="assessment", error=error.kind, category="broker"))
+                break
             rejection("assessment", error, bundle_id=bundle.id)
             errors.append({"stage":"assessment","error":str(error)[:700],
                            "category":"budget" if isinstance(error, BudgetExceeded) else "protocol"})
@@ -1265,7 +1269,8 @@ def run_semantic(agent, bundle, tools):
             investigate(hyp, priority="after_discovery")
     finalize_navigation(tools, calls)
     incomplete = bool(rejections) or any(a['status']=='unknown' for a in assessments) or any(r['status']!='completed' or r.get('investigation',{}).get('disposition') in {'unresolved','deferred'} for r in proof_runs)
-    status = ("BUDGET_EXHAUSTED" if not valid and any(e.get('category') == 'budget' or "budget exhausted" in e.get("error", "") for e in errors)
+    denial = next((e["error"] for e in errors if e.get("category") == "broker"), None)
+    status = (denial.upper() if denial else "BUDGET_EXHAUSTED" if not valid and any(e.get('category') == 'budget' or "budget exhausted" in e.get("error", "") for e in errors)
               else "INVALID_SCHEMA" if admitted and not valid
               else "PARTIAL" if incomplete else "VALID_CANDIDATES" if candidates else "VALID_EMPTY")
     return AgentRunResult(status=status,candidates=candidates,raw_outputs=raw,tool_calls=calls,hypotheses=hypotheses,

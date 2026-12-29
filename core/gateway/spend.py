@@ -181,6 +181,9 @@ class SpendLedger:
         reservation.status = "released_unsent"
         reservation.actual_nano = 0
         reservation.usage_status = "not_sent"
+        reservation.finished_at = time.time()
+        emit("spend.released_unsent", reservation_id=reservation.id, lane=reservation.lane,
+             released_nano=reservation.reserved_nano, charged_nano=0, usage_status="not_sent")
 
 
 def _actual(reservation: Reservation, usage: dict | None) -> tuple[int, str]:

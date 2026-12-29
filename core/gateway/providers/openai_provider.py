@@ -19,6 +19,7 @@ import urllib.request
 
 from pydantic import BaseModel
 
+from core.gateway.broker_denial import BrokerDeniedBeforeDispatch, TrustedBrokerTransport
 from core.gateway.pricing import (
     ALLOWED_EFFORT,
     CONTEXT_WINDOW,
@@ -295,7 +296,22 @@ def invoke_prepared(call, *, admitted_count=None, lane=None, transport=None, api
         if before_send is not None:
             limit = min(limit, before_send())
         sent = True
-        status, raw = sender(ENDPOINT, headers, payload, limit)
+        if type(sender) is TrustedBrokerTransport:
+            try:
+                reply = sender.dispatch(payload, limit)
+            except Exception:
+                # Malformed frames, uncertain dispatch and channel failures
+                # retain the reservation. Do not expose a raw broker message.
+                raise ProviderFailure("transport") from None
+            if type(reply) is BrokerDeniedBeforeDispatch:
+                sent = False
+                raise reply
+            status, raw = reply
+        else:
+            try:
+                status, raw = sender(ENDPOINT, headers, payload, limit)
+            except BrokerDeniedBeforeDispatch:
+                raise ProviderFailure("transport") from None
         try:
             data = json.loads(raw.decode())
         except (UnicodeError, json.JSONDecodeError):
