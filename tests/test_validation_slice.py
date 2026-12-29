@@ -110,3 +110,29 @@ def test_automatic_contract_reuse_only_when_omitted(tmp_path, delivered):
     else:
         assert second["reused"] and second["result"] == first["result"]
     assert tools.impact.budget.queries == count
+
+
+def test_bounded_contract_projection_preserves_exact_source_and_omission(tmp_path):
+    import json
+    from core.review.context_selection import pack_request_context
+    from core.review.source_tools import SourceRequest, explore
+
+    provider, snapshot, _, tools, _ = setup_case(tmp_path, extras={"README.md": "A stable feature.\n"})
+    tools.evidence_view = EvidenceView(provider, snapshot)
+    query = SourceRequest.model_validate(request("find_contracts", "", "stable feature"))
+    record = explore(tools, query, calls=[], review_budget=None, origin="claim", question="Which scope?",
+                     capacity=True, model_directed=False)
+    entry = {k: record[k] for k in ("id", "question", "request", "result")}
+    package = pack_request_context({"source_results": [entry]}, instruction="inspect", tools=tools,
+                                   stage="semantic_proof", limit=800, compact_json=True)
+    lead, = package["document_leads"]
+    assert lead["revision_sha"] == snapshot.head_sha
+    assert lead["text"] == record["result"]["observation"]["text"] == "A stable feature."
+    receipt = tools.context_packing[-1]
+    assert receipt["prompt_characters"] == len("inspect\nPACKAGE\n" + json.dumps(package, separators=(",", ":")))
+    assert receipt["omissions"][0]["reason"] == "navigation_metadata_omitted_source_retained"
+    assert receipt["packed_navigation"] == []
+    entry["result"]["observation"]["text"] = "forged"
+    rejected = pack_request_context({"source_results": [entry]}, instruction="inspect", tools=tools,
+                                    stage="semantic_proof", limit=800, compact_json=True)
+    assert "document_leads" not in rejected

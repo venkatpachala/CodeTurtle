@@ -917,7 +917,7 @@ def validate_question_records(tools, record):
     return all(isinstance(r,dict) and r.get('question')==expected.get(r.get('question',{}).get('id')) for r in rows) and len({r['question']['id'] for r in rows})==len(expected)
 
 
-def pack_request_context(package, *, instruction, tools=None, stage='semantic_discovery', limit=None, overflow_limit=None):
+def pack_request_context(package, *, instruction, tools=None, stage='semantic_discovery', limit=None, overflow_limit=None, compact_json=False):
     if limit is None:
         from core.review.context_budget import context_character_limit
         limit = context_character_limit()
@@ -990,7 +990,8 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
     # the number or length of omitted items; the full ledger stays external.
     package['context_omissions']={'present':bool(package.get('context_omissions',{}).get('present')),
                                   'details':'context_packing'}
-    def size(candidate):return len(instruction+'\nPACKAGE\n'+json.dumps(candidate))
+    def size(candidate):
+        return len(instruction + '\nPACKAGE\n' + json.dumps(candidate, separators=(',', ':') if compact_json else None))
     def omit(field,index,value,reason,required=False):
         identity={'field':field,'index':index,'sha256':hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()}
         if isinstance(value,dict):
@@ -1154,7 +1155,24 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             package = trial
             seen.add(observation_id)
         else:
-            omit('source_results', index, entry, 'supplementary_document_omission')
+            # The registered navigation envelope was too large. Retain an
+            # exact, independently authenticated source excerpt if possible.
+            # Never mark this as delivery of the full navigation packet.
+            obs = getattr(tools, 'source_observations', {}).get(observation_id)
+            view = getattr(tools, 'evidence_view', None)
+            reason = 'supplementary_document_omission'
+            if (obs is not None and view is not None and view.authenticate(obs, (obs.path,))
+                    and obs.model_dump(mode='json') == entry['result']['observation']):
+                excerpt = {key: entry['result']['observation'][key] for key in (
+                    'id', 'revision_side', 'revision_sha', 'path', 'start_line', 'end_line', 'text')}
+                excerpt['applicability'] = 'unestablished'
+                trial = copy.deepcopy(package)
+                trial.setdefault('document_leads', []).append(excerpt)
+                if size(trial) <= limit:
+                    package = trial
+                    seen.add(observation_id)
+                    reason = 'navigation_metadata_omitted_source_retained'
+            omit('source_results', index, entry, reason)
     # Navigation summaries never evict actual observations. Fold repeated
     # declaration metadata into one bounded map when the packet has room.
     for index,row,packet in metadata_packets:
@@ -1195,7 +1213,8 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             elif isinstance(value, list):
                 for nested in value:
                     yield from source_ids(nested)
-        retained = sorted(set(source_ids(package)))
+        retained = sorted(set(source_ids(package)) | {
+            row['id'] for row in package.get('document_leads', ()) if row['id'] in seen})
         tools.context_packing=getattr(tools,'context_packing',[])+[dict(stage=stage,omissions=omissions,
             hypothesis_id=package.get('hypothesis_id'), retained_observation_ids=retained,
             packed_navigation=[entry['id'] for entry in package.get('source_results', ())],

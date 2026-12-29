@@ -766,11 +766,16 @@ def run_semantic(agent, bundle, tools):
                 from core.review.proof_context import compact_proof
                 package = compact_proof(package, tools)
 
+            compact_json = bool(getattr(tools, 'optional_contract_ids', ()))
+
+            def proof_json(payload):
+                return json.dumps(payload, separators=(',', ':') if compact_json else None)
+
             def pack_proof(payload, stage="semantic_proof"):
                 from core.review.context_selection import pack_request_context
 
                 return pack_request_context(payload, instruction=proof_instruction, tools=tools, stage=stage,
-                    limit=prompt_cap, overflow_limit=proof_overflow_limit(agent.budget, prompt_cap) if adaptive else None)
+                    limit=prompt_cap, compact_json=compact_json, overflow_limit=proof_overflow_limit(agent.budget, prompt_cap) if adaptive else None)
 
             decomposed = None
             proof_state = package
@@ -791,7 +796,7 @@ def run_semantic(agent, bundle, tools):
                     record['context_disposition'] = 'proof_context_unavailable'
                     raise
             try:
-                answer = decomposed or schema.model_validate(complete_proof(proof_instruction + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof"))
+                answer = decomposed or schema.model_validate(complete_proof(proof_instruction + "\nPACKAGE\n" + proof_json(package), schema, "semantic_proof"))
             except ValueError as exc:
                 if record["attempts"] and call_failure != "provider":
                     record["attempts"][-1]["assessment"] = disposition_for("invalid_response",reported=reported_conclusion,
@@ -803,7 +808,7 @@ def run_semantic(agent, bundle, tools):
                 package = pack_proof({**proof_state, "validation_feedback": str(exc)[:500]},
                                      "semantic_proof_repair")
                 record["repair_attempted"] = True
-                answer = schema.model_validate(complete_proof(proof_instruction + "\nPACKAGE\n" + json.dumps(package), schema, "semantic_proof_repair"))
+                answer = schema.model_validate(complete_proof(proof_instruction + "\nPACKAGE\n" + proof_json(package), schema, "semantic_proof_repair"))
             # Dependent reads reuse the canonical proof state, original spans,
             # registered tool feedback and shared reservations. Standalone legacy
             # probes retain their two-call contract; adaptive runtime claims can
@@ -828,7 +833,7 @@ def run_semantic(agent, bundle, tools):
                     break
                 package = pack_proof({**proof_state, 'source_results': proof_history(unit_id, hyp.id),
                                       'source_turns_remaining': max(0, proof_limit - len(record['attempts']) - 1)})
-                prompt = proof_instruction + '\nPACKAGE\n' + json.dumps(package)
+                prompt = proof_instruction + '\nPACKAGE\n' + proof_json(package)
                 if not navigation_feedback_in_prompt(prompt, followup):
                     iteration['termination'] = 'requested_source_omitted'
                     break
