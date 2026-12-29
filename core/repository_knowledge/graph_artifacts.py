@@ -13,6 +13,7 @@ import tempfile
 import time
 
 from core.input.snapshot import InputError
+from .graph_diagnostics import note
 
 VERSION = '0.9.50'
 UPSTREAM = '43d54acbfa9e731f7a592bb582c1f4b9d48ed73e'
@@ -140,7 +141,22 @@ class SnapshotGraphStore:
         if self.identity.get('version') != VERSION or self.identity.get('upstream') != UPSTREAM or self.identity.get('source_hash') != digest(PINS):
             raise GraphUnavailable('unqualified_provider_identity')
 
+    def _trusted_root(self, provider):
+        # The configured cache must be private to the runtime, outside target control.
+        root = self.root.absolute()
+        target = getattr(provider, 'root', None)
+        if (root.resolve() != root or (target and root.is_relative_to(Path(target).resolve()))):
+            raise GraphUnavailable('invalid_cache_root')
+        for parent in (root, *root.parents):
+            if not parent.exists():
+                continue
+            info = parent.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in {0, os.geteuid()}
+                    or (info.st_mode & 0o022 and (parent == root or not info.st_mode & stat.S_ISVTX))):
+                raise GraphUnavailable('invalid_cache_root')
+
     def _projection(self, provider, snapshot, side, deadline=None):
+        note(substage="projection", provider_id=digest(self.identity))
         deadline = deadline if deadline is not None else time.monotonic() + 30
         check_deadline(deadline)
         if side not in {'base', 'head'}:
@@ -269,7 +285,10 @@ class SnapshotGraphStore:
                     'files': files, 'omissions': omissions, 'provider': self.identity,
                     'config': {'limits': asdict(self.limits), 'source_policy': 'python-regular-utf8-v1',
                                'projection': 'changed-import-consumer-first-v2', 'normalization': 'quarantine-unanchored-v1',
-                               'parallel': False, 'max_workers': 1, 'extractor': 'raw-extract-v1', 'execution_profile': 'bwrap-2GiB-60cpu-120wall-v1'}}
+                               'parallel': False, 'max_workers': 1, 'extractor': 'raw-extract-v1',
+                               'implementation': digest([hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
+                                                         for name in ('graph_extract.py', 'graph_extract_worker.py')]), 'execution_profile': 'bwrap-2GiB-60cpu-120wall-v1'}}
+        note(validated_sources=len(files), projection_digest=identity["source_manifest_hash"])
         return identity, bodies
 
     def _quarantine(self, raw, expected):
@@ -311,8 +330,12 @@ class SnapshotGraphStore:
         return self.root / (digest(identity) + '.json')
 
     def _decode(self, data, expected, bodies=(), deadline=None):
+        note(substage='validation', artifact_bytes=len(data))
         check_deadline(deadline)
-        envelope = json.loads(data)
+        try:
+            envelope = json.loads(data)
+        except (ValueError, RecursionError) as exc:
+            raise GraphUnavailable('artifact_decode') from exc
         if not isinstance(envelope, dict) or set(envelope) != {'identity', 'output_hash', 'raw'} or envelope['identity'] != expected:
             raise GraphUnavailable('artifact_identity')
         raw = envelope['raw']
@@ -332,15 +355,27 @@ class SnapshotGraphStore:
                     raise GraphUnavailable('artifact_field_limit')
             if 'source_file' in item and relative_path(item['source_file']) not in members:
                 raise GraphUnavailable('foreign_source')
+        check_deadline(deadline)
         return GraphArtifact(encode(expected | {'output_hash': envelope['output_hash']}), encode(raw), tuple(sorted(dict(bodies).items())))
 
     def load(self, provider, snapshot, side='head', *, deadline=None):
         try:
+            note(substage='cache', cache_status='lookup')
+            self._trusted_root(provider)
             if not self.root.is_dir():
+                note(cache_status='miss')
                 raise GraphUnavailable('artifact_missing')
             expected, bodies = self._projection(provider, snapshot, side, deadline)
+            note(substage='cache')
             data = bounded_file(self.root / (digest(expected) + '.json'), self.limits.max_artifact_bytes)
-            return self._decode(data, expected, bodies, deadline)
+            artifact = self._decode(data, expected, bodies, deadline)
+            note(cache_status='hit')
+            return artifact
+        except GraphUnavailable:
+            raise
+        except FileNotFoundError as exc:
+            note(cache_status='miss')
+            raise GraphUnavailable('artifact_missing') from exc
         except (OSError, ValueError, TypeError, KeyError, RecursionError, InputError) as exc:
             raise GraphUnavailable('artifact_unavailable:' + type(exc).__name__) from exc
 
@@ -355,7 +390,10 @@ class SnapshotGraphStore:
         expected, bodies = self._projection(provider, snapshot, side, deadline)
         if not bodies:
             raise GraphUnavailable('no_eligible_python_source')
-        self.root.mkdir(parents=True, exist_ok=True)
+        note(substage='lock')
+        self._trusted_root(provider)
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._trusted_root(provider)
         key = digest(expected)
         # Cache root is caller-owned, never derived from target paths.
         try:
@@ -374,9 +412,12 @@ class SnapshotGraphStore:
             if reuse:
                 try:
                     data = bounded_file(self.root / (key + '.json'), self.limits.max_artifact_bytes)
-                    return self._decode(data, expected, bodies, deadline)
+                    artifact = self._decode(data, expected, bodies, deadline)
+                    note(cache_status='hit')
+                    return artifact
                 except (OSError, ValueError, TypeError, KeyError, RecursionError):
-                    pass
+                    check_deadline(deadline)
+            note(substage='materialization', cache_status='building')
             with tempfile.TemporaryDirectory(prefix='graphify-build-') as work:
                 projection = Path(work) / 'source'
                 projection.mkdir()
@@ -384,25 +425,35 @@ class SnapshotGraphStore:
                     p = projection / path
                     p.parent.mkdir(parents=True, exist_ok=True)
                     p.write_bytes(content)
+                note(substage='extraction')
+                check_deadline(deadline)
                 raw = extractor.extract(projection, expected)
+                note(substage='source_authentication')
+                check_deadline(deadline)
                 for path, content in bodies.items():
                     if bounded_file(projection / path, self.limits.max_source_bytes) != content:
                         raise GraphUnavailable('index_source_drift')
                 current, _ = self._projection(provider, snapshot, side, deadline)
                 if current != expected:
                     raise GraphUnavailable('snapshot_source_drift')
+                note(substage='quarantine')
+                check_deadline(deadline)
                 raw = self._quarantine(raw, expected)
                 envelope = encode({'identity': expected, 'output_hash': digest(raw), 'raw': raw})
                 if len(envelope) > self.limits.max_artifact_bytes:
                     raise GraphUnavailable('artifact_size_limit')
                 artifact = self._decode(envelope, expected, bodies, deadline)
+                note(substage='publication')
+                check_deadline(deadline)
                 with tempfile.NamedTemporaryFile(dir=self.root, prefix=key + '.', suffix='.tmp', delete=False) as out:
                     temporary = Path(out.name)
                     try:
                         out.write(envelope)
                         out.flush()
                         os.fsync(out.fileno())
+                        check_deadline(deadline)
                         os.replace(temporary, self.root / (key + '.json'))
+                        note(cache_status='built')
                     finally:
                         temporary.unlink(missing_ok=True)
                 return artifact
@@ -412,9 +463,8 @@ class EphemeralGraphStore:
     """Lazy local extraction for a review without a configured artifact cache."""
 
     def load(self, provider, snapshot, side, *, deadline=None):
-        # Keep at least half the remaining retrieval time for fallback and other sides.
-        now = time.monotonic()
-        limit = now + min(8.0, (deadline - now) / 2 if deadline is not None else 8.0)
+        # ReviewRuntime owns the pair allocation. Only standalone calls need a default.
+        limit = deadline if deadline is not None else time.monotonic() + 8.0
         check_deadline(limit)
         with tempfile.TemporaryDirectory(prefix='ct-snapshot-') as root:
             store = SnapshotGraphStore(root)

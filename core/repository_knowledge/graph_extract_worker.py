@@ -13,9 +13,9 @@ import sys
 from contextlib import redirect_stderr, redirect_stdout
 
 
-def require(condition):
+def require(condition, code=83):
     if not condition:
-        raise RuntimeError('graphify isolation/identity validation failed')
+        raise SystemExit(code)
 
 
 def main():
@@ -70,13 +70,13 @@ def main():
             os.close(fd)
             raise RuntimeError('source mount writable')
     for name, wanted in control['pins'].items():
-        require(hashlib.sha256((Path('/deps/graphify') / name).read_bytes()).hexdigest() == wanted)
+        require(hashlib.sha256((Path('/deps/graphify') / name).read_bytes()).hexdigest() == wanted, 81)
     paths = []
     for entry in identity['files']:
         path = Path('/input') / entry['path']
-        require(hashlib.sha256(path.read_bytes()).hexdigest() == entry['sha256'])
+        require(hashlib.sha256(path.read_bytes()).hexdigest() == entry['sha256'], 82)
         paths.append(path)
-    require(sorted(str(p.relative_to('/input')) for p in Path('/input').rglob('*') if p.is_file()) == sorted(e['path'] for e in identity['files']))
+    require(sorted(str(p.relative_to('/input')) for p in Path('/input').rglob('*') if p.is_file()) == sorted(e['path'] for e in identity['files']), 82)
     sys.path[:0] = ['/deps']
     require('/input' not in sys.path)
 
@@ -93,14 +93,16 @@ def main():
                                     'graphify.hooks', 'graphify.cluster', 'graphify.serve', 'graphify.transcribe')):
                 raise ImportError('non-code extraction disabled')
     sys.meta_path.insert(0, Guard())
-    require(importlib.metadata.version('graphifyy') == '0.9.50')
+    require(importlib.metadata.version('graphifyy') == '0.9.50', 81)
     from graphify.extract import extract
     with open('/tmp/extraction.log', 'w') as log, redirect_stdout(log), redirect_stderr(log):
         raw = extract(paths, cache_root=Path('/output'), root=Path('/input'), parallel=False, max_workers=1)
     require(not any(str(getattr(m, '__file__', '')).startswith('/input/') for m in sys.modules.values()))
     for entry in identity['files']:
-        require(hashlib.sha256((Path('/input') / entry['path']).read_bytes()).hexdigest() == entry['sha256'])
-    print(json.dumps({'isolation_validated': True, 'version': '0.9.50', 'raw': raw,
+        require(hashlib.sha256((Path('/input') / entry['path']).read_bytes()).hexdigest() == entry['sha256'], 82)
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    print(json.dumps({'cpu_seconds': usage.ru_utime + usage.ru_stime, 'peak_rss_kib': usage.ru_maxrss,
+        'isolation_validated': True, 'version': '0.9.50', 'raw': raw,
         'limits': {name:resource.getrlimit(getattr(resource,name)) for name in ('RLIMIT_AS','RLIMIT_CPU','RLIMIT_NPROC','RLIMIT_FSIZE')}}))
 
 

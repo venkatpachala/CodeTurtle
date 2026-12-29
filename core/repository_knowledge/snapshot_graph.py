@@ -15,6 +15,7 @@ from functools import wraps
 from core.review.budget import synchronized
 
 from core.input.impact import SnapshotImpactIndex
+from .graph_diagnostics import diagnostic, failure_code, note
 from core.input.snapshot import InputError
 from core.repository_knowledge.graph_artifacts import GraphUnavailable, relative_path, check_deadline, inventory_paths
 
@@ -110,33 +111,34 @@ class SnapshotGraphProvider:
     def prepare(self, deadline, *, refresh=False, workers=2, budget=None):
         """Authenticate both immutable sides independently, even on an edge miss."""
         from concurrent.futures import ThreadPoolExecutor
-        def load(side):
-            try:
-                self._index(side, deadline)
-            except (GraphUnavailable, InputError, OSError, ValueError, RecursionError) as error:
-                self.availability[side] = dict(status="degraded", reason="artifact_or_source_unavailable",
-                                               category=type(error).__name__)
-                if not refresh:
-                    return
-                try:
-                    check_deadline(deadline)
-                    artifact = self.store.build(self.provider, self.snapshot, side, deadline=deadline, reuse=True)
-                    self.availability.pop(side, None)
-                    self._index(side, deadline, artifact=artifact)
-                    self.availability[side]["refreshed"] = True
-                except (GraphUnavailable, InputError, ImportError, OSError, ValueError, RecursionError) as exc:
-                    self.availability[side] = dict(status="degraded", reason="refresh_failed",
-                                                   category=type(exc).__name__)
+        from contextlib import nullcontext
+        from .graph_artifacts import EphemeralGraphStore
+        failures = (InputError, OSError, ImportError, ValueError, TypeError, KeyError, RecursionError)
+
         def prepare_side(side):
-            if budget is None:
-                load(side)
-                return
-            try:
-                with budget.active('graph_extraction'):
-                    load(side)
-            except GraphUnavailable:
-                if side not in self._sides:
-                    self.availability[side] = {'status': 'degraded', 'reason': 'retrieval_deadline'}
+            with diagnostic(self.snapshot, side, deadline) as row:
+                note(cache_mode='ephemeral' if isinstance(self.store, EphemeralGraphStore) else 'persistent')
+                try:
+                    with budget.active('graph_extraction') if budget is not None else nullcontext():
+                        try:
+                            self._index(side, deadline)
+                        except failures as error:
+                            if not refresh:
+                                raise
+                            note(initial_error=failure_code(error, row['substage']))
+                            check_deadline(deadline)
+                            artifact = self.store.build(self.provider, self.snapshot, side, deadline=deadline, reuse=True)
+                            self.availability.pop(side, None)
+                            self._index(side, deadline, artifact=artifact)
+                            self.availability[side]['refreshed'] = True
+                        check_deadline(deadline)
+                except failures as error:
+                    self._sides.pop(side, None)
+                    code = failure_code(error, row['substage'])
+                    self.availability[side] = dict(status='degraded', reason='artifact_or_source_unavailable',
+                                                   category='GraphUnavailable', code=code,
+                                                   revision_sha=self.snapshot.revision(side))
+                self.availability[side]['diagnostic'] = row
 
         with ThreadPoolExecutor(max_workers=workers) as pool:
             list(pool.map(prepare_side, ('base', 'head')))
@@ -153,7 +155,11 @@ class SnapshotGraphProvider:
         except (GraphUnavailable, InputError, OSError, ImportError, ValueError, RecursionError) as exc:
             self.availability[side] = {"status": "degraded", "reason": "artifact_or_source_unavailable",
                                        "category": type(exc).__name__}
+            if isinstance(exc, GraphUnavailable):
+                raise
             raise GraphUnavailable("side_unavailable") from exc
+        note(substage='index', artifact_id=artifact.id)
+        check_deadline(deadline)
         raw = artifact.raw
         sources, nodes, conflicts = {}, defaultdict(list), set()
         bodies = dict(artifact.source_bodies)
@@ -289,6 +295,7 @@ class SnapshotGraphProvider:
                 "definition_anchor_mismatch": len(mismatched_definition_sites),
             },
         }
+        check_deadline(deadline)
         self._sides[side] = result
         return result
 
