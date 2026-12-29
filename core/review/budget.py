@@ -35,6 +35,15 @@ class AdmissionAdvice:
     request_id: str | None = None
 
 
+@dataclass(frozen=True)
+class PacketPlan:
+    limit: int
+    target: int
+    remaining: int
+    calls_available: int
+    reason: str
+
+
 @dataclass
 class ReviewBudget:
     max_model_calls: int = 12
@@ -100,6 +109,18 @@ class ReviewBudget:
         if self.prompt_chars + len(prompt) > self.max_prompt_chars:
             return "review_prompt_limit", held
         return "admissible", held
+
+    @synchronized
+    def packet_plan(self, cap: int, *, lane: Lane) -> PacketPlan:
+        """Advisory only. A concurrent worker may win the final reservation."""
+        reason, held = self._admission("", lane)
+        if self.is_cancelled():
+            reason = "cancelled"
+        remaining = max(0, self.max_prompt_chars - self.prompt_chars)
+        available = max(0, self.max_model_calls - self.calls - held)
+        limit = min(cap, remaining)
+        reserve = min(cap // 2, remaining // 3) if remaining >= cap and held else 0
+        return PacketPlan(limit, min(limit, remaining - reserve), remaining, available, reason)
 
     @synchronized
     def remaining_prompt_characters(self) -> int:

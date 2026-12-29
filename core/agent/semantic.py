@@ -441,6 +441,14 @@ def run_semantic(agent, bundle, tools):
         max_chars=agent.budget.max_prompt_chars if adaptive and agent.budget else 9500)
     from core.review.context_budget import MandatoryContextOverflow, context_character_limit, proof_overflow_limit
     prompt_cap = context_character_limit()
+    from core.review.continuity import DiscoveryMemory
+    memory = DiscoveryMemory(getattr(tools, 'evidence_view', None))
+
+    def packet_plan(lane):
+        if adaptive and agent.budget is not None:
+            return agent.budget.packet_plan(prompt_cap, lane=lane)
+        return None
+
     emit("discovery.admission", bundle_id=bundle.id, admission=admission,
          prompt_character_cap=prompt_cap, units_per_request=2, hypotheses_per_bundle=2)
     by_id = {str(_unit(u,"id")):u for u in admitted}
@@ -483,6 +491,8 @@ def run_semantic(agent, bundle, tools):
         if adaptive:
             from core.review.diagnostics import _package_view
             packet=_package_view(prompt)
+            if stage in {"semantic_discovery", "assessment_repair"}:
+                memory.remember(json.loads(prompt.split("\nPACKAGE\n", 1)[1]))
             tools.submitted_context=getattr(tools,'submitted_context',[])
             tools.submitted_context.append(dict(stage=stage,characters=len(prompt),
                 prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(),unit_ids=packet['unit_ids'],
@@ -568,6 +578,12 @@ def run_semantic(agent, bundle, tools):
     def navigate(row, origin, capacity, *, stage, defer_reason="exploration_budget"):
         if not row.source_request:
             return None
+        proposed = packet_plan("investigation" if stage.startswith("semantic_proof") else "discovery")
+        if proposed and capacity:
+            minimum = len(proof_instruction if stage.startswith("semantic_proof") else discovery_instruction)
+            if proposed.reason != "admissible" or proposed.limit <= minimum:
+                capacity = False
+                defer_reason = proposed.reason if proposed.reason != "admissible" else "review_prompt_limit"
         entry = explore(tools, row.source_request, calls=calls, review_budget=agent.budget,
                         origin=origin, question=row.missing_evidence[0], capacity=capacity,
                         stage=stage, defer_reason=defer_reason)
@@ -768,12 +784,17 @@ def run_semantic(agent, bundle, tools):
             if resolved is not None:
                 package['evidence_context'] = resolved.packet()
                 package['context_observations'] = [o.model_dump(mode='json') for o in resolved.observations]
+            if adaptive and proof_admission and proof_admission.admitted:
+                windows = memory.producers(package)
+                if windows:
+                    package['producer_windows'] = windows
+                    record['producer_refs'] = [w['parent_id'] for w in windows]
             full_proof_package = package
             if adaptive and len(proof_instruction + "\nPACKAGE\n" + json.dumps(package)) > prompt_cap:
                 from core.review.proof_context import compact_proof
                 package = compact_proof(package, tools)
 
-            compact_json = bool(getattr(tools, 'optional_contract_ids', ()))
+            compact_json = adaptive or bool(getattr(tools, 'optional_contract_ids', ()))
 
             def proof_json(payload):
                 return json.dumps(payload, separators=(',', ':') if compact_json else None)
@@ -781,8 +802,16 @@ def run_semantic(agent, bundle, tools):
             def pack_proof(payload, stage="semantic_proof"):
                 from core.review.context_selection import pack_request_context
 
+                proposed = packet_plan("investigation")
+                limit = proposed.limit if proposed else prompt_cap
+                overflow = proof_overflow_limit(agent.budget, prompt_cap) if adaptive else None
+                if proposed:
+                    from dataclasses import asdict
+                    record.setdefault("packet_plans", []).append(asdict(proposed))
+                    overflow = min(proposed.remaining, overflow)
                 return pack_request_context(payload, instruction=proof_instruction, tools=tools, stage=stage,
-                    limit=prompt_cap, compact_json=compact_json, overflow_limit=proof_overflow_limit(agent.budget, prompt_cap) if adaptive else None)
+                    limit=limit, compact_json=compact_json, overflow_limit=overflow,
+                    optional_limit=proposed.target if proposed else None)
 
             decomposed = None
             proof_state = package
@@ -1075,11 +1104,13 @@ def run_semantic(agent, bundle, tools):
         package["behavioral_examples"] = bundle.change_context.get("behavioral_examples", [])
         try:
             from core.review.context_selection import pack_request_context
+            proposed = packet_plan("discovery")
+            limit = proposed.limit if proposed else prompt_cap
             if len(selected)>1:
                 # A dry run may shrink the existing unit batch. It cannot mark
                 # role ledgers clipped or spend another retrieval/model budget.
                 try:
-                    preview=pack_request_context(package,instruction=discovery_instruction)
+                    preview=pack_request_context(package,instruction=discovery_instruction,limit=limit)
                     needed={o['id'] for row in package['impact_context'] for o in row.get('observations',())}
                     present={o['id'] for row in preview['impact_context'] for o in row.get('observations',())}
                     split=not needed.issubset(present)
@@ -1088,13 +1119,14 @@ def run_semantic(agent, bundle, tools):
                 if split:
                     retry_ids=selected[:1]
                     continue
-            package=pack_request_context(package,instruction=discovery_instruction,tools=tools,stage=next_stage)
+            package=pack_request_context(package,instruction=discovery_instruction,tools=tools,stage=next_stage,limit=limit,
+                                         optional_limit=proposed.target if proposed else None)
             if recovery_unit is not None:
                 retained={o['id'] for row in package['impact_context'] for o in row.get('observations',())}
                 if not set(recovery_attempt['new_observation_refs'])<=retained:
                     recovery_attempt.update(status='unresolved',reason='new_source_request_omission')
                     pending=[uid for uid in pending if uid!=recovery_unit];recovery_unit=None;continue
-            prompt = discovery_instruction + "\nPACKAGE\n" + json.dumps(package)
+            prompt = discovery_instruction + "\nPACKAGE\n" + json.dumps(package, separators=(",", ":") if adaptive else None)
             if directed_followup is not None:
                 followup_unit, entry = directed_followup
                 directed_followup = None

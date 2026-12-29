@@ -917,7 +917,7 @@ def validate_question_records(tools, record):
     return all(isinstance(r,dict) and r.get('question')==expected.get(r.get('question',{}).get('id')) for r in rows) and len({r['question']['id'] for r in rows})==len(expected)
 
 
-def pack_request_context(package, *, instruction, tools=None, stage='semantic_discovery', limit=None, overflow_limit=None, compact_json=False):
+def pack_request_context(package, *, instruction, tools=None, stage='semantic_discovery', limit=None, overflow_limit=None, compact_json=False, optional_limit=None):
     if limit is None:
         from core.review.context_budget import context_character_limit
         limit = context_character_limit()
@@ -1019,6 +1019,9 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
                 authenticated.append(obs)
             else:omit('changed_source',index,obs,'unauthenticated_changed_operation',True)
         package['changed_source']=authenticated
+    windows = package.pop('producer_windows', [])
+    if compact_json and (windows or optional_limit is not None and optional_limit < limit):
+        separators = (',', ':')
     mandatory_characters = size(package)
     if limit < mandatory_characters <= (overflow_limit or limit):
         # Borrow only enough for the required packet. Optional context cannot
@@ -1036,6 +1039,12 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
     # mandatory operations. Its exact registered packet must reach the model.
     # Give newly requested feedback first claim on remaining room, then
     # present the accepted history in chronological order.
+    if windows:
+        trial = dict(package, producer_windows=windows)
+        if size(trial) <= limit:
+            package = trial
+        else:
+            omit('producer_windows', 0, windows, 'paired_producer_overflow', True)
     accepted_navigation = []
     contextual_documents = []
     for index, entry in reversed(list(enumerate(navigation))):
@@ -1062,6 +1071,8 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             omit('source_results',index,entry,'navigation_request_omission',not contextual)
     if accepted_navigation:
         package['source_results'] = [entry for _, entry in reversed(accepted_navigation)]
+    if optional_limit is not None:
+        limit = max(size(package), min(optional_limit, limit))
     metadata_packets=[]
     admitted_roles = []
     for index,row in sorted(enumerate(rows),key=lambda item:not bool(item[1].get('observation_refs') or item[1].get('observations'))):
