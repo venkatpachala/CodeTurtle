@@ -176,8 +176,9 @@ def render_review_report(result,*,finding_id=None):
         f"**Analysis:** {result.health.status}; **Inspection:** {result.inspection.inspected}/{result.inspection.eligible}",
         f"**Reasons:** {', '.join(policy.reasons)}",f"**Revisions:** BASE `{result.target.comparison_base_sha or result.target.base_sha}`; HEAD `{result.target.head_sha}`",
         'The assessment covers inspected code only and is not proof that the PR is correct.']
-    budget = result.provenance.get('budget') or {}
-    calls = result.provenance.get('model_calls') or []
+    provenance = getattr(result, 'provenance', {})
+    budget = provenance.get('budget') or {}
+    calls = provenance.get('model_calls') or []
     metrics = []
     elapsed = budget.get('elapsed_seconds') if isinstance(budget, dict) else None
     if type(elapsed) in (int, float) and 0 <= elapsed < float('inf'):
