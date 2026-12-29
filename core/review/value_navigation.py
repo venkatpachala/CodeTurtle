@@ -215,6 +215,21 @@ def _receiver_seeds(seeds, operation, rows, receiver, deadline):
     return tuple(dict.fromkeys(projected + seeds))[:_MAX_SEEDS]
 
 
+def receiver_anchors(tree, symbol, changed, requested, *, deadline=None):
+    """Bind an unchanged assignment only through a changed guard or def-use link.
+
+    A direct receiver write under a changed guard is its own seed. A local
+    projected onto the receiver records the exact assignment in via_line.
+    Do not infer uniqueness from a truncated seed catalog.
+    """
+    seeds = changed_value_seeds(tree, symbol, changed, deadline=deadline)
+    if len(seeds) >= _MAX_SEEDS:
+        raise GraphUnavailable('value_navigation_operation_limit')
+    return tuple(sorted((seed for seed in seeds if seed.kind == 'receiver_attribute'
+                         and requested == (seed.via_line or seed.anchor)),
+                        key=lambda seed: (seed.anchor, seed.name)))
+
+
 def consumer_leads(tree, symbol, seeds, *, deadline=None):
     """Find distinct local or same-class operation windows on the seed's side.
 

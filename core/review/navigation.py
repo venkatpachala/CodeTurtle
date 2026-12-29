@@ -121,6 +121,51 @@ def dispatch_hints(tree):
                                   else constants.get(getattr(v,'id',''), '?'))[:80] for v in values[:6]])
 
 
+def _parent_declaration(index, origin, name, deadline):
+    """Navigate one explicit, transparent subclass to a named declaration."""
+    from core.intelligence.call_binding import _scope_binds, _explicit_member_write
+
+    child, _, method = name.rpartition('.')
+    if not child.isidentifier() or not method.isidentifier():
+        return None
+    tree = origin.syntax.tree
+    children = origin.syntax.definitions[0].get(child, ())
+    if len(children) != 1 or not isinstance(children[0], ast.ClassDef):
+        return None
+    node = children[0]
+    if (node not in tree.body or node.decorator_list or node.keywords or len(node.bases) != 1
+            or _scope_binds(tree.body, child, allowed=(node,))
+            or _explicit_member_write(tree, child, method)
+            or not all(isinstance(stmt, ast.Pass) or
+                       isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant)
+                       for stmt in node.body)):
+        return None
+    parent = _call_name(node.bases[0])
+    if not parent:
+        return None
+    target = origin
+    if parent.split('.')[0] in _imports(tree, origin.source.path):
+        resolved = index.resolve_import(origin, parent, deadline)
+        if not resolved:
+            return None
+        target, parent = resolved
+    runtime = target.syntax.definitions[0]
+    owners = runtime.get(parent, ())
+    symbol = parent + '.' + method
+    declarations = runtime.get(symbol, ())
+    body = target.syntax.tree.body
+    if (len(owners) != 1 or not isinstance(owners[0], ast.ClassDef)
+            or owners[0] not in body or owners[0].decorator_list or owners[0].keywords
+            or _scope_binds(body, parent, allowed=owners)
+            or (target is origin and owners[0].lineno >= node.lineno)
+            or len(declarations) != 1 or not isinstance(declarations[0], FUNCTION)
+            or declarations[0].decorator_list or declarations[0] not in owners[0].body
+            or _scope_binds(owners[0].body, method, allowed=declarations)
+            or _explicit_member_write(target.syntax.tree, parent, method)):
+        return None
+    return target, symbol
+
+
 def structural_lookup(tools, request, retrieval, deadline):
     path, side, name = request.path, request.side, request.query
     index = retrieval.python_index
@@ -216,11 +261,22 @@ def structural_lookup(tools, request, retrieval, deadline):
         from core.review.context_selection import changed_lines
         from core.review.value_navigation import changed_value_seeds, consumer_leads
 
-        changes = [lines for unit in tools.bundle.units
-                   if (unit.get('path') if isinstance(unit, dict) else unit.path) == path
-                   for lines in [changed_lines(unit, tools.index)[side]] if request.line in lines]
+        groups = [changed_lines(unit, tools.index)[side] for unit in tools.bundle.units
+                  if (unit.get('path') if isinstance(unit, dict) else unit.path) == path]
+        changes = [lines for lines in groups if request.line in lines]
+        anchored = ()
+        if not changes and '.' in name:
+            from core.review.value_navigation import receiver_anchors
+
+            changed = set().union(*groups)
+            anchored = receiver_anchors(tree, name, changed, request.line, deadline=deadline)
+            if len(anchored) == 1:
+                changes = [changed]
+                meta.update(anchor_resolution='changed_receiver_dependency',
+                            requested_line=request.line, source_seed=asdict(anchored[0]))
         if len(changes) != 1:
-            return dict(status='unavailable', error='ambiguous_or_missing_changed_anchor')
+            return dict(status='unavailable', error='ambiguous_or_missing_changed_anchor',
+                        candidate_anchors=[asdict(seed) for seed in anchored])
         from core.review.repository_flow import trace_forward, trace_return
 
         flow = None
@@ -236,7 +292,7 @@ def structural_lookup(tools, request, retrieval, deadline):
                 if flow is None:
                     flow = trace_return(index, origin, name, changes[0], deadline)
         else:
-            seeds = changed_value_seeds(tree, name, changes[0], deadline=deadline)
+            seeds = anchored or changed_value_seeds(tree, name, changes[0], deadline=deadline)
             leads = [lead for lead in consumer_leads(tree, name, seeds, deadline=deadline)
                      if lead.symbol != name]
             flow = trace_forward(index, origin, name, changes[0], deadline, attribute_leads=leads)
@@ -322,6 +378,15 @@ def structural_lookup(tools, request, retrieval, deadline):
             source, tree = origin.source, origin.syntax.tree
         runtime, declarations = origin.syntax.definitions
         matches = runtime.get(name, ())
+        if not matches and request.tool == 'find_symbol':
+            inherited = _parent_declaration(index, origin, name, deadline)
+            if inherited:
+                origin, name = inherited
+                source, tree = origin.source, origin.syntax.tree
+                path = source.path
+                runtime, declarations = origin.syntax.definitions
+                matches = runtime[name]
+                meta.update(resolution='single_parent_declaration_lead', requested_symbol=request.query)
         if not matches and request.tool == 'find_symbol':
             _, sites = origin.syntax.binding_sites(name, deadline)
             if not sites:
