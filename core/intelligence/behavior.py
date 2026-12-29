@@ -132,7 +132,7 @@ def _predicates(expression, name):
             if isinstance(part, ast.Name):
                 return ("name", part.id)
             if isinstance(part, ast.Constant) and type(part.value) in {int, str, bool, type(None)}:
-                return ("const", part.value)
+                return ("const", type(part.value).__name__, part.value)
             return ("other",)
         rows.append((type(node.ops[0]).__name__, describe(parts[0]), describe(parts[1])))
     return tuple(rows)
@@ -151,7 +151,7 @@ def _changed_predicate_values(name, expressions):
                 continue
             for part in parts:
                 for value in _constant_neighborhood(part):
-                    if value not in values:
+                    if not any(type(value) is type(v) and value == v for v in values):
                         values.append(value)
     return values[:6]
 
@@ -177,7 +177,7 @@ def _domains(parameters, expressions, coverage=None):
                 else [0,1,2,3] if parameter in numbers else [None,False,0,1,"","a","é",[],["a","b"]])
         extra = []
         for value in seeds.get(parameter, ()):
-            if value in base or value in extra:
+            if any(type(value) is type(v) and value == v for v in base + extra):
                 continue
             if parameter in sequences:
                 continue

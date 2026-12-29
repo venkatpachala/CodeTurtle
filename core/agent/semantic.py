@@ -1115,6 +1115,11 @@ def run_semantic(agent, bundle, tools):
             from core.review.context_selection import pack_request_context
             proposed = packet_plan("discovery")
             limit = proposed.limit if proposed else prompt_cap
+            optional_target = proposed.target if proposed else None
+            if proposed and directed_followup and proposed.calls_available > 1:
+                # A dependent read already has a specific question. Spend
+                # remaining capacity on later decisions before background.
+                optional_target = min(optional_target, prompt_cap * 4 // 5)
             if len(selected)>1:
                 # A dry run may shrink the existing unit batch. It cannot mark
                 # role ledgers clipped or spend another retrieval/model budget.
@@ -1129,7 +1134,7 @@ def run_semantic(agent, bundle, tools):
                     retry_ids=selected[:1]
                     continue
             package=pack_request_context(package,instruction=discovery_instruction,tools=tools,stage=next_stage,limit=limit,
-                                         compact_json=adaptive, optional_limit=proposed.target if proposed else None,
+                                         compact_json=adaptive, optional_limit=optional_target,
                                          pending_id=directed_followup[1]['id'] if directed_followup else None)
             if recovery_unit is not None:
                 retained={o['id'] for row in package['impact_context'] for o in row.get('observations',())}

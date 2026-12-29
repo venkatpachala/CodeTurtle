@@ -186,6 +186,12 @@ def _inline_label(value):
 # Only summarize known diagnostic codes. Model prose and unqualified claims
 # stay in the structured artifact, never in the developer's action list.
 _REVIEW_GAPS = (
+    ({"mandatory_packet_overflow"},
+     "The complete required evidence exceeded the request limit. Review the full operations on both revisions."),
+    ({"paired_producer_overflow"},
+     "The paired assignments did not fit together. Check both initializations against the consumer."),
+    ({"requested_source_omitted", "navigation_request_omission"},
+     "A requested answer was left out of the follow-up. Check the pending source in the structured review."),
     ({"review_prompt_limit"},
      "The next request exceeded the review's prompt allowance."),
     ({"review_call_limit", "deadline_exceeded", "model_input_budget"},
@@ -224,7 +230,17 @@ def _captured_examples(investigation, catalog):
 
 
 def _review_gaps(result, investigations):
-    reasons = {str(item.get("reason")) for item in [*result.unresolved, *investigations]}
+    reasons = {str(item.get("reason")) for item in result.unresolved
+               if item.get("stage") != "contract_assessment" and item.get("operation") not in
+               {"contract_evidence", "unit_analysis", "hypothesis_investigation"}}
+    for item in investigations:
+        if item.get("iteration", {}).get("termination") == "requested_source_omitted":
+            reasons.add("requested_source_omitted")
+    for run in result.agent_runs:
+        for packet in run.get("context_packing", ()):
+            for omission in packet.get("omissions", ()):
+                if omission.get("reason") in {"mandatory_packet_overflow", "paired_producer_overflow"}:
+                    reasons.add(omission["reason"])
     reasons.update(str(item.get("error")) for item in result.unresolved if item.get("error"))
     paths = dict.fromkeys(path for item in result.unresolved
                           if _inline_label(path := item.get("file") or item.get("path")))

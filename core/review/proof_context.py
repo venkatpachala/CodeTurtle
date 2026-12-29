@@ -121,4 +121,11 @@ def followup_context(package):
         # These are pointers, never source. Original selection roles remain
         # in the backend, along with snapshot and hypothesis origin.
         context['audit_ids'] = [o['id'] for o in context.pop('source_observation_refs')]
-    return {**package, 'evidence_context': context}
+    result = {**package, 'evidence_context': context}
+    if package.get('producer_windows'):
+        # One admitted operation per side. The side and exact lines identify
+        # the location, the original catalog still owns each selectable ID.
+        result['source_spans'] = [
+            {k: v for k, v in span.items() if k != 'observation_id'}
+            for span in package['source_spans']]
+    return result
