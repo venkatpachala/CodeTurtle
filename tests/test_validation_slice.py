@@ -124,8 +124,9 @@ def test_bounded_contract_projection_preserves_exact_source_and_omission(tmp_pat
                      capacity=True, model_directed=False)
     entry = {k: record[k] for k in ("id", "question", "request", "result")}
     package = pack_request_context({"source_results": [entry]}, instruction="inspect", tools=tools,
-                                   stage="semantic_proof", limit=800, compact_json=True)
+                                   stage="semantic_proof", limit=1150, compact_json=True)
     lead, = package["document_leads"]
+    assert lead == record["result"]["observation"]
     assert lead["revision_sha"] == snapshot.head_sha
     assert lead["text"] == record["result"]["observation"]["text"] == "A stable feature."
     receipt = tools.context_packing[-1]
@@ -134,5 +135,5 @@ def test_bounded_contract_projection_preserves_exact_source_and_omission(tmp_pat
     assert receipt["packed_navigation"] == []
     entry["result"]["observation"]["text"] = "forged"
     rejected = pack_request_context({"source_results": [entry]}, instruction="inspect", tools=tools,
-                                    stage="semantic_proof", limit=800, compact_json=True)
+                                    stage="semantic_proof", limit=1150, compact_json=True)
     assert "document_leads" not in rejected

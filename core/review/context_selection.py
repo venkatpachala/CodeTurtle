@@ -1169,11 +1169,17 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             reason = 'supplementary_document_omission'
             if (obs is not None and view is not None and view.authenticate(obs, (obs.path,))
                     and obs.model_dump(mode='json') == entry['result']['observation']):
-                excerpt = {key: entry['result']['observation'][key] for key in (
-                    'id', 'revision_side', 'revision_sha', 'path', 'start_line', 'end_line', 'text')}
-                excerpt['applicability'] = 'unestablished'
                 trial = copy.deepcopy(package)
-                trial.setdefault('document_leads', []).append(excerpt)
+                trial.setdefault('document_leads', []).append(obs.model_dump(mode='json'))
+                # Only elide metadata duplicated by the enclosing evidence
+                # context or claim. Every observation remains canonical.
+                context = trial.get('evidence_context', {})
+                for origin in context.get('origins', ()):
+                    if origin.get('snapshot_id') == context.get('snapshot_id') == obs.snapshot_id:
+                        del origin['snapshot_id']
+                for ref in context.get('source_observation_refs', ()):
+                    if trial.get('path') and ref.get('path') == trial['path']:
+                        del ref['path']
                 if size(trial) <= limit:
                     package = trial
                     seen.add(observation_id)
@@ -1219,8 +1225,7 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             elif isinstance(value, list):
                 for nested in value:
                     yield from source_ids(nested)
-        retained = sorted(set(source_ids(package)) | {
-            row['id'] for row in package.get('document_leads', ()) if row['id'] in seen})
+        retained = sorted(set(source_ids(package)))
         tools.context_packing=getattr(tools,'context_packing',[])+[dict(stage=stage,omissions=omissions,
             hypothesis_id=package.get('hypothesis_id'), retained_observation_ids=retained,
             packed_navigation=[entry['id'] for entry in package.get('source_results', ())],
