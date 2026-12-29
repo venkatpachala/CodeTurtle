@@ -136,13 +136,17 @@ def structural_lookup(tools, request, retrieval, deadline):
     if request.tool == 'find_references':
         if len(origin.syntax.definitions[0].get(name, ())) != 1:
             return uncertain
-        references, omitted = index.references(path, name, side, deadline, callbacks=True)
+        from core.repository_knowledge.callback_paths import command_key
+        command = command_key(origin.syntax.definitions[0][name][0])
+        references, omitted = index.references(path, name, side, deadline, callbacks=True, command=command)
         if not references:
             return uncertain | {'omitted': omitted}
         chosen = references[0]
         source = chosen.source
         path, first, last = source.path, chosen.first, chosen.last
-        meta.update(resolution='explicit_import_reference', omitted=omitted or len(references) > 6,
+        resolution = ('possible_command_dispatch' if chosen.kind == 'possible_command_dispatch'
+                      else 'explicit_import_reference')
+        meta.update(resolution=resolution, omitted=omitted or len(references) > 6,
                     locations=[dict(path=ref.source.path, first=ref.first, last=ref.last,
                                     line=ref.line, column=ref.column, scope=ref.scope, kind=ref.kind)
                                for ref in references[:6]])
@@ -423,6 +427,11 @@ def impact_map(tools, questions, records):
                     with retrieval.budget.active("retrieval"):
                         delta = signature_delta(pair['base'],pair['head'])
                     entry['signature_delta'] = delta
+                    entry['flow_seed'] = any(isinstance(stmt, ast.Return) or (
+                        isinstance(stmt, (ast.Assign, ast.AnnAssign))
+                        and isinstance(stmt.value, (ast.Constant, ast.IfExp)))
+                        for node in pair.values() if isinstance(node, FUNCTION) for stmt in node.body
+                    ) and any(details['imports'] for details in entry['sides'].values())
                     entry['imports_changed'] = entry['sides']['base']['imports'] != entry['sides']['head']['imports']
                 except GraphUnavailable:
                     entry['omissions']['signature_delta'] = 'retrieval_deadline'

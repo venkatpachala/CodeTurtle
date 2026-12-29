@@ -5,6 +5,7 @@ import ast
 from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
 from functools import cached_property
+from itertools import chain
 import hashlib
 from pathlib import PurePosixPath
 from threading import RLock
@@ -278,9 +279,10 @@ class SnapshotPythonIndex:
     def callers(self, target_path, target_symbol, side, deadline, *, direct_values=False):
         return self.references(target_path, target_symbol, side, deadline, direct_values=direct_values)
 
-    def references(self, target_path, target_symbol, side, deadline, *, direct_values=False, callbacks=False, tests_only=False):
+    def references(self, target_path, target_symbol, side, deadline, *, direct_values=False, callbacks=False, tests_only=False, command=None):
         """Find imported calls and, when requested, callable arguments on this side."""
         from core.change_units import unit_kind
+        from core.repository_knowledge.callback_paths import additional_references, command_match, nested_references
         from core.review.context_selection import _call_name, _caller_span, _imports
 
         _, modules = self.inventory(side, deadline)
@@ -307,32 +309,39 @@ class SnapshotPythonIndex:
                 text = source.content.decode('utf-8')
                 imports = _imports(syntax.tree, path)
                 destinations = {}
-                for scope_name, scope, node, direct in syntax.call_sites:
+                sites = syntax.call_sites
+                if callbacks and not direct_values:
+                    sites = chain(sites, nested_references(syntax.tree, deadline))
+                for scope_name, scope, node, direct in sites:
                     check_deadline(deadline)
                     if direct_values and not direct:
                         continue
-                    expressions = [(node.func, 'call')]
-                    if callbacks:
+                    expressions = [(node.func, 'nested_call_reference' if direct is None else 'call')]
+                    if callbacks and direct is not None:
+                        expressions.extend(additional_references(scope, node, deadline))
                         expressions.extend((arg, 'callback_reference')
                                            for arg in (*node.args, *(kw.value for kw in node.keywords))
                                            if isinstance(arg, (ast.Name, ast.Attribute)))
+                    if callbacks and direct is not None and command_match(node, scope, imports, target_path, command):
+                        expressions.append((node, 'possible_command_dispatch'))
                     for expression, kind in expressions:
-                        name = _call_name(expression)
-                        if name.split('.')[0] not in imports:
-                            continue
-                        key = (scope, name)
-                        if key not in destinations:
-                            attempted += 1
-                            if attempted > 128:
-                                return results, True
-                            destinations[key] = self.resolve_import(origin, name, deadline, operation=scope,
-                                                                   qualified=callbacks)
-                        destination = destinations[key]
-                        if destination is None:
-                            continue
-                        target, symbol = destination
-                        if target.source.path != target_path or symbol != target_symbol:
-                            continue
+                        if kind != 'possible_command_dispatch':
+                            name = _call_name(expression)
+                            if name.split('.')[0] not in imports:
+                                continue
+                            key = (scope, name)
+                            if key not in destinations:
+                                attempted += 1
+                                if attempted > 128:
+                                    return results, True
+                                destinations[key] = self.resolve_import(origin, name, deadline, operation=scope,
+                                                                       qualified=callbacks)
+                            destination = destinations[key]
+                            if destination is None:
+                                continue
+                            target, symbol = destination
+                            if target.source.path != target_path or symbol != target_symbol:
+                                continue
                         first, last = _caller_span(syntax.tree, path, text, scope, node)
                         anchor = node if kind == 'call' else expression
                         key = (path, first, last, kind)
