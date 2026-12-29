@@ -1095,6 +1095,15 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             metadata_packets.append((index,row,packet))
             continue
         trial=copy.deepcopy(package);trial[context_key].append(packet)
+        if size(trial) > limit:
+            diagnostics = {key: packet[key] for key in ('lookup', 'source_navigation') if key in packet}
+            if diagnostics:
+                compact = {key: value for key, value in packet.items() if key not in diagnostics}
+                trial[context_key][-1] = compact
+                if size(trial) <= limit:
+                    packet = compact
+                    omit(context_key, index, diagnostics, 'provider_diagnostics_omitted_for_source')
+                    trial['context_omissions'] = package['context_omissions']
         if size(trial)<=limit:
             package=trial;seen.update(o['id'] for o in packet['observations'])
         else:

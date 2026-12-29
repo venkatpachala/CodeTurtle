@@ -147,3 +147,20 @@ def test_super_and_fixture_relations_leave_dispatch_unresolved(tmp_path, client,
         assert row['role_status'] == 'ambiguous'
         assert row['source_navigation'][0]['relation'] == relation
         assert row['source_navigation'][0]['runtime_dispatch'] == 'unestablished'
+
+
+def test_fixture_provided_attribute_alias_preserves_receiver_uncertainty(tmp_path):
+    from core.review.context_selection import retrieve_context_questions
+
+    before = 'class Service:\n    def check(self): return 1\n'
+    _, _, _, tools, questions = setup_case(tmp_path, before, before.replace('return 1', 'return 2'), {
+        'test_resource.py': (
+            'import pytest\n@pytest.fixture\ndef resource():\n    return factory()\n'
+            'def test_fixture(resource):\n    proxy = resource.captured\n    assert proxy.check()\n'
+        ),
+    })
+    rows = retrieve_context_questions(tools, questions)
+    links = [link for row in rows for link in row['source_navigation']]
+    assert any(link['relation'] == 'fixture_attribute_alias_receiver' for link in links)
+    assert all(link['runtime_dispatch'] == 'unestablished' for link in links)
+    assert all(row['role_status'] == 'ambiguous' for row in rows if row['observation_refs'])

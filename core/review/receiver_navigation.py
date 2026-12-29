@@ -17,6 +17,27 @@ def _rebound(tree, name, *, exclude=None):
     return False
 
 
+def _fixture_operation(tree, path, name):
+    from core.review.context_selection import _imports
+
+    if not (path.rsplit('/', 1)[-1].startswith('test_') or '/tests/' in '/' + path):
+        return None
+    fixtures = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name]
+    if len(fixtures) != 1 or _rebound(tree, name, exclude=fixtures[0]):
+        return None
+    imports = _imports(tree, path)
+    for item in fixtures[0].decorator_list:
+        if isinstance(item, ast.Call):
+            if any(keyword.arg in {None, 'name'} for keyword in item.keywords):
+                continue
+            item = item.func
+        if (isinstance(item, ast.Name) and imports.get(item.id) == ('pytest', 'fixture')
+                or isinstance(item, ast.Attribute) and item.attr == 'fixture'
+                and isinstance(item.value, ast.Name) and imports.get(item.value.id) == ('pytest', '')):
+            return fixtures[0]
+    return None
+
+
 def receiver_hint(call, scope, tree, path, target_path, symbol, *, refers, shadowed):
     """Return a scoped hint for a matching member call or method reference."""
     expression = call.func
@@ -55,26 +76,11 @@ def receiver_hint(call, scope, tree, path, target_path, symbol, *, refers, shado
             if not any(isinstance(node, ast.Name) and node.id == receiver.id
                        and isinstance(node.ctx, (ast.Store, ast.Del)) for node in ast.walk(scope)):
                 return 'annotated_receiver', 'plausible_navigation_lead'
-        if any(arg.arg == receiver.id for arg in arguments) and (
-                path.rsplit('/', 1)[-1].startswith('test_') or '/tests/' in '/' + path):
-            from core.review.context_selection import _imports
-
-            fixtures = [node for node in tree.body if isinstance(node, ast.FunctionDef)
-                        and node.name == receiver.id]
-            if len(fixtures) == 1:
-                fixture = fixtures[0]
-                imports = _imports(tree, path)
-                decorators = [item.func if isinstance(item, ast.Call) else item
-                              for item in fixture.decorator_list]
-                declared = any(
-                    isinstance(item, ast.Name) and imports.get(item.id) == ('pytest', 'fixture')
-                    or isinstance(item, ast.Attribute) and item.attr == 'fixture'
-                    and isinstance(item.value, ast.Name) and imports.get(item.value.id) == ('pytest', '')
-                    for item in decorators
-                )
-                if (declared and len(fixture.body) == 1 and isinstance(fixture.body[0], ast.Return)
-                        and matches_constructor(fixture.body[0].value, fixture)):
-                    return 'fixture_receiver', 'plausible_navigation_lead'
+        if any(arg.arg == receiver.id for arg in arguments):
+            fixture = _fixture_operation(tree, path, receiver.id)
+            if (fixture is not None and len(fixture.body) == 1 and isinstance(fixture.body[0], ast.Return)
+                    and matches_constructor(fixture.body[0].value, fixture)):
+                return 'fixture_receiver', 'plausible_navigation_lead'
         factories = [
             node for node in scope.body if isinstance(node, ast.Assign)
             and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
@@ -97,12 +103,18 @@ def receiver_hint(call, scope, tree, path, target_path, symbol, *, refers, shado
                     return 'local_factory_receiver', 'plausible_navigation_lead'
         # A local alias to an attribute can provide useful context for injected
         # receivers. It carries no source-level type or dispatch identity.
-        if len(writes) == 1 and any(
-            isinstance(node, ast.Assign) and node.targets == writes
-            and isinstance(node.value, ast.Attribute) and node.lineno < call.lineno
-            for node in scope.body
-        ):
-            return 'attribute_alias_receiver', 'ambiguous'
+        if len(writes) == 1:
+            assignment = next((node for node in scope.body if isinstance(node, ast.Assign)
+                               and node.targets == writes and isinstance(node.value, ast.Attribute)
+                               and node.lineno < call.lineno), None)
+            if assignment is not None:
+                root = assignment.value.value
+                if (isinstance(root, ast.Name) and any(arg.arg == root.id for arg in arguments)
+                        and not any(isinstance(node, ast.Name) and node.id == root.id
+                                    and isinstance(node.ctx, (ast.Store, ast.Del)) for node in ast.walk(scope))
+                        and _fixture_operation(tree, path, root.id) is not None):
+                    return 'fixture_attribute_alias_receiver', 'ambiguous'
+                return 'attribute_alias_receiver', 'ambiguous'
         return None
     if not isinstance(receiver, ast.Attribute) or not isinstance(receiver.value, ast.Name):
         return None

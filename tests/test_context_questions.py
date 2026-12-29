@@ -197,3 +197,20 @@ def test_enclosing_parameter_shadow_remains_unresolved(tmp_path):
     _,_,_,t,qs=setup_case(tmp_path,extras={'client.py':
         'from app import accept\ndef factory(accept):\n    def submit(x):\n        return accept(x)\n    return submit\n'})
     assert all(not r['observation_refs'] for r in retrieve_context_questions(t,qs))
+
+
+def test_provider_diagnostics_yield_to_authenticated_role_source(tmp_path):
+    from core.review.context_selection import pack_request_context
+
+    _, _, _, tools, questions = setup_case(tmp_path)
+    rows = retrieve_context_questions(tools, questions[:1])
+    row, = rows
+    row["lookup"]["relationships"] = [{"artifact_id": "fixture", "note": "x" * 2500}]
+    package = {"impact_context": rows}
+    packed = pack_request_context(package, instruction="review", tools=tools, limit=2200)
+    sent, = packed["impact_context"]
+    assert sent["observations"] == row["observations"]
+    assert "lookup" not in sent and row["lookup"]["relationships"]
+    assert tools.context_packing[-1]["omissions"][0]["reason"] == "provider_diagnostics_omitted_for_source"
+    mark_request_delivery(tools, "review\nPACKAGE\n" + json.dumps(packed), "semantic_discovery")
+    assert row["role_status"] == "fulfilled"
