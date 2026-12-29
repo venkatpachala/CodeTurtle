@@ -1,3 +1,7 @@
+# RI-9B operational repair — 2026-12-29
+
+For strict combined evaluation pass require_graph=True to ReviewRuntime.run. Require repository_readiness.status equal to ready and both artifact IDs matching the retained graph records. On GRAPH_TREATMENT_UNAVAILABLE preserve the attempt and stop. Inspect each diagnostic timeline before inferring a timeout. A configured persistent cache must be outside the reviewed checkout, trusted by the runtime and free of symlinks and writable-by-others entries. A cold build must validate before atomic publication. Mount the cache read-only for reuse with refresh disabled. Rebuild on identity drift in a trusted preparation process. Leave the cache directory unset for the qualified ephemeral path. [Engineering record](tasks/20261229-ri9b-operational-repair.md)
+
 # Current Graphify integration
 
 The accepted R0–R7 engine combines snapshot-authenticated Graphify and lexical retrieval by default. Lexical-only remains an explicit experimental control. Pinned Graphify 0.9.50 extraction and source observations preserve revision identity and bounded omissions. Unsupported or unavailable graph data produces degraded-mode diagnostics. AST navigation and source verification retain uncertainty about incoming callers, receiver binding, decorated dispatch and subprocess boundaries. No graph relationship establishes behavioral proof.

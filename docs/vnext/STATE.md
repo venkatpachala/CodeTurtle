@@ -1,3 +1,7 @@
+# RI-9B operational repair — 2026-12-29
+
+The original native attempt at 97238dc remains blocked before generation. Reproductions establish a nested deadline defect and multiple possible timeout stages. The original failing substage remains unknown. Frozen repair ri9b-repair-reviewer-51c022c passed 2,005 tests with 21 documented skips and seven wheel checks. Both sides loaded in 30/30 ephemeral, 10/10 cold persistent and 10/10 warm read-only Click A pairs. Strict disconnected Click A and B preserved 71/146 and 25/25 lines. Forced HEAD failure stopped before scheduling. Host and proof refusals released only confirmed unsent reservations. Zero paid requests. New native execution remains separately gated. [Engineering record](tasks/20261229-ri9b-operational-repair.md)
+
 # RI-9A behavioral impact — 2026-12-29
 
 Frozen RI-9B candidate ri9b-reviewer-97238dc on feat/behavioral-impact-investigation. Exact code 97238dcb822057503930d4f8708d79c438aebf98 passed 1,942 tests with 21 skips and seven installed CLI checks. Both Click profiles delivered 71/146 and 25/25 lines with all four proof transmissions. Falcon and Metaflow totals stayed unchanged. Guarded default replay passed positive and intentional controls. Native effectiveness remains unqualified. Original RI-9 reviewer retained. No paid requests. [Engineering record](tasks/20261229-ri9a-behavioral-impact.md)

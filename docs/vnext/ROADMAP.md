@@ -1,3 +1,7 @@
+# RI-9B operational repair — 2026-12-29
+
+Offline graph preparation, strict admission and refusal controls passed on the frozen RI-9B repair. The next decision is a separately authorized, serial native Click pair with fresh financial preflight and an independently qualified host transport. Preserve the original operational failure and keep the reserve sealed. No public rollout or analytical effectiveness claim follows. [Engineering record](tasks/20261229-ri9b-operational-repair.md)
+
 # RI-9A behavioral impact — 2026-12-29
 
 The bounded RI-9A engineering gates passed. Broader dynamic analysis remains partial. The next decision is separate authorization for the exposed Click pair under the frozen RI-9B reviewer. Keep blind cases sealed and defer public rollout until independent native evidence is available. [Engineering record](tasks/20261229-ri9a-behavioral-impact.md)

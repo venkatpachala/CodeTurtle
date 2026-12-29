@@ -1,3 +1,7 @@
+# RI-9B operational repair — 2026-12-29
+
+Strict combined evaluation authenticates the indexed BASE and HEAD graph artifacts before any semantic work. Both are retained through the review. A failed prerequisite is an operationally unassessed review. Ordinary report-only mode retains explicit degraded fallback. Only a trusted, request-bound broker acknowledgement can confirm an unsent reservation after socket handoff. The host journal remains authoritative for external spend. [Engineering record](tasks/20261229-ri9b-operational-repair.md)
+
 # RI-9A behavioral impact — 2026-12-29
 
 The semantic reviewer follows bounded receiver, value, callback and command relationships over authenticated snapshots. It can use a changed documentation entry as contextual evidence. A separate source rule can verify an omitted default reaching a guarded return under an unchanged compatibility declaration. Dynamic dispatch, actual process execution and applicability of informal text remain open. [Engineering record](tasks/20261229-ri9a-behavioral-impact.md)
