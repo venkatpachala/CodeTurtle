@@ -141,7 +141,7 @@ def _parent_declaration(index, origin, name, deadline):
                        for stmt in node.body)):
         return None
     parent = _call_name(node.bases[0])
-    if not parent:
+    if not parent or _explicit_member_write(tree, parent, method):
         return None
     target = origin
     if parent.split('.')[0] in _imports(tree, origin.source.path):
@@ -440,10 +440,10 @@ def structural_lookup(tools, request, retrieval, deadline):
         if last - first >= 100 or len('\n'.join(lines[first-1:last])) > 4000:
             # A declaration page is a lead. Continue by exact read_source
             # line without changing the original operation's proof scope.
+            if not isinstance(node, FUNCTION) or node.body[0].lineno <= node.lineno:
+                return dict(status='unavailable', error='source_clipped')
             end = last
-            last = min(last, first + 19)
-            while last > first and len('\n'.join(lines[first-1:last])) > 1200:
-                last -= 1
+            last = node.body[0].lineno - 1
             meta.update(omitted=True, complete_operation=False, operation_end=end,
                         continuation=dict(tool='read_source', line=last + 1))
     obs,status=capture_window(tools,path,side,first,last,retrieval,source)

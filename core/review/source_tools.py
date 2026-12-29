@@ -231,6 +231,9 @@ def _lookup(tools, request, retrieval):
             metadata.update(scope=excerpt.scope,scope_symbol=excerpt.symbol,
                             omitted=metadata.get('omitted',False) or not excerpt.complete,
                             dependencies=list(excerpt.unresolved_dependencies))
+    if request.tool == "read_source" and 1 <= line <= len(lines) and not first <= line <= last:
+        first = last = line
+        metadata.update(scope="window", omitted=True, complete_operation=False)
     if request.tool == "resolve_symbol":
         runtime, stubs = definitions_by_name(ast.parse(text))
         nodes = runtime.get(request.query, [])
@@ -361,15 +364,15 @@ def _outcome(result, reused=False):
         return status
     if error in {"unsupported_navigation", "side_inventory_unavailable", "outside_python_inventory"}:
         return "unsupported"
-    if error in {"retrieval_deadline", "review_deadline"}:
+    if error in {"retrieval_deadline", "review_deadline", "deadline_exceeded"}:
         return "deadline_exceeded"
-    if error == "review_cancelled_or_exhausted":
+    if error in {"review_cancelled_or_exhausted", "cancelled"}:
         return "cancelled"
     if error == "invalid_parent_assessment":
         return "rejected"
     if "ambiguous" in error:
         return "ambiguous"
-    if "budget" in error or error == "directed_lookup_limit":
+    if "budget" in error or error in {"directed_lookup_limit", "review_prompt_limit", "review_call_limit"}:
         return "budget_exhausted"
     if status == "denied":
         return "rejected"

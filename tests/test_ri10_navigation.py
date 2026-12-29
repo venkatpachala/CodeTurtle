@@ -103,3 +103,31 @@ def test_dynamic_resolution_does_not_bind_a_parent(tmp_path, body):
     tools.evidence_view = EvidenceView(provider, snapshot)
     result = ask(tools, request('find_symbol', 'app.py', 'Local.policy'))
     assert result.get('resolution') != 'single_parent_declaration_lead'
+
+
+def test_alias_patch_prevents_parent_navigation(tmp_path):
+    text = 'from rules import Base as Root\nRoot.policy = patch\nclass Local(Root): pass\n'
+    provider, snapshot, _, tools, _ = setup_case(tmp_path, text, text + '# update\n',
+        {'rules.py': 'class Base:\n    def policy(self): return 10\n'})
+    tools.evidence_view = EvidenceView(provider, snapshot)
+    result = ask(tools, request('find_symbol', 'app.py', 'Local.policy'))
+    assert result.get('resolution') != 'single_parent_declaration_lead'
+
+
+def test_tuple_overwrite_breaks_changed_local_link(tmp_path):
+    before = OLD.replace('self.enabled = value', 'value, other = pair\n        self.enabled = value')
+    assert lookup(tmp_path, before, before.replace('True', 'False'),
+                  anchor='self.enabled =')['status'] == 'unavailable'
+
+
+def test_declaration_page_and_continuation_preserve_anchor(tmp_path):
+    text = 'def send(\n' + ''.join(f'    a{i},\n' for i in range(32)) + '):\n'
+    text += ''.join(f'    value = {i}\n' for i in range(108))
+    provider, snapshot, _, tools, _ = setup_case(tmp_path, text, text + '# update\n', {})
+    tools.evidence_view = EvidenceView(provider, snapshot)
+    page = ask(tools, request('find_symbol', 'app.py', 'send'))
+    assert page['observation']['text'].endswith('):') and not page['complete_operation']
+    line = page['continuation']['line']
+    assert line == 35
+    second = ask(tools, request('read_source', 'app.py', '', line=line))['observation']
+    assert second['start_line'] <= line <= second['end_line']

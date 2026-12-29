@@ -176,6 +176,12 @@ def _local_reads(seed, operation, rows, parents):
                       and isinstance(parent, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Delete))
                       and parents.get(parent) is operation
                       and node.lineno > seed.source_end_line]
+    for node, parent in rows:
+        if (matches(node) and node.lineno > seed.source_end_line
+                and isinstance(node.ctx, (ast.Store, ast.Del))
+                and isinstance(parent, (ast.Tuple, ast.List, ast.Starred, ast.For, ast.AsyncFor,
+                                        ast.withitem, ast.NamedExpr))):
+            stores.append(node.lineno)
     for statement in operation.body:
         if statement.lineno <= seed.source_end_line:
             continue

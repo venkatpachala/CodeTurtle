@@ -939,7 +939,17 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
     supplementary = []
     if adaptive and stage.startswith('semantic_proof') and admission.get('admitted'):
         operation_ids = {operation['observation_id'] for operation in admission['operations']}
-        observations = package.get('context_observations', [])
+        opposing = {ref for row in package['investigation'].get('evidence', ())
+                    if row.get('direction') == 'opposing' for ref in row.get('observation_refs', ())}
+        observations = list(package.get('context_observations', []))
+        for ref in sorted(opposing):
+            view = getattr(tools, 'evidence_view', None)
+            obs = view.observations.get(ref) if view else None
+            if not obs or not view.authenticate(obs, (obs.path,)):
+                raise ValueError('opposing source unavailable for investigation')
+            observations = [row for row in observations if row['id'] != ref]
+            observations.append(obs.model_dump(mode='json'))
+        operation_ids.update(opposing)
         package['context_observations'] = [obs for obs in observations if obs['id'] in operation_ids]
         supplementary = [(index, obs) for index, obs in enumerate(observations)
                          if obs['id'] not in operation_ids]
@@ -1020,7 +1030,7 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             else:omit('changed_source',index,obs,'unauthenticated_changed_operation',True)
         package['changed_source']=authenticated
     windows = package.pop('producer_windows', [])
-    if compact_json and (windows or optional_limit is not None and optional_limit < limit):
+    if compact_json:
         separators = (',', ':')
     mandatory_characters = size(package)
     if limit < mandatory_characters <= (overflow_limit or limit):
@@ -1058,6 +1068,15 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             continue
         if entry.get('id') in getattr(tools, 'optional_contract_ids', ()):
             contextual_documents.append((index, entry))
+            continue
+        raw = entry['result'].get('observation')
+        if (windows and raw and entry['id'] != pending_id and any(
+                obs['revision_sha'] == raw['revision_sha'] and obs['path'] == raw['path']
+                and obs['revision_side'] == raw['revision_side']
+                and obs['start_line'] <= raw['start_line'] <= raw['end_line'] <= obs['end_line']
+                and obs['file_sha256'] == raw['file_sha256']
+                for obs in package['context_observations'])):
+            omit('source_results', index, entry, 'historical_source_in_complete_operation')
             continue
         trial=copy.deepcopy(package);trial.setdefault('source_results',[]).append(entry)
         if size(trial) <= (hard_limit if pending_id and entry.get('id') == pending_id else limit):

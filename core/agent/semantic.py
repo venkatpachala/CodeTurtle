@@ -790,7 +790,9 @@ def run_semantic(agent, bundle, tools):
                     package['producer_windows'] = windows
                     record['producer_refs'] = [w['parent_id'] for w in windows]
             full_proof_package = package
-            if adaptive and len(proof_instruction + "\nPACKAGE\n" + json.dumps(package)) > prompt_cap:
+            initial_plan = packet_plan("investigation")
+            if adaptive and len(proof_instruction + "\nPACKAGE\n" + json.dumps(package)) > (
+                    initial_plan.limit if initial_plan else prompt_cap):
                 from core.review.proof_context import compact_proof
                 package = compact_proof(package, tools)
 
@@ -1117,7 +1119,7 @@ def run_semantic(agent, bundle, tools):
                 # A dry run may shrink the existing unit batch. It cannot mark
                 # role ledgers clipped or spend another retrieval/model budget.
                 try:
-                    preview=pack_request_context(package,instruction=discovery_instruction,limit=limit)
+                    preview=pack_request_context(package,instruction=discovery_instruction,limit=limit,compact_json=adaptive)
                     needed={o['id'] for row in package['impact_context'] for o in row.get('observations',())}
                     present={o['id'] for row in preview['impact_context'] for o in row.get('observations',())}
                     split=not needed.issubset(present)
@@ -1127,7 +1129,8 @@ def run_semantic(agent, bundle, tools):
                     retry_ids=selected[:1]
                     continue
             package=pack_request_context(package,instruction=discovery_instruction,tools=tools,stage=next_stage,limit=limit,
-                                         optional_limit=proposed.target if proposed else None)
+                                         compact_json=adaptive, optional_limit=proposed.target if proposed else None,
+                                         pending_id=directed_followup[1]['id'] if directed_followup else None)
             if recovery_unit is not None:
                 retained={o['id'] for row in package['impact_context'] for o in row.get('observations',())}
                 if not set(recovery_attempt['new_observation_refs'])<=retained:

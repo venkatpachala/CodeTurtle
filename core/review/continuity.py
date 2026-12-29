@@ -58,6 +58,18 @@ def _method(text):
     if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.decorator_list:
         return None
     args = node.args.posonlyargs + node.args.args
+    for child in ast.walk(node):
+        if child is node:
+            continue
+        if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda,
+                              ast.comprehension, ast.Global, ast.Nonlocal)):
+            return None
+        if isinstance(child, ast.Name) and child.id == 'self' and not isinstance(child.ctx, ast.Load):
+            return None
+        if isinstance(child, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and child.name == 'self':
+            return None
+        if isinstance(child, ast.alias) and (child.asname or child.name.split('.')[0]) == 'self':
+            return None
     return node if args and args[0].arg == 'self' else None
 
 
@@ -78,11 +90,18 @@ def producer_window(source, consumer):
     if not names:
         return None
     relevant = [stmt for stmt, attrs in stores if attrs]
-    locals_used = {n.id for stmt in relevant for n in ast.walk(stmt)
-                   if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id != 'self'}
-    relevant.extend(stmt for stmt in producer.body if any(
-        isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id in locals_used
-        for n in ast.walk(stmt)))
+    # Backwards may-dependence, retaining earlier terminal branches. No
+    # inference about which branch executes or whether the receiver escapes.
+    needed = set()
+    for stmt in reversed(producer.body[:producer.body.index(relevant[-1]) + 1]):
+        nodes = tuple(ast.walk(stmt))
+        writes = {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        if (stmt in relevant or writes & needed
+                or any(isinstance(n, (ast.Return, ast.Raise)) for n in nodes)):
+            if stmt not in relevant:
+                relevant.append(stmt)
+            needed.update(n.id for n in nodes if isinstance(n, ast.Name)
+                          and isinstance(n.ctx, ast.Load) and n.id != 'self')
     start = min(stmt.lineno for stmt in relevant)
     end = max(stmt.end_lineno for stmt in relevant)
     first, last = source.start_line + start - 1, source.start_line + end - 1
