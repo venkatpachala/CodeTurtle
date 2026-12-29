@@ -112,10 +112,33 @@ def build_publication_plan(result: ReviewResult, *, full_diff: str,
                            event, body, comments, summary_only, marker)
 
 
-def render_finding_report(result,finding):
+def render_finding_report(result,finding, *, detailed=True):
     """Join canonical evidence into existing presentation; nothing here verifies."""
     assessment=next(a for a in result.finding_assessments if a['finding_id']==finding.id)
     record=next((r for r in result.finding_verifications if r.id==finding.verification_id),None)
+    if not detailed:
+        lines = [f"### {finding.id} — {finding.title} ({finding.severity})",
+                 f"`{finding.file}:{finding.line or '?'}`", finding.claim]
+        if finding.violating_condition:
+            lines.append(f"**Trigger** — {finding.violating_condition}")
+        if finding.invariant:
+            lines.append(f"**Contract** — {finding.invariant}")
+        if finding.expected and finding.actual:
+            lines.append(f"**Expected** {finding.expected} · **Observed** {finding.actual}")
+        lines.extend([f"**Verification method:** {assessment['verification_method']} ({assessment['evidence_level']})",
+                      f"**Disposition:** {assessment['disposition']} · **Blocking:** {assessment['blocking']}"])
+        if record is not None and record.decision is not None:
+            catalog = {o.id: o for o in result.source_observations}
+            source = []
+            for citation in record.decision.supporting_citations:
+                obs = catalog.get(citation.observation_id)
+                if obs is not None:
+                    source.append(f"{obs.revision_side.upper()} `{obs.path}:{citation.start_line}-{citation.end_line}`")
+            if source:
+                lines.append("**Supporting source** — " + ", ".join(dict.fromkeys(source)))
+            lines.append(record.decision.rationale)
+        lines.append("Verification applies to the reported trigger and captured source.")
+        return "\n\n".join(lines)
     lines=[f"### {finding.id}: {finding.title} ({finding.severity})",f"`{finding.file}:{finding.line or '?'}`",finding.render_comment(),
         f"**Disposition:** {assessment['disposition']}; **Attribution:** {assessment['attribution']}",
         f"**Verification method:** {assessment['verification_method']} ({assessment['evidence_level']})",
@@ -156,34 +179,57 @@ def render_review_report(result,*,finding_id=None):
     if result.decision!=policy.decision or result.approval_eligible!=policy.approval_eligible:
         lines.append('Recorded recommendation differs from current policy replay; revalidation required before publication.')
     if result.schema_version!='2.6':lines.append('Historical artifact: unqualified provenance; revalidation required.')
-    for stage in result.health.stages:
-        if stage.status!='succeeded':lines.append(f"- {stage.stage}: {stage.status} ({stage.code})")
+    detailed = finding_id is not None
+    failed = [stage for stage in result.health.stages if stage.status != 'succeeded']
+    if failed:
+        lines.append('## Operational failures and degraded stages')
+        lines.extend(dict.fromkeys(
+            f"- {stage.stage}: {stage.status} ({stage.code})" if detailed
+            else f"- {stage.stage.split(':', 1)[0]}: {stage.status} ({stage.code})"
+            for stage in failed
+        ))
+    unresolved = []
     for item in result.unresolved:
         path = item.get('file')
         location = f" in `{path}`" if path else ""
-        lines.append(f"- Unresolved obligation [{item.get('stage', 'analysis')}]{location}: {item.get('reason', 'unknown')}")
+        unresolved.append(f"- Unresolved obligation [{item.get('stage', 'analysis')}]{location}: {item.get('reason', 'unknown')}")
     for run in result.agent_runs:
-        for proof in run.get('proof_runs',()):
-            investigation=proof.get('investigation',{})
-            if investigation:
-                disposition = investigation.get('final_disposition', investigation.get('disposition'))
-                tier = {'unresolved': 'UNRESOLVED_HYPOTHESIS', 'deferred': 'UNRESOLVED_HYPOTHESIS',
-                        'refuted': 'REFUTED_HYPOTHESIS'}.get(disposition, disposition)
-                lines.append(f"- Investigation {investigation.get('hypothesis_id')}: {tier} — {investigation.get('reason','unknown')}")
+        for proof in run.get('proof_runs', ()):
+            investigation = proof.get('investigation', {})
+            if not investigation:
+                continue
+            disposition = investigation.get('final_disposition', investigation.get('disposition'))
+            tier = {'unresolved': 'UNRESOLVED_HYPOTHESIS', 'deferred': 'UNRESOLVED_HYPOTHESIS',
+                    'refuted': 'REFUTED_HYPOTHESIS'}.get(disposition, disposition)
+            if detailed:
+                unresolved.append(f"- Investigation {investigation.get('hypothesis_id')}: {tier} — {investigation.get('reason', 'unknown')}")
+            elif tier in {'UNRESOLVED_HYPOTHESIS', 'REFUTED_HYPOTHESIS'}:
+                unresolved.append(f"- {tier} — {investigation.get('reason', 'unknown')}")
+    if unresolved:
+        unique = list(dict.fromkeys(unresolved))
+        lines.append('## Unresolved investigations')
+        lines.extend(unique if detailed else unique[:6])
+        if not detailed and len(unique) > 6:
+            lines.append(f"- {len(unique) - 6} additional items in the structured review artifact.")
     published={f.verification_id for f in result.findings}
     catalog={o.id:o for o in result.source_observations}
     for record in result.finding_verifications:
         if record.id in published and record.verdict=='supported':continue
-        lines.append(f"- Final verification {record.id}: {record.verdict}/{record.status} — {record.reason}; method {record.verification_method}")
+        prefix = f"Final verification {record.id}" if detailed else f"Verification of `{record.claim.file}`" if record.claim else "Verification"
+        lines.append(f"- {prefix}: {record.verdict}/{record.status} — {record.reason}; method {record.verification_method}")
         if record.execution_check:lines.append(f"  Scoped execution comparison: {record.execution_check['classification']}; no publication from a difference alone.")
         if record.decision:
             for citation in record.decision.counter_citations:
                 obs=catalog.get(citation.observation_id)
-                if obs:lines.append(f"  Opposing evidence: {obs.revision_side.upper()} `{obs.path}:{citation.start_line}-{citation.end_line}` @ `{obs.revision_sha}`")
+                if obs:
+                    revision = f" @ `{obs.revision_sha}`" if detailed else ""
+                    lines.append(f"  Opposing evidence: {obs.revision_side.upper()} `{obs.path}:{citation.start_line}-{citation.end_line}`{revision}")
     selected=[f for f in result.findings if finding_id is None or f.id==finding_id]
     advisory_rows = [item for item in getattr(result, 'advisories', ()) if finding_id is None or item.id == finding_id]
     if finding_id and not selected and not advisory_rows:raise ValueError('unknown finding or advisory id')
-    lines.extend(render_finding_report(result,f) for f in selected)
+    if selected:
+        lines.append('## Findings')
+    lines.extend(render_finding_report(result, f, detailed=detailed) for f in selected)
     if advisory_rows:
         lines.append('## Nonblocking advisory concerns')
     for item in advisory_rows:
@@ -194,7 +240,8 @@ def render_review_report(result,*,finding_id=None):
         for side in ('base', 'head'):
             citation = getattr(item, side)
             obs = catalog[citation.observation_id]
-            lines.append(f'{side.upper()} `{obs.path}:{citation.start_line}-{citation.end_line}` @ `{obs.revision_sha}`')
+            revision = f' @ `{obs.revision_sha}`' if detailed else ''
+            lines.append(f'{side.upper()} `{obs.path}:{citation.start_line}-{citation.end_line}`{revision}')
         lines.extend('Unresolved assumption — ' + value for value in item.assumptions)
         for citation in item.counterevidence:
             obs = catalog[citation.observation_id]
