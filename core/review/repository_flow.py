@@ -36,7 +36,7 @@ def _reads(expression, names, receiver, attribute):
                 and expression.value.id == receiver)
     if isinstance(expression, ast.IfExp):
         return any(_reads(branch, names, receiver, attribute) for branch in (expression.body, expression.orelse))
-    if isinstance(expression, (ast.BinOp, ast.UnaryOp, ast.Compare, ast.Tuple, ast.List, ast.Subscript)):
+    if isinstance(expression, (ast.BoolOp, ast.BinOp, ast.UnaryOp, ast.Compare, ast.Tuple, ast.List, ast.Subscript)):
         return any(_reads(child, names, receiver, attribute) for child in ast.iter_child_nodes(expression))
     return False
 
@@ -51,13 +51,49 @@ def _direct_body(operation):
     return body
 
 
-def _forward(index, endpoint, names, *, receiver=None, attribute=None, source_statement=None, deadline=None, visited=()):
-    """Follow at most two additional calls. Unresolved calls remain visible as reads."""
+@dataclass
+class SliceBudget:
+    """Shared across branches of a single navigation request."""
+    depth: int = 5
+    remaining: int = 160
+    omitted: bool = False
+
+
+def _validation_body(operation):
+    """Accept a terminal guard only. Never merge bindings across its branches."""
+    body = operation.body
+    if len(body) > 32 or operation.decorator_list:
+        return ()
+    for i, stmt in enumerate(body):
+        if isinstance(stmt, ast.If):
+            if (not stmt.orelse and len(stmt.body) == 1
+                    and isinstance(stmt.body[0], (ast.Raise, ast.Return))):
+                return body[:i + 1]
+            break
+        if not isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            break
+    return ()
+
+
+def _forward(index, endpoint, names, *, receiver=None, attribute=None, source_statement=None,
+             deadline=None, visited=(), budget):
+    """Follow bounded argument bindings and stop at the first validation guard."""
     edges = []
     names = set(names)
     file, operation = endpoint.file, endpoint.operation
-    for statement in _direct_body(operation):
+    for statement in _direct_body(operation) or _validation_body(operation):
         check_deadline(deadline)
+        if budget.remaining <= 0:
+            budget.omitted = True
+            break
+        budget.remaining -= 1
+        if isinstance(statement, ast.If):
+            if _reads(statement.test, names, receiver, attribute):
+                terminal = statement.body[0]
+                edge = dict(kind='validation_guard', source=_location(endpoint, statement.test))
+                edge['exception' if isinstance(terminal, ast.Raise) else 'branch_return'] = _location(endpoint, terminal)
+                edges.append((Endpoint(file, endpoint.name, operation, statement.lineno), edge, ()))
+            break
         expression = statement.value
         if expression is None:
             continue
@@ -69,7 +105,9 @@ def _forward(index, endpoint, names, *, receiver=None, attribute=None, source_st
                 return ()
         seeded = statement is source_statement
         reads = _reads(expression, names, receiver, attribute)
-        if isinstance(expression, ast.Call) and len(visited) < 2:
+        if isinstance(expression, ast.Call) and len(visited) >= budget.depth:
+            budget.omitted = True
+        elif isinstance(expression, ast.Call):
             arguments = [*expression.args, *(kw.value for kw in expression.keywords)]
             forwarded = [argument for argument in arguments if _reads(argument, names, receiver, attribute)]
             if forwarded:
@@ -89,7 +127,7 @@ def _forward(index, endpoint, names, *, receiver=None, attribute=None, source_st
                         if parameters:
                             next_endpoint = Endpoint(target_file, name, target, target.lineno)
                             continuation = _forward(index, next_endpoint, parameters, deadline=deadline,
-                                visited=(*visited, (file.source.path, endpoint.name)))
+                                budget=budget, visited=(*visited, (file.source.path, endpoint.name)))
                             if continuation:
                                 edges.append((next_endpoint, dict(kind='argument_binding',
                                     source=_location(endpoint, expression),
@@ -123,6 +161,7 @@ def trace_forward(index, origin, name, changed, deadline, *, attribute_leads=())
         return None
     operation = operations[0]
     start = Endpoint(origin, name, operation, first_line(operation))
+    budget = SliceBudget()
     paths = []
     if attribute_leads:
         from core.review.value_navigation import _owner, _receiver
@@ -139,7 +178,7 @@ def trace_forward(index, origin, name, changed, deadline, *, attribute_leads=())
                 continue
             endpoint = Endpoint(origin, lead.symbol, consumer, lead.line)
             chain = _deepest(_forward(index, endpoint, (), receiver=receiver,
-                                      attribute=lead.seed.name, deadline=deadline))
+                                      attribute=lead.seed.name, budget=budget, deadline=deadline))
             if chain and chain[0][1]['kind'] == 'argument_binding':
                 first_edge = dict(kind='receiver_attribute_read', path=origin.source.path,
                                   revision_sha=origin.source.revision_sha, file_sha256=origin.source.content_sha256,
@@ -162,16 +201,17 @@ def trace_forward(index, origin, name, changed, deadline, *, attribute_leads=())
                  and any(value.lineno <= line <= value.end_lineno for line in changed)
                  and ast.dump(value) != ast.dump(old_defaults[key])}
         if names:
-            chain = _deepest(_forward(index, start, names, deadline=deadline))
+            chain = _deepest(_forward(index, start, names, budget=budget, deadline=deadline))
             if chain:
                 paths.append((chain, dict(kind='changed_default', parameters=sorted(names), path=origin.source.path,
                                           revision_sha=origin.source.revision_sha, symbol=name)))
         for stmt in _direct_body(operation):
             if (not isinstance(stmt, (ast.Assign, ast.AnnAssign)) or stmt.value is None
-                    or not isinstance(stmt.value, ast.Constant)
+                    or not (isinstance(stmt.value, ast.Constant) or (isinstance(stmt.value, ast.IfExp)
+                        and isinstance(stmt.value.body, ast.Constant) and isinstance(stmt.value.orelse, ast.Constant)))
                     or not any(stmt.lineno <= line <= stmt.end_lineno for line in changed)):
                 continue
-            chain = _deepest(_forward(index, start, (), source_statement=stmt, deadline=deadline))
+            chain = _deepest(_forward(index, start, (), source_statement=stmt, budget=budget, deadline=deadline))
             if chain:
                 paths.append((chain, dict(kind='changed_assignment', source=_location(start, stmt))))
     if not paths:
@@ -182,7 +222,7 @@ def trace_forward(index, origin, name, changed, deadline, *, attribute_leads=())
     endpoint = chain[-1][0]
     return endpoint.file.source, endpoint.operation, dict(
         origin_path=origin.source.path, origin_symbol=name, symbol=endpoint.name, line=endpoint.line,
-        path=[first_edge, *(edge for _, edge, _ in chain)], runtime_dispatch='unestablished',
+        omitted=budget.omitted, path=[first_edge, *(edge for _, edge, _ in chain)], runtime_dispatch='unestablished',
         assumptions=['ordinary_import_binding', 'straight_line_operations',
                      'conditional_expression_paths_unestablished',
                      {'changed_default': 'origin_argument_omitted',
@@ -219,11 +259,12 @@ def trace_return(index, origin, name, changed, deadline):
             edge = dict(kind='return_to_call_site',
                         source=_location(Endpoint(origin, name, operation, returned.lineno), returned),
                         destination=_location(endpoint, call))
-            continuation = _deepest(_forward(index, endpoint, (), source_statement=statement, deadline=deadline))
+            budget = SliceBudget()
+            continuation = _deepest(_forward(index, endpoint, (), source_statement=statement, budget=budget, deadline=deadline))
             selected = continuation[-1][0] if continuation else endpoint
             return selected.file.source, selected.operation, dict(
                 origin_path=origin.source.path, origin_symbol=name, symbol=selected.name,
-                line=selected.line, omitted=omitted, runtime_dispatch='unestablished',
+                line=selected.line, omitted=omitted or budget.omitted, runtime_dispatch='unestablished',
                 assumptions=['ordinary_import_binding', 'conditional_expression_paths_unestablished'],
                 path=[edge, *(next_edge for _, next_edge, _ in continuation)],
             )
@@ -237,11 +278,11 @@ def trace_origin(index, origin, query, line, deadline):
     if len(matches) != 1 or not isinstance(matches[0], FUNCTION):
         return None
     operation = matches[0]
-    body = _direct_body(operation)
-    uses = [stmt for stmt in body if stmt.value is not None
-            and stmt.lineno <= line <= stmt.end_lineno
+    body = _direct_body(operation) or _validation_body(operation)
+    uses = [stmt for stmt in body for expr in [stmt.test if isinstance(stmt, ast.If) else stmt.value]
+            if expr is not None and expr.lineno <= line <= expr.end_lineno
             and any(isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
-                    and node.id == name for node in ast.walk(stmt.value))]
+                    and node.id == name for node in ast.walk(expr))]
     if len(uses) != 1:
         return None
     use = uses[0]
