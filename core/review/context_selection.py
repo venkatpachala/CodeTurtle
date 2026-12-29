@@ -469,7 +469,7 @@ def _role_candidates(tools,q,result,owner_tree,retrieval,deadline):
 def _select_role_candidates(tools,q,result,owner_tree,retrieval,deadline):
     from core.intelligence.python_symbols import definitions_by_name
     from core.review.navigation import inherited_call
-    from core.review.receiver_navigation import receiver_hint
+    from core.review.receiver_navigation import attribute_origin, receiver_hint
 
     owner_class = initializer_owner(owner_tree, q.symbol) if q.relation == 'callers' else None
     sources={}
@@ -510,10 +510,14 @@ def _select_role_candidates(tools,q,result,owner_tree,retrieval,deadline):
                         direct = class_call or _refers(callee,path,tree,q.path,q.symbol,bindings)
                         if direct and any(_shadowed(f,callee.split('.')[0]) for f in owners):
                             direct = class_call = False
-                        hint = None
+                        hint = provenance = None
                         if not (direct or receiver or constructor or callback):
                             hint = receiver_hint(node, scope, tree, path, q.path, q.symbol,
                                                  refers=_refers, shadowed=_shadowed)
+                            if hint is None or hint[1] == 'ambiguous':
+                                provenance = attribute_origin(node, scope, tree, source, q.path, q.symbol, owner_tree)
+                                if provenance:
+                                    hint = ('attribute_origin', 'plausible_navigation_lead')
                             if hint is None:
                                 continue
                         uncertain_decorator = False
@@ -538,9 +542,16 @@ def _select_role_candidates(tools,q,result,owner_tree,retrieval,deadline):
                         if hint:
                             nav['relation'], nav['certainty'] = hint
                             nav['binding_uncertainty'] = 'receiver_dispatch_unresolved'
+                        if provenance:
+                            nav['receiver_path'] = provenance
                         rows=result.setdefault('source_navigation',[])
                         if nav not in rows and len(rows)<16:rows.append(nav)
                         first,last=_caller_span(tree,path,text,scope,node)
+                        if provenance:
+                            start = min(first, *provenance['lines'])
+                            end = max(last, *provenance['lines'])
+                            if end - start < 100 and len('\n'.join(text.splitlines()[start-1:end])) <= 4000:
+                                first, last = start, end
                         if callback and isinstance(scope,(ast.FunctionDef,ast.AsyncFunctionDef)):
                             first=min([first,*(d.lineno for d in scope.decorator_list)])
                         candidates.append((path,first,last))

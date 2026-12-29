@@ -149,3 +149,120 @@ def receiver_hint(call, scope, tree, path, target_path, symbol, *, refers, shado
         if matches_constructor(assignment.value, init):
             return 'constructor_attribute_receiver', 'plausible_navigation_lead'
     return None
+
+
+def attribute_origin(call, scope, tree, source, target_path, symbol, owner_tree):
+    """Trace one attribute back to a local or fixture constructor, never runtime dispatch."""
+    from core.intelligence.call_binding import (
+        BindingUnsupported, _arrange, _scope_binds, select_callable_from_tree,
+    )
+    from core.review.context_selection import _call_name, _refers, _shadowed
+
+    cls, _, method = symbol.rpartition('.')
+    if (not cls or not isinstance(scope, FUNCTION) or not isinstance(call.func, ast.Attribute)
+            or call.func.attr != method):
+        return None
+
+    def assignment(operation, name, before):
+        matches = [stmt for stmt in operation.body if isinstance(stmt, ast.Assign)
+                   and len(stmt.targets) == 1 and _call_name(stmt.targets[0]) == name
+                   and stmt.end_lineno < before]
+        if len(matches) != 1:
+            return None
+        stmt = matches[0]
+        if any(n is not stmt.targets[0] and isinstance(n, (ast.Name, ast.Attribute))
+               and isinstance(n.ctx, (ast.Store, ast.Del)) and _call_name(n) == name
+               for n in ast.walk(operation)):
+            return None
+        if name.isidentifier() and _scope_binds(operation.body, name, allowed=stmt.targets):
+            return None
+        return stmt
+
+    receiver = call.func.value
+    lines = [call.lineno]
+    if isinstance(receiver, ast.Name):
+        alias = assignment(scope, receiver.id, call.lineno)
+        if not alias:
+            return None
+        receiver = alias.value
+        lines.append(alias.lineno)
+    if not isinstance(receiver, ast.Attribute) or not isinstance(receiver.value, ast.Name):
+        return None
+    attr = receiver.attr
+    root = receiver.value.id
+    location = scope
+    before = call.lineno
+    fixture = None
+    if any(arg.arg == root for arg in (*scope.args.posonlyargs, *scope.args.args, *scope.args.kwonlyargs)):
+        if (_scope_binds(scope.body, root) or any(isinstance(node, ast.Attribute)
+                and isinstance(node.ctx, (ast.Store, ast.Del)) and node.attr == attr
+                for node in ast.walk(scope))):
+            return None
+        fixture = _fixture_operation(tree, source.path, root)
+        if (fixture is None or len(fixture.decorator_list) != 1
+                or not isinstance(fixture.body[-1], ast.Return)
+                or not all(isinstance(n, ast.Assign) for n in fixture.body[:-1])):
+            return None
+        lines.extend([fixture.decorator_list[0].lineno, fixture.body[-1].lineno])
+        location = fixture
+        before = fixture.body[-1].lineno
+        result = fixture.body[-1].value
+        root = result.id if isinstance(result, ast.Name) else ''
+    else:
+        result = receiver.value
+
+    write = None
+    if root:
+        obj = assignment(location, root, before)
+        if not obj or not isinstance(obj.value, ast.Call):
+            return None
+        lines.append(obj.lineno)
+        result = obj.value
+        write = assignment(location, root + '.' + attr, before)
+        if write and write.lineno <= obj.lineno:
+            return None
+    if any(isinstance(n, ast.Attribute) and n.attr == attr and isinstance(n.ctx, (ast.Store, ast.Del))
+           and (not write or n is not write.targets[0]) for n in ast.walk(location)):
+        return None
+    if write:
+        value = write.value
+        lines.append(write.lineno)
+    else:
+        if not isinstance(result, ast.Call) or not isinstance(result.func, ast.Name):
+            return None
+        name = result.func.id
+        owners = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == name]
+        if len(owners) != 1 or _shadowed(location, name) or _scope_binds(tree.body, name, allowed=owners):
+            return None
+        owner = owners[0]
+        initializers = [n for n in owner.body if isinstance(n, ast.FunctionDef) and n.name == '__init__']
+        if (len(initializers) != 1 or owner.decorator_list or owner.bases or owner.keywords
+                or initializers[0].decorator_list):
+            return None
+        init = initializers[0]
+        positional = [*init.args.posonlyargs, *init.args.args]
+        if not positional or _scope_binds(init.body, positional[0].arg):
+            return None
+        field = assignment(init, positional[0].arg + '.' + attr, init.end_lineno + 1)
+        if not field or not isinstance(field.value, ast.Name) or _scope_binds(init.body, field.value.id):
+            return None
+        try:
+            binding = _arrange(init.args, result, receiver=True)
+        except BindingUnsupported:
+            return None
+        value = binding.expressions.get(field.value.id)
+        lines.extend([owner.lineno, init.lineno, field.lineno])
+    if (not isinstance(value, ast.Call) or not isinstance(value.func, ast.Name)
+            or _shadowed(location, value.func.id)
+            or not _refers(value.func.id, source.path, tree, target_path, cls)):
+        return None
+
+    try:
+        target = select_callable_from_tree(owner_tree, symbol)
+        _arrange(target.node.args, call, receiver=target.mode in {'instance', 'class'})
+        status = 'compatible'
+    except BindingUnsupported as exc:
+        status = exc.status
+    return dict(revision_sha=source.revision_sha, file_sha256=source.content_sha256,
+                target_path=target_path, target_symbol=symbol, lines=sorted(set(lines)),
+                fixture=fixture.name if fixture else None, binding_if_dispatched=status)
