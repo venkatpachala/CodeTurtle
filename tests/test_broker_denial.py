@@ -149,3 +149,25 @@ def test_brokered_provider_response_is_still_reconciled(ledger):
     invoke(TrustedBrokerTransport(exchange, "run", "case"))
     assert ledger.records[0].usage_status == "reconciled"
     assert ledger.requests == 1 and ledger.spent_nano > 0 and not ledger.halted
+
+
+@pytest.mark.parametrize('reject_after', [0, 1])
+def test_denial_before_discovery_or_proof_never_repaired(tmp_path, reject_after):
+    from core.agent.bundle_agent import BundleAgent
+    from tests.test_semantic_review import pinned_tools, assessment
+    bundle, tools = pinned_tools(tmp_path)
+    calls = []
+    def respond(prompt):
+        calls.append(prompt)
+        if len(calls) > reject_after:
+            raise BrokerDeniedBeforeDispatch('financial_admission_denied')
+        return json.dumps({'assessments': [assessment(regression=True)]})
+    result = BundleAgent(llm=respond, discovery_protocol='semantic').run_result(bundle, tools)
+    assert result.status == 'FINANCIAL_ADMISSION_DENIED'
+    assert len(calls) == reject_after + 1
+    assert not result.candidates and not result.semantic_rejections
+    if reject_after:
+        proof, = result.proof_runs
+        assert proof['status'] == 'broker_denied'
+        assert proof['assessment']['disposition'] == 'unresolved'
+        assert not proof['attempts']

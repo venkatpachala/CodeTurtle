@@ -449,9 +449,10 @@ def run_semantic(agent, bundle, tools):
     reported_conclusion = None
     call_protocol = "not_checked"
     active_proof = None
+    denial = None
 
     def complete(prompt, schema, stage, cap=1400):
-        nonlocal attempts, discovery_attempts, call_failure, reported_conclusion, call_protocol
+        nonlocal attempts, discovery_attempts, call_failure, reported_conclusion, call_protocol, denial
         call_failure, reported_conclusion = None, None
         call_protocol = "not_checked"
         if stage in {"semantic_discovery", "assessment_repair"}:
@@ -466,6 +467,11 @@ def run_semantic(agent, bundle, tools):
         try:
             result = diagnostic_call(lambda: agent._complete(prompt,schema,stage=stage,max_tokens=cap),
                                      prompt, stage, schema=schema, output_cap=cap, bundle_id=bundle.id)
+        except BrokerDeniedBeforeDispatch as exc:
+            denial = exc.kind
+            mark_navigation_delivery(tools, calls, prompt, stage, delivered=False, reason=denial)
+            errors.append(dict(stage=stage, error=denial, category="broker"))
+            raise
         except Exception as exc:
             call_failure = "budget" if isinstance(exc,BudgetExceeded) else "provider"
             mark_navigation_delivery(tools, calls, prompt, stage, delivered=False,
@@ -936,6 +942,14 @@ def run_semantic(agent, bundle, tools):
                              "reason":withheld["reason"] if withheld else ledger["reason"],
                              "unresolved_obligation_ids":withheld["obligation_ids"] if withheld else [],
                              "evidence_refs":[proof.head.source.evidence_id] if proof.head else []})
+        except BrokerDeniedBeforeDispatch as exc:
+            assessment = disposition_for("broker_denied", category="internal", code=exc.kind)
+            record.update(status="broker_denied", reason=exc.kind, transmission_state="confirmed_not_sent",
+                          assessment=assessment.model_dump(mode="json"))
+            if "iteration" in ledger:
+                ledger["iteration"]["termination"] = exc.kind
+            investigation.conclude(ledger, None, assessment, reason=exc.kind)
+            outcomes.append(dict(hypothesis_id=hyp.id, status="unresolved", reason=exc.kind, evidence_refs=[]))
         except (ValueError,RuntimeError) as error:
             rejection("semantic_proof", error, bundle_id=bundle.id, hypothesis_id=hyp.id)
             reason=str(error)[:900]
@@ -1016,7 +1030,7 @@ def run_semantic(agent, bundle, tools):
     # shrinks a batch, advances pending units, or is charged by complete().
     for attempt in range(2 * agent.max_steps):
         clear_request()
-        if not pending or discovery_attempts >= agent.max_steps:
+        if denial or not pending or discovery_attempts >= agent.max_steps:
             break
         selected = retry_ids or pending[:2]
         if adaptive and not retry_ids:
@@ -1198,7 +1212,6 @@ def run_semantic(agent, bundle, tools):
                 next_stage = "semantic_discovery"
         except (ValueError,RuntimeError) as error:
             if isinstance(error, BrokerDeniedBeforeDispatch):
-                errors.append(dict(stage="assessment", error=error.kind, category="broker"))
                 break
             rejection("assessment", error, bundle_id=bundle.id)
             errors.append({"stage":"assessment","error":str(error)[:700],
@@ -1265,11 +1278,15 @@ def run_semantic(agent, bundle, tools):
         register_hypothesis(uid, row)
 
     for hyp in hypotheses:
-        if hyp.id not in investigated:
+        if denial and hyp.id not in investigated:
+            outcomes.append(dict(hypothesis_id=hyp.id, status="unresolved", reason=denial, evidence_refs=[]))
+        elif hyp.id not in investigated:
             investigate(hyp, priority="after_discovery")
     finalize_navigation(tools, calls)
     incomplete = bool(rejections) or any(a['status']=='unknown' for a in assessments) or any(r['status']!='completed' or r.get('investigation',{}).get('disposition') in {'unresolved','deferred'} for r in proof_runs)
-    denial = next((e["error"] for e in errors if e.get("category") == "broker"), None)
+    cancellation = getattr(agent.budget, "cancellation_reason", "")
+    if cancellation in {"financial_admission_denied", "graph_treatment_unavailable"}:
+        denial = cancellation
     status = (denial.upper() if denial else "BUDGET_EXHAUSTED" if not valid and any(e.get('category') == 'budget' or "budget exhausted" in e.get("error", "") for e in errors)
               else "INVALID_SCHEMA" if admitted and not valid
               else "PARTIAL" if incomplete else "VALID_CANDIDATES" if candidates else "VALID_EMPTY")

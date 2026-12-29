@@ -177,6 +177,7 @@ def render_review_report(result,*,finding_id=None):
         f"**Reasons:** {', '.join(policy.reasons)}",f"**Revisions:** BASE `{result.target.comparison_base_sha or result.target.base_sha}`; HEAD `{result.target.head_sha}`",
         'The assessment covers inspected code only and is not proof that the PR is correct.']
     provenance = getattr(result, 'provenance', {})
+    budget = provenance.get('budget') or {}
     ready = provenance.get('repository_readiness') or {}
     if (ready.get('required') and ready.get('status') == 'GRAPH_TREATMENT_UNAVAILABLE'
             and result.health.status == 'failed' and not result.findings):
@@ -188,11 +189,15 @@ def render_review_report(result,*,finding_id=None):
                 safe = code if code in SAFE_CODES else 'GRAPH_UNKNOWN_FAILURE'
                 lines.append(f"Required {side.upper()} Graphify preparation failed ({safe}).")
         lines.append("Semantic generation requests: 0. Preparation stopped before model admission.")
+        lines.append("Model expenditure for this review: USD 0. No model request was submitted.")
         lines.extend(f"Secondary stage: {stage.stage} ({stage.code})" for stage in result.health.stages[1:])
         return '\n\n'.join(lines)
     if provenance.get('operational_status') in {'GRAPH_TREATMENT_UNAVAILABLE','FINANCIAL_ADMISSION_DENIED'}:
         lines.append("The host broker denied a request before dispatch (" + provenance['operational_status'] + ").")
-    budget = provenance.get('budget') or {}
+        if (budget.get('provider_attempts') == 1 and budget.get('provider_successes') == 0
+                and budget.get('gateway_failures') == 1 and not result.findings):
+            lines[2] = "**Analysis:** Not performed. Analytical measurements unavailable."
+            lines.append("Provider generation requests: 0. Host confirmed no dispatch and no reservation. Model expenditure: USD 0.")
     calls = provenance.get('model_calls') or []
     metrics = []
     elapsed = budget.get('elapsed_seconds') if isinstance(budget, dict) else None

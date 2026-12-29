@@ -616,6 +616,7 @@ class ReviewRuntime:
         ready = (readiness(graph, investigation_snapshot, require_graph, graph_error)
                  if require_graph or optional_snapshot_graph and not static_only else None)
         if ready:
+            ready['fallback_eligible'] = not require_graph
             ready['elapsed_seconds'] = review_clock.monotonic() - preparation_started
             emit('repository.readiness', **ready)
         if require_graph and ready['failures']:
@@ -666,6 +667,11 @@ class ReviewRuntime:
             with timed(timing, "bundle_agent"):
                 prepare_parallel(self.agent, jobs, evidence_view, _settings.analysis_workers)
         for bundle,tools in jobs:
+            if (self.budget.cancellation_reason in {'graph_treatment_unavailable', 'financial_admission_denied'}
+                    and not hasattr(tools, 'prepared_result')):
+                agent_runs.append(dict(bundle_id=bundle.id, status=self.budget.cancellation_reason.upper(),
+                                       assessments=[], model_calls=0))
+                continue
             with timed(timing, "bundle_agent"):
                 if static_only:
                     bundle_candidates, agent_record = [], {"bundle_id": bundle.id, "status": "VALID_EMPTY",
@@ -728,7 +734,7 @@ class ReviewRuntime:
                      execution="not_reached_static" if static_only else "checkpoint_reused" if cached is not None else "executed")
 
         requirement_runs = []
-        if intent is not None and snapshot is not None and requirement_strategy != "link":
+        if intent is not None and snapshot is not None and requirement_strategy != "link" and not self.budget.is_cancelled():
             from core.intent.investigator import RequirementInvestigator
             def complete_requirement_stage(stage: str, prompt: str) -> str:
                 if self.requirement_llm is not None:
