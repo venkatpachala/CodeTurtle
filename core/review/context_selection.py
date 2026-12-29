@@ -1032,9 +1032,13 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
     # Give newly requested feedback first claim on remaining room, then
     # present the accepted history in chronological order.
     accepted_navigation = []
+    contextual_documents = []
     for index, entry in reversed(list(enumerate(navigation))):
         if tools is not None and getattr(tools,'navigation_packets',{}).get(entry.get('id'))!=json.dumps(entry,sort_keys=True):
             omit('source_results',index,entry,'unauthenticated_navigation_result',True)
+            continue
+        if entry.get('id') in getattr(tools, 'optional_contract_ids', ()):
+            contextual_documents.append((index, entry))
             continue
         trial=copy.deepcopy(package);trial.setdefault('source_results',[]).append(entry)
         if size(trial)<=limit:
@@ -1139,6 +1143,18 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             seen.add(observation['id'])
         else:
             omit('context_observations', index, observation, 'supplementary_source_request_omission', True)
+    for index, entry in contextual_documents:
+        observation_id = entry['result'].get('observation', {}).get('id')
+        if observation_id in seen:
+            omit('source_results', index, entry, 'document_already_in_request')
+            continue
+        trial = copy.deepcopy(package)
+        trial.setdefault('source_results', []).insert(0, entry)
+        if size(trial) <= limit:
+            package = trial
+            seen.add(observation_id)
+        else:
+            omit('source_results', index, entry, 'supplementary_document_omission')
     # Navigation summaries never evict actual observations. Fold repeated
     # declaration metadata into one bounded map when the packet has room.
     for index,row,packet in metadata_packets:

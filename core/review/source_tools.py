@@ -473,6 +473,9 @@ def _explore(tools, request, retrieval, calls, review_budget, origin, question, 
     if packets is None:
         tools.navigation_packets = packets = {}
     packets[record["id"]] = _packet_identity(record)
+    if not model_directed and request.tool == 'find_contracts':
+        tools.optional_contract_ids = getattr(tools, 'optional_contract_ids', set())
+        tools.optional_contract_ids.add(record['id'])
     return record
 
 

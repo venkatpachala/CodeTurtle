@@ -43,3 +43,50 @@ def test_competing_default_kills_the_original_binding(tmp_path):
     tools.evidence_view = EvidenceView(provider, snapshot)
     result = ask(tools, request("find_value_consumers", "app.py", "prepare", line=3))
     assert result["status"] == "unavailable"
+
+
+def test_canonical_recovery_delivers_guard_and_scoped_note(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from config import settings
+    from core.agent.bundle_agent import BundleAgent
+    from core.runtime.review_runtime import ReviewRuntime
+    from tests.test_input_snapshot import git
+    from tests.test_semantic_review import assessment
+
+    before = ("from check import require\ndef prepare(enabled):\n"
+              "    token = 7 if enabled else 8\n    return require(token)\n")
+    provider, snapshot, _, _, _ = setup_case(tmp_path, before, before.replace("else 8", "else None"),
+        {"check.py": "def require(item):\n    if item is None:\n        raise ValueError()\n",
+         "CHANGES.rst": "Unrelated text.\n"})
+    note = "prepare now rejects disabled inputs."
+    (tmp_path / "CHANGES.rst").write_text(note + "\n")
+    git(tmp_path, "commit", "-am", "explain disabled behavior")
+    snapshot = provider.resolve(snapshot.base_sha)
+    monkeypatch.setattr(settings, "retrieval_profile", "lexical")
+    monkeypatch.setattr(settings, "analysis_workers", 1)
+    proofs = []
+
+    def complete(prompt):
+        packet = json.loads(prompt.split("\nPACKAGE\n", 1)[1])
+        if "units" in packet:
+            rows = []
+            for unit in packet["units"]:
+                row = assessment(unit["unit_id"], regression=True)
+                row["hypothesis"]["symbol"] = "prepare"
+                rows.append(row)
+            return json.dumps({"assessments": rows})
+        proofs.append(packet)
+        return json.dumps(dict(conclusion="unresolved", reason="Scope uncertain",
+                               missing_evidence=["Applicable requirement"], base=None, head=None))
+
+    result = ReviewRuntime(agent=BundleAgent(llm=complete, discovery_protocol="semantic"),
+        rule_engine=lambda *args, **kwargs: []).run(SimpleNamespace(
+            review_snapshot=snapshot, input_provider=provider, pr_base_sha=snapshot.base_sha,
+            pr_head_sha=snapshot.head_sha, full_diff=provider.diff(snapshot), files_changed=["app.py", "CHANGES.rst"]))
+    assert proofs
+    captured = {row["request"]["tool"]: row["result"] for row in proofs[0]["source_results"]}
+    assert note in captured["find_contracts"]["observation"]["text"]
+    assert captured["find_contracts"]["applicability"] == "unestablished"
+    assert "raise ValueError" in captured["find_value_consumers"]["observation"]["text"]
+    assert not result.product_findings

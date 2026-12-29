@@ -195,6 +195,15 @@ def prepare(hyp,lead,assessment,tools,bundle,questions,resolved,*,admission=None
             'source_range': list(source_range) if source_range else None,
             'expected_scope': scope, 'reference': reference, 'validation_stage': validation_stage,
             'resolution_attempts': list(attempts)}
+        # Keep the original requirement flag and validation stage authoritative.
+        value['claim_role'] = {
+            'trigger_and_expected_outcome': 'trigger',
+            'introduced_behavior': 'revision_attribution',
+            'consumer_source': 'consequence',
+            'expectation_authority': 'requirement_authority',
+            'conditional': 'conditional_assumption',
+            'relationship': 'execution_context',
+        }.get(role.partition(':')[0], 'supporting_source')
         obligations_by_id[identity_key] = value
         row['obligations'].append(value)
 
@@ -400,7 +409,7 @@ def recover_claim_context(tools, ledger, hypothesis, changes, *, calls, review_b
         return None
     if '.' not in hypothesis.symbol:
         impact = getattr(tools, 'impact_records', {}).get((hypothesis.file, hypothesis.symbol), {})
-        if not (impact.get('signature_delta') or {}).get('changed_defaults'):
+        if not impact.get('flow_seed') and not (impact.get('signature_delta') or {}).get('changed_defaults'):
             return None
     recovery['obligation_id'] = obligation['id']
     recovery['stop_reason'] = 'no_changed_source_anchor'
@@ -754,3 +763,54 @@ def finalize(runs,candidates,dropped,verification_records,findings):
                 'final_verification' if finals and row['final_disposition'] in {'unresolved','deferred','refuted'} else
                 'none' if row['publication']=='promoted' else 'not_promoted')
             row['history'].append({'stage':'publication','disposition':row['final_disposition'],'reason':row['publication']})
+
+
+def recover_changed_contract(tools, ledger, hypothesis, *, calls, review_budget):
+    """Seed one pinned lookup from an added documentation line, never grant authority."""
+    import re
+    from core.change_units import unit_kind
+    from core.review.source_tools import SourceRequest, explore
+
+    record = getattr(tools, 'impact_records', {}).get((hypothesis.file, hypothesis.symbol), {})
+    signature = record.get('signature_delta') or {}
+    parameters = set(signature.get('changed_defaults', ())) | set(signature.get('added', ()))
+    parameters.update(record.get('sides', {}).get('head', {}).get('parameters', ()))
+    symbols = {name.casefold() for name in hypothesis.symbol.split('.') if not name.startswith('_')}
+    parameters = {name.casefold() for name in parameters if len(name) >= 4 and name != 'self'}
+    best = (0, '')
+    import time
+    deadline = tools.impact.budget.deadline()
+    for path in sorted(tools.index.file_set())[:128]:
+        if time.monotonic() >= deadline:
+            ledger['contract_recovery'] = {'status': 'deferred', 'reason': 'retrieval_deadline'}
+            return None
+        if unit_kind(path) != 'docs':
+            continue
+        for hunk in tools.index.hunks_for(path)[:12]:
+            for line in hunk.added[:6000].splitlines():
+                phrase = line.strip().lstrip('+').strip()[:128]
+                words = set(re.findall(r'\w+', phrase.casefold()))
+                if not words & symbols and not words & parameters:
+                    continue
+                score = 3 * len(words & symbols) + 2 * len(words & parameters)
+                score += bool(words & {'changed', 'deprecated', 'compatibility', 'now', 'instead'})
+                if score > best[0] and len(phrase) >= 8 and '\0' not in phrase:
+                    best = (score, phrase)
+    if not best[0]:
+        return None
+    budget = tools.impact.budget
+    request = SourceRequest(tool='find_contracts', path='', side='head', query=best[1],
+                            line=1, direction='callers')
+    with tools.impact._lock:
+        if budget.queries >= budget.max_queries - 1:
+            ledger['contract_recovery'] = {'status': 'deferred', 'reason': 'reserve_directed_lookup'}
+            return None
+        entry = explore(tools, request, calls=calls, review_budget=review_budget,
+                        origin=hypothesis.id, question='Does the documented change apply to this trigger?',
+                        capacity=True, stage='semantic_proof', model_directed=False)
+    result = entry['result']
+    ledger['contract_recovery'] = dict(tool_id=entry['id'], status=result['status'],
+                                       applicability='unestablished')
+    if result['status'] == 'captured':
+        return entry
+    return None

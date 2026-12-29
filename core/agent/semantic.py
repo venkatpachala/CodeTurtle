@@ -736,12 +736,14 @@ def run_semantic(agent, bundle, tools):
                 raise ValueError("original requirement authority unavailable")
             if adaptive and can_navigate and proof_admission is not None:
                 from core.review.context_selection import changed_lines
-                from core.review.investigation import recover_claim_context
+                from core.review.investigation import recover_claim_context, recover_changed_contract
 
                 recovered = recover_claim_context(tools, ledger, hyp, changed_lines(unit, tools.index),
                                                   calls=calls, review_budget=agent.budget)
-                if recovered:
-                    directed.setdefault(hyp.id, []).insert(0, recovered)
+                contract = recover_changed_contract(tools, ledger, hyp, calls=calls, review_budget=agent.budget)
+                for item in (recovered, contract):
+                    if item:
+                        directed.setdefault(hyp.id, []).insert(0, item)
             # Use a balanced, anchor-ranked subset of *existing* selectable
             # spans for large operations. Never widen the six-line proof scope.
             if adaptive and sum(len(json.dumps(s)) for s in spans)>4000:

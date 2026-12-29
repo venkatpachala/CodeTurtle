@@ -15,7 +15,7 @@ from core.runtime.models import Bundle, Candidate
 
 MAX_STEPS = 4
 LEGACY_PROMPT_VERSION = "hypothesis-proof-v5-partial-decisions"
-PROMPT_VERSION = "semantic-contract-v16-retrieval-reconciliation"
+PROMPT_VERSION = "semantic-contract-v17-behavioral-impact"
 
 
 @dataclass
