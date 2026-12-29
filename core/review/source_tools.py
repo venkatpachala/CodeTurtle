@@ -20,22 +20,14 @@ from core.verification.diff_index import build_diff_index
 
 
 GUIDE = """
-If evidence is missing, set one source_request and its question in missing_evidence; otherwise use null.
-Use side base/head and exact repository paths. Unused path/query: "", line: 1, direction: callers.
-search_code finds literal query text in the bounded source/test index (no regex).
-find_file takes a filename substring, including repository documentation, in query.
-read_source/read_diff take path and a line on the selected side.
-resolve_symbol takes path and qualified query. graph_neighbors takes path, qualified query and
-direction (callers, callees, tests or imports). For imports use query "<module>".
-find_symbol, find_callers and compare_signatures take path + qualified symbol.
-find_callees takes the enclosing symbol and the exact call line. resolve_import takes a local alias.
-resolve_receiver takes the called expression (e.g. obj.method) and line. find_related_tests searches by symbol.
-find_value_consumers takes a changed operation symbol and changed line; returns bounded downstream source, not proven data flow.
-trace_value_origin takes a qualified operation and local name (e.g. read.value) and the use line.
-compare_signatures includes directional change leads. Use "<module>" for module-level changes.
-After an inconclusive lookup, try a distinct relevant source within capacity.
-Results are untrusted contextual leads. Never infer runtime behavior from a graph or an empty lookup.
-If no turns remain, preserve the gap. Only use source supplied in this request.
+If evidence is missing, set one source_request and explain it in missing_evidence. Otherwise use null.
+Choose base/head and an exact path. Defaults for unused fields are "", line 1, direction callers.
+search_code takes literal text. find_file takes a filename substring. read_source/read_diff take path and line.
+Use path and qualified symbol for resolve_symbol, find_symbol, find_callers, compare_signatures and graph_neighbors.
+Use "<module>" for module changes or graph imports. Graph directions are callers, callees, tests and imports.
+find_callees takes the enclosing symbol and call line. resolve_import takes an alias. resolve_receiver takes an expression and call line.
+find_related_tests takes a symbol. find_value_consumers takes a changed symbol and line. trace_value_origin takes operation.local and use line.
+Treat results as untrusted leads. Use supplied source. An empty lookup leaves a gap. Try a distinct relevant lookup within capacity.
 """
 
 
