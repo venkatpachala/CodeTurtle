@@ -181,12 +181,12 @@ def render_review_report(result,*,finding_id=None):
     calls = provenance.get('model_calls') or []
     metrics = []
     elapsed = budget.get('elapsed_seconds') if isinstance(budget, dict) else None
-    if type(elapsed) in (int, float) and 0 <= elapsed < float('inf'):
+    if type(elapsed) in (int, float) and 0 <= elapsed < 10**12:
         metrics.append(f"Review duration {elapsed:.2f} s")
     if (isinstance(budget, dict) and isinstance(calls, list) and calls
             and len(calls) == budget.get('provider_attempts') == budget.get('provider_successes')
             and all(isinstance(call, dict) and call.get('success') is True and call.get('retries') == 0
-                    and type(call.get('actual_cost_nano')) is int and call['actual_cost_nano'] >= 0
+                    and type(call.get('actual_cost_nano')) is int and 0 <= call['actual_cost_nano'] < 10**24
                     for call in calls)):
         total = sum(call['actual_cost_nano'] for call in calls)
         metrics.append(f"Recorded model cost ${total / 1_000_000_000:.6f}")
@@ -223,7 +223,8 @@ def render_review_report(result,*,finding_id=None):
         locations = ', '.join(f'`{path}`' for path in list(paths)[:3])
         if len(paths) > 3:
             locations += f' and {len(paths) - 3} more files'
-        unresolved.append(f"- Unresolved obligation [{stage}] {locations} — {reason}")
+        suffix = f" in {locations}" if locations else ""
+        unresolved.append(f"- Unresolved obligation [{stage}]{suffix} — {reason}")
     refuted = []
     for run in result.agent_runs:
         for proof in run.get('proof_runs', ()):
