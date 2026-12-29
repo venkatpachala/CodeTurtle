@@ -1,3 +1,7 @@
+# RI-8 reconciliation — 2026-12-29
+
+PARTIAL overall on `feat/retrieval-reconciliation`. Frozen implementation `cee16bb` preserves Click A at 68/146 in both profiles and raises combined Click B to 22/25, matching lexical. All four proofs transmit under the 22,000-character production cap. Exact restricted tests returned 1,889 passes and 21 documented skips. All seven wheel checks passed. The independent cross-file fixture verifies and the intentional control remains unresolved. RI-9 C and D ran through the offline synthetic broker with no evaluation annotations mounted. Native effectiveness and the remaining historical missing roles are unqualified. [RI-8 engineering record](tasks/20261229-ri8-retrieval-reconciliation.md)
+
 # Extended repository intelligence, 2026-12-29
 
 PARTIAL overall on `feat/repository-intelligence-engine`. Code checkpoint `8659525` adds a shared snapshot index, native caller and callback-reference retrieval, directional change leads, forward and reverse navigation, and independently verified direct-default consumer behavior. Click A retains 68/146 annotated lines in both profiles. Click B lexical reaches 22/25, and Graphify-assisted Click B remains at 11/25. The exact code checkpoint passed 1,879 tests with 21 skips, seven wheel CLI checks, and all 12 exposed replay cells. The bounded program and its remaining acceptance gaps are recorded in the [extended RI task record](tasks/20261229-ri-program-extended.md).

@@ -1,3 +1,9 @@
+# Provider reconciliation and delivery
+
+`SnapshotLeadRetrieval.query` merges unique lexical and graph anchors before applying its cap and retains admitted origins. `find_related_tests` ranks native references ahead of generic leads and uses the exact reference window. `find_contracts` records a bounded directional document match and leaves applicability unestablished. Candidate provenance and graph availability remain review-scoped.
+
+`run_semantic` compares the canonical JSON identity of reused feedback with prior delivered packets and leaves pending units scheduled. `pack_request_context` can discard provider diagnostics across admitted role rows when they would crowd out original source. Question and observation identities still have to match on delivery. The report uses the same canonical policy result as the structured artifact.
+
 # Snapshot index and cross-file investigation
 
 `SnapshotLeadRetrieval` owns a `SnapshotPythonIndex` for the review. `PythonSyntax` caches definitions and call-site syntax for a bounded hot set. `resolve_import` binds against the selected revision and follows up to four explicit package re-export hops. Local bindings and imported calls retain source spans. Callable arguments are references with unresolved dispatch. `context_selection` can admit a native caller witness after a lexical re-export lead fails to yield one.

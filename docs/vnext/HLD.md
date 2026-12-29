@@ -1,3 +1,9 @@
+# Repository retrieval reconciliation
+
+The canonical reviewer combines bounded native, lexical and graph candidates under the shared retrieval budget. Distinct source anchors receive capacity from each admitted provider before role selection. Shared anchors retain provenance, and optional graph metadata can be omitted when it would displace original source. Claim-directed test and documentation discovery contributes contextual source. Verification continues to establish applicability and behavior independently.
+
+Discovery advances another admitted unit when cached tool feedback has already reached the reviewer and a repeated assessment would compete for a discovery turn. The default report keeps concise evidence and disposition, with detailed records in the existing structured artifact. See the [RI-8 engineering record](tasks/20261229-ri8-retrieval-reconciliation.md).
+
 # Repository intelligence
 
 A review shares one Python index over its pinned BASE and HEAD snapshots. The index authenticates reads and reuses file-local syntax by content hash. Each revision supplies its own module inventory and import resolution. Graphify and lexical retrieval remain available under the existing review profile. Native Python navigation can recover direct call sites, callback references, and bounded argument or return paths using source alone.
