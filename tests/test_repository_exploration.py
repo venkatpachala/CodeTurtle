@@ -281,3 +281,34 @@ def test_cancelled_lookup_does_not_start_source_work(tmp_path):
                    origin='CU-001',question='Read the policy.',capacity=True)
     assert result['result']['status']=='deferred' and not result['attempted']
     assert t.impact.budget.queries==0
+
+
+def test_repeated_discovery_feedback_leaves_turn_for_unseen_unit(tmp_path):
+    from tests.test_semantic_review import unit
+
+    bundle, tools = fixture(tmp_path)
+    bundle.units = [unit(f"CU-{i:03d}") for i in range(1, 6)]
+    bundle.change_context = {}
+    wire = []
+
+    def respond(prompt):
+        packet = json.loads(prompt.split("\nPACKAGE\n")[1])
+        ids = [item["unit_id"] for item in packet["units"]]
+        wire.append(ids)
+        rows = []
+        for uid in ids:
+            row = assessment(uid)
+            if uid in {"CU-001", "CU-003"} and not packet.get("source_results"):
+                row.update(source_request=request(), missing_evidence=["Which fallback does policy define?"])
+            rows.append(row)
+        return json.dumps({"assessments": rows})
+
+    agent = BundleAgent(llm=respond, discovery_protocol="semantic", max_steps=4)
+    agent.budget = ReviewBudget()
+    result = agent.run_result(bundle, tools)
+    assert wire == [["CU-001", "CU-002"], ["CU-001"], ["CU-003", "CU-004"], ["CU-005"]]
+    original, duplicate = result.tool_calls
+    assert original["delivered"] and not duplicate["delivered"]
+    assert duplicate["lifecycle"]["delivery_reason"] == "identical_feedback_already_delivered"
+    assert duplicate["lifecycle"]["queries"] == 0
+    assert next(row for row in result.contract_assessments if row["unit_id"] == "CU-003")["missing_evidence"]
