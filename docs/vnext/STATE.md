@@ -1,3 +1,7 @@
+# Extended repository intelligence, 2026-12-29
+
+PARTIAL overall on `feat/repository-intelligence-engine`. Code checkpoint `8659525` adds a shared snapshot index, native caller and callback-reference retrieval, directional change leads, forward and reverse navigation, and independently verified direct-default consumer behavior. Click A retains 68/146 annotated lines in both profiles. Click B lexical reaches 22/25, and Graphify-assisted Click B remains at 11/25. The exact code checkpoint passed 1,879 tests with 21 skips, seven wheel CLI checks, and all 12 exposed replay cells. The bounded program and its remaining acceptance gaps are recorded in the [extended RI task record](tasks/20261229-ri-program-extended.md).
+
 # RI first slice, 2026-12-29
 
 PARTIAL on `feat/repository-intelligence-engine` at code commit `3c18e4d`. R13D is preserved at `ri-r13d-baseline`. The lexical route recovers and delivers a direct cross-file consumer of a changed literal default. Restricted qualification yielded 1,843 passes and 21 skips across twelve test groups, including a separate 92-pass focused selection. All four Click cells retain R13D witness coverage and proof sizes. Eight paired Falcon and Metaflow cells reproduce the R13D body sequences and fallback states. The candidate wheel passed seven offline CLI checks. Cross-file verification and native effectiveness remain open. See the [RI task record](tasks/20261229-ri-program-first-slice.md).

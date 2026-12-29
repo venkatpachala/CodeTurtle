@@ -1,3 +1,7 @@
+# Repository intelligence — extended offline checkpoint
+
+RI-0 through RI-7 have implementation or diagnostic evidence in the [extended RI engineering record](tasks/20261229-ri-program-extended.md). The required explicit-default slice reaches independent source verification and report rendering. The intentional-change control remains unresolved. Native effectiveness, missing historical receiver and caller roles, broader flow semantics, and persistent indexing qualification remain open.
+
 # Repository intelligence program
 
 RI-0 through RI-7 are partial. The first slice delivers an authenticated cross-file consumer through canonical investigation and retains Click proof coverage. The next offline boundary is independent verification for the new cross-file path. Wider indexing, historical qualification, and native effectiveness remain open. See the [RI checkpoint](tasks/20261229-ri-program-first-slice.md).

@@ -1,3 +1,11 @@
+# Snapshot index and cross-file investigation
+
+`SnapshotLeadRetrieval` owns a `SnapshotPythonIndex` for the review. `PythonSyntax` caches definitions and call-site syntax for a bounded hot set. `resolve_import` binds against the selected revision and follows up to four explicit package re-export hops. Local bindings and imported calls retain source spans. Callable arguments are references with unresolved dispatch. `context_selection` can admit a native caller witness after a lexical re-export lead fails to yield one.
+
+`find_value_consumers` follows the bounded forward path, and `trace_value_origin` follows reaching definitions in a straight-line operation and one imported return. `compare_signatures` returns directional signature and syntax changes, with `<module>` available for module-level imports and configuration bindings. Tool results use the existing authenticated capture and omission paths.
+
+`inspect_default_delivery` compares the exact delivered consumer observation to the registered source, then admits complete pinned origin and consumer files on both revisions. `verify_default_consumer` independently rebinds the call, evaluates the modeled invocation and checks the unchanged contract. A supported record carries six citations covering the origin, authority, and consumer on both revisions. The verifier scopes module selection to ordinary local source resolution and checks the live inventory for collisions. See the [RI qualification and limits](tasks/20261229-ri-program-extended.md).
+
 # Cross-file default navigation
 
 The existing directional signature delta gates automatic recovery. `find_value_consumers` selects one explicit callee and binds the forwarded name to a formal parameter. Source observations retain their existing snapshot and revision identities. Parsed syntax may be reused by content hash inside one review. Bindings are rebuilt against the selected side. See the [RI implementation details](tasks/20261229-ri-program-first-slice.md).

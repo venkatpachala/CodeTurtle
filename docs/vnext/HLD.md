@@ -1,3 +1,9 @@
+# Repository intelligence
+
+A review shares one Python index over its pinned BASE and HEAD snapshots. The index authenticates reads and reuses file-local syntax by content hash. Each revision supplies its own module inventory and import resolution. Graphify and lexical retrieval remain available under the existing review profile. Native Python navigation can recover direct call sites, callback references, and bounded argument or return paths using source alone.
+
+The semantic review uses the existing source-tool lifecycle for both the native index and the other retrieval providers. Source observations are admitted under shared budgets and counted as delivered only when they appear in a request. A separate deterministic rule evaluates a narrow cross-file default transition with exact paired sources and an unchanged compatibility declaration. The rule treats ambiguous resolution, missing authority, and partial capture as unresolved. See the [RI engineering record](tasks/20261229-ri-program-extended.md).
+
 # Repository intelligence first slice
 
 The canonical review uses pinned Python source and existing lexical and Graphify providers. A changed top-level literal default can now yield a source-backed continuation through one explicit import. The continuation enters investigation under the existing proof and verification boundaries. See the [RI architecture decision and qualification](tasks/20261229-ri-program-first-slice.md).
