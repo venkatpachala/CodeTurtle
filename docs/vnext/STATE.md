@@ -1,6 +1,6 @@
 # RI first slice, 2026-12-29
 
-PARTIAL on `feat/repository-intelligence-engine` at code commit `3c18e4d`. R13D is preserved at `ri-r13d-baseline`. The lexical route recovers and delivers a direct cross-file consumer of a changed literal default. Restricted qualification yielded 1,843 passes and 21 skips across twelve test groups, including a separate 92-pass focused selection. All four Click cells retain R13D witness coverage and proof sizes. The candidate wheel passed seven offline CLI checks. Cross-file verification and native effectiveness remain open. See the [RI task record](tasks/20261229-ri-program-first-slice.md).
+PARTIAL on `feat/repository-intelligence-engine` at code commit `3c18e4d`. R13D is preserved at `ri-r13d-baseline`. The lexical route recovers and delivers a direct cross-file consumer of a changed literal default. Restricted qualification yielded 1,843 passes and 21 skips across twelve test groups, including a separate 92-pass focused selection. All four Click cells retain R13D witness coverage and proof sizes. Eight paired Falcon and Metaflow cells reproduce the R13D body sequences and fallback states. The candidate wheel passed seven offline CLI checks. Cross-file verification and native effectiveness remain open. See the [RI task record](tasks/20261229-ri-program-first-slice.md).
 
 # R13B closure, R13C offline baseline and R13D investigation
 
