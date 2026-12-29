@@ -626,12 +626,16 @@ class ReviewRuntime:
                 StageOutcome(stage='repository_readiness', status='failed', code=code), *self.stage_errors]),
                 target=ReviewTarget(repo=str(getattr(ctx, 'repo', '') or ''),
                     number=int(getattr(ctx, 'number', 0) or 0),
-                    base_sha=str(getattr(ctx, 'pr_base_sha', '') or ''),
-                    head_sha=str(getattr(ctx, 'pr_head_sha', '') or '')),
+                    base_sha=investigation_snapshot.base_sha if investigation_snapshot else '',
+                    head_sha=investigation_snapshot.head_sha if investigation_snapshot else '',
+                    comparison_base_sha=(investigation_snapshot.comparison_base_sha or '') if investigation_snapshot else '',
+                    diff_sha256=hashlib.sha256(diff.encode()).hexdigest()),
                 inspection=collect_inspection(units, bundles, []),
                 provenance={**_provenance(self.agent, reviewer_provenance(reviewer_start, capture_reviewer_identity())),
                     'budget': self.budget.to_dict(), 'repository_readiness': ready,
                     'analytical_status': 'unassessed', 'operational_status': code,
+                    'input_snapshot': investigation_snapshot.model_dump() if investigation_snapshot else None,
+                    'source_preparation': getattr(ctx, 'source_preparation', None),
                     'optional_graph_context': dict(profile='graph_assisted', status='degraded',
                         artifacts=getattr(graph, 'availability', {}), queries=[])})
             emit('review.completed', status='failed', code=code)

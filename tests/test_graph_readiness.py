@@ -40,6 +40,7 @@ def test_required_graph_denies_before_discovery(make_graph, monkeypatch, bad):
     result = runtime.run(ctx, require_graph=True)
     receipt = result.provenance['repository_readiness']
     assert receipt['status'] == 'GRAPH_TREATMENT_UNAVAILABLE'
+    assert result.target.diff_sha256 == s.diff_sha256
     assert result.health.status == 'failed' and not result.approval_eligible
     assert result.provenance['budget']['calls'] == 0 and not result.findings
     report = render_review_report(result)
@@ -144,3 +145,18 @@ def test_cache_inside_reviewed_target_is_never_trusted(make_graph):
     with pytest.raises(GraphUnavailable, match='invalid_cache_root'):
         store.build(p, s, extractor=RecordedExtractor(recorded('01_direct','head')))
     assert not store.root.exists()
+
+
+def test_strict_failure_uses_comparison_tree_and_review_diff(make_graph, monkeypatch, tmp_path):
+    from config import settings
+    p, s, _, _ = make_graph()
+    merged = s.model_copy(update={'comparison_base_sha': s.base_sha, 'base_sha': s.head_sha})
+    monkeypatch.setattr(settings, 'graphify_snapshot_artifact_dir', str(tmp_path/'missing'))
+    monkeypatch.setattr(settings, 'graphify_refresh_cache', False)
+    ctx = SimpleNamespace(review_snapshot=merged, input_provider=p, files_changed=['pkg/api.py'],
+                          full_diff=p.diff(s), pr_base_sha=merged.base_sha, pr_head_sha=merged.head_sha)
+    result = ReviewRuntime().run(ctx, require_graph=True)
+    assert result.target.comparison_base_sha == s.base_sha
+    assert result.target.diff_sha256 == s.diff_sha256
+    assert result.provenance['input_snapshot']['comparison_base_sha'] == s.base_sha
+    assert s.base_sha in render_review_report(result)
