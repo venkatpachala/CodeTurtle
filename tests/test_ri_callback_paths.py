@@ -50,3 +50,21 @@ def test_command_requires_registration_and_module_anchor(tmp_path, argv, match):
         assert 'subprocess.run' in result['observation']['text']
     else:
         assert result['status'] == 'unavailable'
+
+
+@pytest.mark.parametrize('body, kind', [
+    ('hooks = []\n    hooks.append(action)\n    return hooks[0](value)', 'registration_with_possible_dispatch'),
+    ('hooks = []\n    hooks.append(action)\n    hooks.clear()\n    return hooks[0](value)', 'callback_reference'),
+    ('hook = partial(action, value)\n    register(hook)', 'partial_application_reference'),
+    ('partial = other\n    return partial(action, value)', 'callback_reference'),
+])
+def test_registration_is_distinct_from_execution(tmp_path, body, kind):
+    before = 'def run(value): return 1\n'
+    client = 'from app import run as action\nfrom functools import partial\ndef install(value):\n    ' + body + '\n'
+    provider, snapshot, _, tools, _ = setup_case(
+        tmp_path, before, before.replace('1', '2'), {'client.py': client})
+    tools.evidence_view = EvidenceView(provider, snapshot)
+    result = ask(tools, request('find_references', 'app.py', 'run'))
+    assert result['locations'][0]['kind'] == kind
+    assert result['runtime_dispatch'] == 'unestablished'
+    assert body in result['observation']['text']

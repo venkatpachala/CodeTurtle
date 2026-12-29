@@ -318,7 +318,7 @@ class SnapshotPythonIndex:
                         continue
                     expressions = [(node.func, 'nested_call_reference' if direct is None else 'call')]
                     if callbacks and direct is not None:
-                        expressions.extend(additional_references(scope, node, deadline))
+                        expressions.extend(additional_references(scope, node, deadline, imports))
                         expressions.extend((arg, 'callback_reference')
                                            for arg in (*node.args, *(kw.value for kw in node.keywords))
                                            if isinstance(arg, (ast.Name, ast.Attribute)))

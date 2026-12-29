@@ -6,7 +6,7 @@ from core.intelligence.python_symbols import FUNCTION
 from core.repository_knowledge.graph_artifacts import check_deadline
 
 
-def additional_references(scope, call, deadline):
+def additional_references(scope, call, deadline, imports):
     """Find a direct local definition before a registration or literal dispatch."""
     from core.review.navigation import literal_dispatch_hint
 
@@ -23,6 +23,36 @@ def additional_references(scope, call, deadline):
                             for node in ast.walk(scope))):
             return matches[0].value
         return None
+
+    # An explicit partial application binds arguments without calling the
+    # supplied function. Keep the construction separate from invocation.
+    from core.review.context_selection import _call_name, _shadowed
+    root, _, attr = _call_name(call.func).partition('.')
+    if (call.args and ((imports.get(root) == ('functools', '') and attr == 'partial')
+                       or (imports.get(root) == ('functools', 'partial') and not attr))
+            and not _shadowed(scope, root)):
+        yield call.args[0], 'partial_application_reference'
+
+    # A local one-element registry has two independently visible sites.
+    # Other reads or writes could mutate it, so require the exact spelling
+    # and order of both operations and retain only a possible route.
+    if (isinstance(call.func, ast.Attribute) and call.func.attr == 'append'
+            and isinstance(call.func.value, ast.Name) and len(call.args) == 1 and not call.keywords):
+        registry = call.func.value
+        initial = value(registry)
+        if isinstance(initial, ast.List) and not initial.elts:
+            reads = [node for node in ast.walk(scope) if isinstance(node, ast.Name)
+                     and node.id == registry.id and isinstance(node.ctx, ast.Load)]
+            if len(reads) == 2 and any(isinstance(s, ast.Expr) and s.value is call for s in scope.body):
+                for stmt in scope.body:
+                    check_deadline(deadline)
+                    if not isinstance(stmt, (ast.Expr, ast.Return)) or stmt.lineno <= call.end_lineno:
+                        continue
+                    dispatch = stmt.value.func if isinstance(stmt.value, ast.Call) else None
+                    if (isinstance(dispatch, ast.Subscript) and isinstance(dispatch.value, ast.Name)
+                            and dispatch.value.id == registry.id and isinstance(dispatch.slice, ast.Constant)
+                            and type(dispatch.slice.value) is int and dispatch.slice.value == 0):
+                        yield call.args[0], 'registration_with_possible_dispatch'
 
     for arg in (*call.args, *(kw.value for kw in call.keywords)):
         item = value(arg) if isinstance(arg, ast.Name) else arg
