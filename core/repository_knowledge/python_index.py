@@ -318,10 +318,12 @@ class SnapshotPythonIndex:
                         continue
                     expressions = [(node.func, 'nested_call_reference' if direct is None else 'call')]
                     if callbacks and direct is not None:
-                        expressions.extend(additional_references(scope, node, deadline, imports))
+                        specific = list(additional_references(scope, node, deadline, imports))
+                        expressions.extend(specific)
+                        classified = {expr for expr, _ in specific}
                         expressions.extend((arg, 'callback_reference')
                                            for arg in (*node.args, *(kw.value for kw in node.keywords))
-                                           if isinstance(arg, (ast.Name, ast.Attribute)))
+                                           if isinstance(arg, (ast.Name, ast.Attribute)) and arg not in classified)
                     if callbacks and direct is not None and command_match(node, scope, imports, target_path, command):
                         expressions.append((node, 'possible_command_dispatch'))
                     for expression, kind in expressions:

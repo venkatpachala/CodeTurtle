@@ -68,3 +68,14 @@ def test_registration_is_distinct_from_execution(tmp_path, body, kind):
     assert result['locations'][0]['kind'] == kind
     assert result['runtime_dispatch'] == 'unestablished'
     assert body in result['observation']['text']
+
+
+def test_partial_applications_leave_capacity_for_distinct_locations(tmp_path):
+    before = 'def run(value): return 1\n'
+    client = 'from app import run as action\nfrom functools import partial\n' + ''.join(
+        f'def prepare{i}(): return partial(action, {i})\n' for i in range(6))
+    provider, snapshot, _, tools, _ = setup_case(
+        tmp_path, before, before.replace('1', '2'), {'client.py': client})
+    tools.evidence_view = EvidenceView(provider, snapshot)
+    result = ask(tools, request('find_references', 'app.py', 'run'))
+    assert {row['scope'] for row in result['locations']} == {f'prepare{i}' for i in range(6)}
