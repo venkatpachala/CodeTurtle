@@ -247,6 +247,9 @@ def attribute_origin(call, scope, tree, source, target_path, symbol, owner_tree)
         field = assignment(init, positional[0].arg + '.' + attr, init.end_lineno + 1)
         if not field or not isinstance(field.value, ast.Name) or _scope_binds(init.body, field.value.id):
             return None
+        if any(isinstance(n, ast.Attribute) and n.attr == attr and isinstance(n.ctx, (ast.Store, ast.Del))
+               and n is not field.targets[0] for n in ast.walk(init)):
+            return None
         try:
             binding = _arrange(init.args, result, receiver=True)
         except BindingUnsupported:

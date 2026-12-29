@@ -17,7 +17,10 @@ def additional_references(scope, call, deadline):
         matches = [stmt for stmt in scope.body if isinstance(stmt, ast.Assign)
                    and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
                    and stmt.targets[0].id == name.id and stmt.end_lineno < call.lineno]
-        if len(matches) == 1 and not _scope_binds(scope.body, name.id, allowed=matches[0].targets):
+        if (len(matches) == 1 and not _scope_binds(scope.body, name.id, allowed=matches[0].targets)
+                and not any(isinstance(node, ast.Name) and node.id == name.id
+                            and isinstance(node.ctx, (ast.Store, ast.Del)) and node is not matches[0].targets[0]
+                            for node in ast.walk(scope))):
             return matches[0].value
         return None
 

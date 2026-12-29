@@ -28,10 +28,10 @@ def test_validation_slice(tmp_path, depth, side):
 
 
 def test_reverse_from_validation_guard(tmp_path):
-    source = "def require(item):\n    alias = item\n    if alias is None:\n        raise ValueError()\n"
+    source = "def require(item):\n    'Check missing values.'\n    alias = item\n    if alias is None:\n        raise ValueError()\n"
     provider, snapshot, _, tools, _ = setup_case(tmp_path, source, source.replace("ValueError", "TypeError"), {})
     tools.evidence_view = EvidenceView(provider, snapshot)
-    result = ask(tools, request("trace_value_origin", "app.py", "require.alias", line=3))
+    result = ask(tools, request("trace_value_origin", "app.py", "require.alias", line=4))
     assert [edge["kind"] for edge in result["relationship"]["path"]] == ["local_definition", "parameter_binding"]
 
 
@@ -90,3 +90,23 @@ def test_canonical_recovery_delivers_guard_and_scoped_note(tmp_path, monkeypatch
     assert captured["find_contracts"]["applicability"] == "unestablished"
     assert "raise ValueError" in captured["find_value_consumers"]["observation"]["text"]
     assert not result.product_findings
+
+
+@pytest.mark.parametrize("delivered", [True, False])
+def test_automatic_contract_reuse_only_when_omitted(tmp_path, delivered):
+    from core.review.source_tools import SourceRequest, explore
+
+    provider, snapshot, _, tools, _ = setup_case(tmp_path, extras={"README.md": "A stable feature.\n"})
+    tools.evidence_view = EvidenceView(provider, snapshot)
+    query = SourceRequest.model_validate(request("find_contracts", "", "stable feature"))
+    args = dict(calls=[], review_budget=None, origin="claim", question="Which scope?", capacity=True)
+    first = explore(tools, query, model_directed=False, **args)
+    assert first["result"]["status"] == "captured"
+    first["delivered"] = delivered
+    count = tools.impact.budget.queries
+    second = explore(tools, query, **args)
+    if delivered:
+        assert second["result"]["error"] == "duplicate_request"
+    else:
+        assert second["reused"] and second["result"] == first["result"]
+    assert tools.impact.budget.queries == count

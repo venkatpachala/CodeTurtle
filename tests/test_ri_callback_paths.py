@@ -7,6 +7,7 @@ from tests.test_repository_exploration import ask, request
 
 
 @pytest.mark.parametrize('body, kind', [
+    ('hook = action\n    [register(hook) for hook in others]', None),
     ('hook = action\n    register(hook)', 'stored_callback_reference'),
     ('def nested():\n        return action(value)\n    register(nested)', 'nested_call_reference'),
     ('routes = {"start": action}\n    routes["start"]()', 'literal_dispatch_reference'),

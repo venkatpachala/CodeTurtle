@@ -400,7 +400,7 @@ def blocked(row):
 
 def recover_claim_context(tools, ledger, hypothesis, changes, *, calls, review_budget):
     """Seek one downstream operation, within the existing shared lookup limits."""
-    from core.review.source_tools import SourceRequest, explore
+    from core.review.source_tools import SourceRequest, directed_limit, explore
 
     obligation = next((item for item in ledger['obligations']
                        if item['role'] == 'introduced_behavior' and item['status'] == 'unresolved'), None)
@@ -424,7 +424,8 @@ def recover_claim_context(tools, ledger, hypothesis, changes, *, calls, review_b
             recovery['stop_reason'] = 'unsupported_operation_identity'
             return None
         with tools.impact._lock:
-            if budget.queries >= budget.max_queries - 1:
+            if (budget.queries >= budget.max_queries - 1
+                or len(tools.impact.directed_requests) >= directed_limit(budget) - 1):
                 recovery['stop_reason'] = 'reserve_last_query_for_directed_exploration'
                 return None
             entry = explore(tools, request, calls=calls, review_budget=review_budget,
@@ -769,7 +770,7 @@ def recover_changed_contract(tools, ledger, hypothesis, *, calls, review_budget)
     """Seed one pinned lookup from an added documentation line, never grant authority."""
     import re
     from core.change_units import unit_kind
-    from core.review.source_tools import SourceRequest, explore
+    from core.review.source_tools import SourceRequest, directed_limit, explore
 
     record = getattr(tools, 'impact_records', {}).get((hypothesis.file, hypothesis.symbol), {})
     signature = record.get('signature_delta') or {}
@@ -802,7 +803,8 @@ def recover_changed_contract(tools, ledger, hypothesis, *, calls, review_budget)
     request = SourceRequest(tool='find_contracts', path='', side='head', query=best[1],
                             line=1, direction='callers')
     with tools.impact._lock:
-        if budget.queries >= budget.max_queries - 1:
+        if (budget.queries >= budget.max_queries - 1
+                or len(tools.impact.directed_requests) >= directed_limit(budget) - 1):
             ledger['contract_recovery'] = {'status': 'deferred', 'reason': 'reserve_directed_lookup'}
             return None
         entry = explore(tools, request, calls=calls, review_budget=review_budget,

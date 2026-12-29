@@ -72,3 +72,10 @@ def test_alias_cannot_use_a_subsequent_field_write(tmp_path):
                                           {'client.py': src})
     for row in retrieve_context_questions(tools, questions):
         assert all('receiver_path' not in lead for lead in row['source_navigation'])
+
+
+def test_mutation_through_constructor_alias_invalidates_attribute(tmp_path):
+    src = FIXTURE.replace('self.api = client', 'self.api = client\n        alias = self\n        alias.api = Other()')
+    _, _, _, tools, questions = setup_case(tmp_path, SERVICE, SERVICE.replace('1', '2'), {'test_client.py': src})
+    for row in retrieve_context_questions(tools, questions):
+        assert all('receiver_path' not in lead for lead in row['source_navigation'])

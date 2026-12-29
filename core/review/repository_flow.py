@@ -61,7 +61,7 @@ class SliceBudget:
 
 def _validation_body(operation):
     """Accept a terminal guard only. Never merge bindings across its branches."""
-    body = operation.body
+    body = operation.body[1:] if ast.get_docstring(operation, clean=False) is not None else operation.body
     if len(body) > 32 or operation.decorator_list:
         return ()
     for i, stmt in enumerate(body):

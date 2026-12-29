@@ -372,6 +372,10 @@ def _outcome(result, reused=False):
     return "failed"
 
 
+def directed_limit(budget):
+    return 8 if budget.ceilings else 2
+
+
 def _explore(tools, request, retrieval, calls, review_budget, origin, question, capacity,
              defer_reason, stage, model_directed):
     start = time.monotonic()
@@ -400,7 +404,12 @@ def _explore(tools, request, retrieval, calls, review_budget, origin, question, 
             if seen is None:
                 tools.directed_requests = seen = set()
             origin_key = (origin, key)
-            if origin_key in seen:
+            previous = [entry for entry in calls[:-1] if entry.get('origin') == origin
+                        and entry.get('request') == payload]
+            retry_omitted = (model_directed and key in retrieval.tool_cache and previous
+                             and all(not entry.get('model_directed') and not entry.get('delivered')
+                                     for entry in previous))
+            if origin_key in seen and not retry_omitted:
                 result = {"status": "deferred", "error": "duplicate_request"}
             elif key in retrieval.tool_cache:
                 lifecycle.states.append("admitted")
@@ -412,7 +421,7 @@ def _explore(tools, request, retrieval, calls, review_budget, origin, question, 
             else:
                 if budget.queries >= budget.max_queries:
                     budget.expand("directed_source_request")
-                if len(retrieval.directed_requests) >= (8 if budget.ceilings else 2):
+                if len(retrieval.directed_requests) >= directed_limit(budget):
                     result = {"status": "deferred", "error": "directed_lookup_limit"}
                 elif budget.queries >= budget.max_queries:
                     result = {"status": "deferred", "error": "shared_query_budget"}
