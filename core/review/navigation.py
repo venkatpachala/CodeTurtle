@@ -133,7 +133,20 @@ def structural_lookup(tools, request, retrieval, deadline):
     meta = {'resolution':'syntactic_lead', 'runtime_dispatch':'unestablished'}
     uncertain = dict(status='unavailable', error='ambiguous_or_unsupported_binding',
                      hint='Search a specific import, assignment or consumer on this revision.')
-    if request.tool == 'find_callers':
+    if request.tool == 'find_references':
+        if len(origin.syntax.definitions[0].get(name, ())) != 1:
+            return uncertain
+        references, omitted = index.references(path, name, side, deadline, callbacks=True)
+        if not references:
+            return uncertain | {'omitted': omitted}
+        chosen = references[0]
+        source = chosen.source
+        path, first, last = source.path, chosen.first, chosen.last
+        meta.update(resolution='explicit_import_reference', omitted=omitted or len(references) > 6,
+                    locations=[dict(path=ref.source.path, first=ref.first, last=ref.last,
+                                    line=ref.line, column=ref.column, scope=ref.scope, kind=ref.kind)
+                               for ref in references[:6]])
+    elif request.tool == 'find_callers':
         if len(_function(tree,name)) != 1:
             return uncertain
         question=ContextQuestion(tools.snapshot.id,source.revision_sha,'navigation',path,name,side,

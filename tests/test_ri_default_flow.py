@@ -197,6 +197,10 @@ def test_default_consumer_candidate_is_independently_replayed(tmp_path, monkeypa
             review_snapshot=snapshot, input_provider=provider, pr_base_sha=snapshot.base_sha,
             pr_head_sha=snapshot.head_sha, full_diff=provider.diff(snapshot), files_changed=['app.py']))
     assert packets, [run.get("exception") for run in result.agent_runs]
+    delivered = {ref for run in result.agent_runs for row in run['context_questions']
+                 if row['delivered_to'] for ref in row['observation_refs']}
+    assert any(obs.id in delivered and obs.path == 'client.py' and 'configured()' in obs.text
+               for obs in result.source_observations)
     assert len(result.finding_verifications) == 1, [
         (run.get('status'), run.get('exception'), run.get('protocol_errors'),
          [(proof['status'], proof.get('reason'),

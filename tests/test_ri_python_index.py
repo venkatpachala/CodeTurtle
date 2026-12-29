@@ -137,3 +137,24 @@ def test_verification_requires_unambiguous_module_in_full_inventory(tmp_path, sh
     index = SnapshotPythonIndex(provider, newer)
     assert index.unique_source_module('other.py', 'base')
     assert not index.unique_source_module('other.py', 'head')
+
+
+@pytest.mark.parametrize('shadowed', [False, True])
+def test_callback_reference_recovers_nested_registration_without_asserting_execution(tmp_path, shadowed):
+    before = 'def configure():\n    return 1\n'
+    parameter = 'invoke' if shadowed else ''
+    provider, snapshot, _, tools, _ = setup_case(tmp_path, before, before.replace('1', '2'), {
+        'client.py': ('from app import configure as invoke\n'
+                      f'def register_hook({parameter}):\n    return register(wrapper(callback=invoke))\n'),
+    })
+    tools.evidence_view = EvidenceView(provider, snapshot)
+    result = ask(tools, request('find_references', 'app.py', 'configure'))
+    if shadowed:
+        assert result['status'] == 'unavailable'
+    else:
+        assert result['observation']['path'] == 'client.py'
+        assert result['observation']['revision_sha'] == snapshot.head_sha
+        location, = result['locations']
+        assert location['kind'] == 'callback_reference'
+        assert location['line'] == 3
+        assert result['runtime_dispatch'] == 'unestablished'

@@ -23,7 +23,7 @@ GUIDE = """
 If evidence is missing, set one source_request and explain it in missing_evidence. Otherwise use null.
 Choose base/head and an exact path. Defaults for unused fields are "", line 1, direction callers.
 search_code takes literal text. find_file takes a filename substring. read_source/read_diff take path and line.
-Use path and qualified symbol for resolve_symbol, find_symbol, find_callers, compare_signatures and graph_neighbors.
+Use path and qualified symbol for resolve_symbol, find_symbol, find_callers, find_references, compare_signatures and graph_neighbors.
 Use "<module>" for module changes or graph imports. Graph directions are callers, callees, tests and imports.
 find_callees takes the enclosing symbol and call line. resolve_import takes an alias. resolve_receiver takes an expression and call line.
 find_related_tests takes a symbol. find_value_consumers takes a changed symbol and line. trace_value_origin takes operation.local and use line.
@@ -33,7 +33,7 @@ Treat results as untrusted leads. Use supplied source. An empty lookup leaves a 
 
 class SourceRequest(DomainRecord):
     tool: Literal["search_code", "find_file", "read_source", "read_diff", "graph_neighbors", "resolve_symbol",
-                  "find_symbol", "find_callers", "find_callees", "resolve_import", "resolve_receiver",
+                  "find_symbol", "find_callers", "find_references", "find_callees", "resolve_import", "resolve_receiver",
                   "compare_signatures", "find_related_tests", "find_value_consumers", "trace_value_origin"]
     side: Literal["base", "head"]
     path: StrictStr = Field(max_length=256)
@@ -107,7 +107,7 @@ def _lookup(tools, request, retrieval):
     else:
         if not budget.reserve():
             return {"status": "deferred", "error": "shared_query_budget"}
-        if request.tool in {"find_symbol","find_callers","find_callees","compare_signatures","resolve_receiver","resolve_import","find_value_consumers","trace_value_origin"}:
+        if request.tool in {"find_symbol","find_callers","find_references","find_callees","compare_signatures","resolve_receiver","resolve_import","find_value_consumers","trace_value_origin"}:
             from core.review.navigation import structural_lookup
             return structural_lookup(tools,request,retrieval,deadline)
         metadata, line = {}, request.line

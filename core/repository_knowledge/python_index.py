@@ -99,6 +99,7 @@ class PythonReference:
     scope: str
     target_path: str
     target_symbol: str
+    kind: str
 
 
 def authenticated_source(provider, snapshot, path, side):
@@ -275,7 +276,10 @@ class SnapshotPythonIndex:
         return None
 
     def callers(self, target_path, target_symbol, side, deadline, *, direct_values=False):
-        """Find direct imported call sites over a bounded scan. Empty means unknown."""
+        return self.references(target_path, target_symbol, side, deadline, direct_values=direct_values)
+
+    def references(self, target_path, target_symbol, side, deadline, *, direct_values=False, callbacks=False):
+        """Find imported calls and, when requested, callable arguments on this side."""
         from core.change_units import unit_kind
         from core.review.context_selection import _call_name, _caller_span, _imports
 
@@ -306,33 +310,44 @@ class SnapshotPythonIndex:
                     check_deadline(deadline)
                     if direct_values and not direct:
                         continue
-                    name = _call_name(node.func)
-                    if name.split('.')[0] not in imports:
-                        continue
-                    key = (scope, name)
-                    if key not in destinations:
-                        attempted += 1
-                        if attempted > 128:
-                            return results, True
-                        destinations[key] = self.resolve_import(origin, name, deadline, operation=scope)
-                    destination = destinations[key]
-                    if destination is None:
-                        continue
-                    target, symbol = destination
-                    if target.source.path != target_path or symbol != target_symbol:
-                        continue
-                    first, last = _caller_span(syntax.tree, path, text, scope, node)
-                    key = (path, first, last, node.lineno, node.col_offset) if direct_values else (path, first, last)
-                    if key in locations:
-                        continue
-                    if last - first < 100 and len('\n'.join(text.splitlines()[first-1:last])) <= 4000:
-                        locations.add(key)
-                        results.append(PythonReference(source, first, last, node.lineno, node.col_offset, scope_name,
-                                                       target_path, target_symbol))
-                        if len(results) >= 8:
-                            return results, True
-                    else:
-                        omitted = True
+                    expressions = [(node.func, 'call')]
+                    if callbacks:
+                        expressions.extend((arg, 'callback_reference')
+                                           for arg in (*node.args, *(kw.value for kw in node.keywords))
+                                           if isinstance(arg, (ast.Name, ast.Attribute)))
+                    for expression, kind in expressions:
+                        name = _call_name(expression)
+                        if name.split('.')[0] not in imports:
+                            continue
+                        key = (scope, name)
+                        if key not in destinations:
+                            attempted += 1
+                            if attempted > 128:
+                                return results, True
+                            destinations[key] = self.resolve_import(origin, name, deadline, operation=scope,
+                                                                   qualified=callbacks)
+                        destination = destinations[key]
+                        if destination is None:
+                            continue
+                        target, symbol = destination
+                        if target.source.path != target_path or symbol != target_symbol:
+                            continue
+                        first, last = _caller_span(syntax.tree, path, text, scope, node)
+                        anchor = node if kind == 'call' else expression
+                        key = (path, first, last, kind)
+                        if direct_values:
+                            key += (anchor.lineno, anchor.col_offset)
+                        if key in locations:
+                            continue
+                        if last - first < 100 and len('\n'.join(text.splitlines()[first-1:last])) <= 4000:
+                            locations.add(key)
+                            results.append(PythonReference(source, first, last, anchor.lineno,
+                                                               anchor.col_offset, scope_name,
+                                                               target_path, target_symbol, kind))
+                            if len(results) >= 8:
+                                return results, True
+                        else:
+                            omitted = True
             except GraphUnavailable as exc:
                 if str(exc) == 'retrieval_deadline':
                     raise
