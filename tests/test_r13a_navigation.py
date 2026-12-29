@@ -64,19 +64,29 @@ def test_shared_role_and_requested_source_is_delivered_once_with_both_origins(tm
     assert navigation["lifecycle"]["delivery"] == "delivered"
 
 
-def test_requested_feedback_precedes_oversized_automatic_role(tmp_path):
+@pytest.mark.parametrize('room_for_role', [True, False])
+def test_requested_feedback_precedes_oversized_automatic_role(tmp_path, room_for_role):
     tools, rows, calls, navigation = shared_context(tmp_path)
     # The source and question retain their authentic identities. A large lookup
     # diagnostic is optional model-visible metadata, preserved in the ledger.
     rows[0]["lookup"]["diagnostic"] = "automatic relationship details " * 500
+    requested_only = pack_request_context(
+        dict(units=[], impact_context=[], source_results=[package_entry(navigation)]), instruction="DATA")
+    minimum = len("DATA\nPACKAGE\n" + json.dumps(requested_only))
     package = pack_request_context(
         dict(units=[], impact_context=rows, source_results=[package_entry(navigation)]),
-        instruction="DATA", tools=tools, limit=4500)
+        instruction="DATA", tools=tools, limit=4500 if room_for_role else minimum + 20)
     assert package["source_results"] == [package_entry(navigation)]
-    assert not package["impact_context"]
+    if room_for_role:
+        role, = package["impact_context"]
+        assert role["observation_refs"] == rows[0]["observation_refs"]
+        assert "lookup" not in role and rows[0]["lookup"]["diagnostic"]
+    else:
+        assert not package["impact_context"]
     assert tools.context_packing[-1]["packed_navigation"] == [navigation["id"]]
     assert any(row["field"] == "impact_context"
-               and row["reason"] == "required_question_request_omission"
+               and row["reason"] == ("provider_diagnostics_omitted_for_source" if room_for_role
+                                     else "required_question_request_omission")
                for row in tools.context_packing[-1]["omissions"])
     prompt = "DATA\nPACKAGE\n" + json.dumps(package)
     mark_navigation_delivery(tools, calls, prompt, "semantic_discovery")

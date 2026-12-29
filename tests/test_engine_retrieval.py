@@ -275,3 +275,22 @@ def test_contract_search_preserves_selected_side_and_no_automatic_authority(tmp_
     assert result["file_changed"] and result["authority"] == "context_only"
     missing = ask(fresh, request("find_contracts", "", "fallback is intentional", side="base"))
     assert missing["status"] == "unavailable"
+
+
+def test_overlapping_graph_metadata_cannot_exhaust_lexical_source_budget(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from core.repository_knowledge.snapshot_graph import LeadResult
+
+    _, tools = fixture(tmp_path)
+    edge = {"path": "policy.py", "line": 1, "artifact_id": "graph", "relation": "calls",
+            "source_symbol": "x" * 2000}
+    tools.impact.graph = SimpleNamespace(query=lambda *a, **k: LeadResult(
+        "partial", "graph lead", "graph", json.dumps([edge])))
+    tools.impact.budget.max_chars = 1000
+    result = tools.impact.query("normal")
+    witness, = result["matches"]
+    assert witness["path"] == "policy.py"
+    assert witness["origins"] == ["lexical"] and not witness["relationships"]
+    assert witness["observation_id"] in tools.impact.observations
+    assert result["truncated"] and tools.impact.budget.spans == 1

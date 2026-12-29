@@ -694,7 +694,15 @@ class SnapshotLeadRetrieval:
                 metadata_cost = len(json.dumps(candidate, sort_keys=True)) - (len(json.dumps(prior, sort_keys=True)) if prior else 0)
                 if not self.budget.admit(span_key, len(text), metadata_cost):
                     result['truncated'] = True
-                    continue
+                    if not (edges and relation['_lexical']):
+                        continue
+                    candidate['relationships'] = prior['relationships'] if prior else []
+                    if not candidate['relationships']:
+                        candidate['origins'].remove('graph')
+                    metadata_cost = len(json.dumps(candidate, sort_keys=True)) - (
+                        len(json.dumps(prior, sort_keys=True)) if prior else 0)
+                    if not self.budget.admit(span_key, len(text), metadata_cost):
+                        continue
                 self.observations[obs.id] = obs
                 grouped[span_key] = candidate
             except (ValueError, TypeError, KeyError, InputError, UnicodeError):

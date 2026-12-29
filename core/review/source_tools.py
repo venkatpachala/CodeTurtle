@@ -127,32 +127,37 @@ def _lookup(tools, request, retrieval):
         if not budget.reserve():
             return dict(status='deferred', error='shared_query_budget')
         return _document_lookup(tools, request, retrieval, deadline)
+    native_source = None
     if request.tool in {"graph_neighbors", "search_code", "find_related_tests"}:
         graph = request.tool == "graph_neighbors"
         tests = request.tool == "find_related_tests"
+        native, native_omitted = [], False
+        providers = "graph" if graph else "both"
+        if tests:
+            native_omitted = True
+            if budget.queries < budget.max_queries - 1 and budget.reserve():
+                native, native_omitted = retrieval.python_index.references(
+                    path, request.query, side, deadline, callbacks=True, tests_only=True)
+            if budget.queries == budget.max_queries - 1:
+                providers = "lexical"
         if request.tool == "search_code":
             result = retrieval.search_literal(request.query, side=side)
         else:
             result = tools._graph_leads(
                 request.query, "tests" if tests else request.direction, side=side, path=path,
                 lexical_symbol=request.query.rsplit(".", 1)[-1] if tests else "",
-                providers="graph" if graph else "both", capture_previews=False,
+                providers=providers, capture_previews=False,
             )
         hits = [hit for hit in result["matches"] if context_path(hit["path"])
                 and (not tests or unit_kind(hit["path"]) == "test")]
-        native = []
-        if tests and budget.reserve():
-            native, omitted = retrieval.python_index.references(path, request.query, side, deadline,
-                                                                callbacks=True, tests_only=True)
-            result['truncated'] |= omitted
+        if native:
             known = {(hit['path'], hit['line']): hit for hit in hits}
-            preferred = [
-                known.get((ref.source.path, ref.line), {'path': ref.source.path, 'line': ref.line})
-                | {'native_reference': ref.kind}
-                for ref in native
-            ]
-            keys = {(hit['path'], hit['line']) for hit in preferred}
-            hits = preferred + [hit for hit in hits if (hit['path'], hit['line']) not in keys]
+            selected = {}
+            for ref in native:
+                selected.setdefault((ref.source.path, ref.line), ref)
+            preferred = [known.get(anchor, {'path': anchor[0], 'line': anchor[1]}) for anchor in selected]
+            hits = preferred + [hit for hit in hits if (hit['path'], hit['line']) not in selected]
+            native_source = next(iter(selected.values()))
         if not hits:
             if result.get("lexical_status") == "budget_exhausted" or result.get("status") == "deferred":
                 return {"status": "deferred", "error": "shared_query_budget"}
@@ -161,10 +166,11 @@ def _lookup(tools, request, retrieval):
         hit = hits[0]
         path, line = hit["path"], hit["line"]
         metadata = {"locations": [{"path": h["path"], "line": h["line"]} for h in hits[:6]],
-                    "omitted": len(hits) > 6 or result.get("truncated", False),
+                    "omitted": native_omitted or (tests and providers == "lexical" and retrieval.graph is not None)
+                               or len(hits) > 6 or result.get("truncated", False),
                     "relationships": _graph_edges(hit, result)}
-        if tests and hit.get('native_reference'):
-            metadata.update(resolution='native_test_reference', reference_kind=hit['native_reference'],
+        if native_source is not None:
+            metadata.update(resolution='native_test_reference', reference_kind=native_source.kind,
                             file_changed=path in tools.index.file_set(), applicability='unestablished')
         if graph or tests:
             for lead in hits[:6]:
@@ -203,11 +209,13 @@ def _lookup(tools, request, retrieval):
             return {"status": "deferred", "error": "diff_budget"}
         return {"status": "captured", "path": path, "diff": hunk.raw, "diff_sha256": snapshot.diff_sha256,
                 "base": snapshot.revision("base"), "head": snapshot.revision("head"), "omitted": len(hunks) > 1}
-    source = tools.provider.read(snapshot, path, side)
+    source = native_source.source if native_source is not None else tools.provider.read(snapshot, path, side)
     text = source.content.decode("utf-8")
     lines = text.splitlines()
     first, last = max(1, line - 8), min(len(lines), line + 15)
-    if request.tool != 'resolve_symbol' and path.endswith('.py'):
+    if native_source is not None:
+        first, last = native_source.first, native_source.last
+    elif request.tool != 'resolve_symbol' and path.endswith('.py'):
         from core.input.excerpts import capture_excerpt
         excerpt=capture_excerpt(text,path,anchor=line,max_lines=100,max_chars=4000)
         if excerpt.text:

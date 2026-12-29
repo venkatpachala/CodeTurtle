@@ -1043,6 +1043,7 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
     if accepted_navigation:
         package['source_results'] = [entry for _, entry in reversed(accepted_navigation)]
     metadata_packets=[]
+    admitted_roles = []
     for index,row in sorted(enumerate(rows),key=lambda item:not bool(item[1].get('observation_refs') or item[1].get('observations'))):
         if 'question' not in row:
             # Legacy lookup answers are contextual previews, not required proof.
@@ -1095,17 +1096,25 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             metadata_packets.append((index,row,packet))
             continue
         trial=copy.deepcopy(package);trial[context_key].append(packet)
+        compacted = []
         if size(trial) > limit:
-            diagnostics = {key: packet[key] for key in ('lookup', 'source_navigation') if key in packet}
-            if diagnostics:
-                compact = {key: value for key, value in packet.items() if key not in diagnostics}
-                trial[context_key][-1] = compact
+            for position, original_index in reversed(list(enumerate([*admitted_roles, index]))):
+                previous = trial[context_key][position]
+                diagnostics = {key: previous.pop(key) for key in ('lookup', 'source_navigation')
+                               if key in previous}
+                if diagnostics:
+                    diagnostics['question'] = previous['question']
+                    diagnostics['observation_refs'] = previous.get('observation_refs', [])
+                    compacted.append((original_index, diagnostics))
                 if size(trial) <= limit:
-                    packet = compact
-                    omit(context_key, index, diagnostics, 'provider_diagnostics_omitted_for_source')
-                    trial['context_omissions'] = package['context_omissions']
-        if size(trial)<=limit:
-            package=trial;seen.update(o['id'] for o in packet['observations'])
+                    break
+        if size(trial) <= limit:
+            for omitted_index, diagnostics in compacted:
+                omit(context_key, omitted_index, diagnostics, 'provider_diagnostics_omitted_for_source')
+            trial['context_omissions'] = package['context_omissions']
+            package = trial
+            admitted_roles.append(index)
+            seen.update(o['id'] for o in packet['observations'])
         else:
             omit(context_key,index,row,'required_question_request_omission',True)
             row.update(role_status='clipped',reason='required_question_request_omission')

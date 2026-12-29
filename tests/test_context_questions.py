@@ -214,3 +214,18 @@ def test_provider_diagnostics_yield_to_authenticated_role_source(tmp_path):
     assert tools.context_packing[-1]["omissions"][0]["reason"] == "provider_diagnostics_omitted_for_source"
     mark_request_delivery(tools, "review\nPACKAGE\n" + json.dumps(packed), "semantic_discovery")
     assert row["role_status"] == "fulfilled"
+
+
+def test_earlier_provider_metadata_cannot_displace_later_role_source(tmp_path):
+    from core.review.context_selection import pack_request_context
+
+    _, _, _, tools, questions = setup_case(tmp_path)
+    rows = retrieve_context_questions(tools, questions[:2])
+    rows[0]["lookup"]["relationships"] = [{"artifact_id": "fixture", "note": "x" * 1750}]
+    packed = pack_request_context({"impact_context": rows}, instruction="review", tools=tools, limit=3600)
+    assert [row["observation_refs"] for row in packed["impact_context"]] == [
+        row["observation_refs"] for row in rows
+    ]
+    assert all(row["observations"] for row in packed["impact_context"])
+    assert "lookup" not in packed["impact_context"][0]
+    assert rows[0]["lookup"]["relationships"]
