@@ -990,8 +990,12 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
     # the number or length of omitted items; the full ledger stays external.
     package['context_omissions']={'present':bool(package.get('context_omissions',{}).get('present')),
                                   'details':'context_packing'}
+    # Keep the existing selection order and admission sizes. Spending
+    # whitespace savings earlier can replace a small direct dependency
+    # with a larger competing lookup before we consider documentation.
+    separators = None
     def size(candidate):
-        return len(instruction + '\nPACKAGE\n' + json.dumps(candidate, separators=(',', ':') if compact_json else None))
+        return len(instruction + '\nPACKAGE\n' + json.dumps(candidate, separators=separators))
     def omit(field,index,value,reason,required=False):
         identity={'field':field,'index':index,'sha256':hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()}
         if isinstance(value,dict):
@@ -1144,6 +1148,8 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             seen.add(observation['id'])
         else:
             omit('context_observations', index, observation, 'supplementary_source_request_omission', True)
+    if compact_json:
+        separators = (',', ':')
     for index, entry in contextual_documents:
         observation_id = entry['result'].get('observation', {}).get('id')
         if observation_id in seen:

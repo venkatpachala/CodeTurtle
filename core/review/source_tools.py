@@ -108,6 +108,14 @@ def _document_lookup(tools, request, retrieval, deadline):
     source, lines, line = selected
     check_deadline(deadline)
     first, last = max(1, line - 3), min(len(lines), line + 5)
+    # Keep the matching list item and its continuation, without attributing
+    # a neighbouring change to this entry.
+    if lines[line - 1].startswith(('- ', '* ', '+ ')):
+        first = line
+        for next_line in range(line + 1, last + 1):
+            if not lines[next_line - 1].startswith((' ', '\t')):
+                last = next_line - 1
+                break
     while last > line and not lines[last - 1]:
         last -= 1
     observation, status = capture_window(tools, source.path, side, first, last, retrieval, source)
