@@ -354,6 +354,7 @@ class ReviewRuntime:
         change_units: Optional[List[Any]] = None,
         repo: str = "",
         classification: str = "",
+        require_graph: bool = False,
     ) -> ReviewResult:
         from core.review.checkpoints import capture_reviewer_identity, reviewer_provenance
         reviewer_start = capture_reviewer_identity()
@@ -581,6 +582,11 @@ class ReviewRuntime:
         else:
             self.stage_errors.append(StageOutcome(stage="rules", status="skipped", code="ablation_disabled"))
         impact_index = None
+        graph = None
+        graph_error = None
+        from core.repository_knowledge.retrieval_profile import graph_deadline, readiness
+        import time as review_clock
+        preparation_started = review_clock.monotonic()
         if investigation_snapshot is not None:
             from core.input.impact import SnapshotImpactIndex
             from core.repository_knowledge.retrieval_profile import development_budget
@@ -596,19 +602,39 @@ class ReviewRuntime:
                     store = SnapshotGraphStore(artifact_dir) if artifact_dir else EphemeralGraphStore()
                     graph = SnapshotGraphProvider(store, investigation_inputs, investigation_snapshot)
                     if not static_only and isinstance(self.agent, BundleAgent) and self.agent.discovery_protocol == 'semantic':
-                        import time as review_clock
-                        # Each of the two revision preparations can use one quarter
-                        # of the remaining active allowance, regardless of overlap.
-                        graph.prepare(min(local_budget.deadline(),
-                                          review_clock.monotonic() + local_budget.remaining() / 4),
+                        graph.prepare(graph_deadline(local_budget),
                                       refresh=bool(artifact_dir and _settings.graphify_refresh_cache),
                                       workers=_settings.analysis_workers, budget=local_budget)
-                except (ImportError, OSError, ValueError, RuntimeError):
+                except (ImportError, OSError, ValueError, RuntimeError) as exc:
+                    from core.repository_knowledge.graph_diagnostics import failure_code
+                    graph_error = failure_code(exc)
                     graph = None
                     self.stage_errors.append(StageOutcome(stage="retrieval", status="degraded",
                                                          code="graph_artifact_unavailable"))
                 impact_index = SnapshotLeadRetrieval(investigation_inputs, investigation_snapshot,
                                                     graph=graph, changed_paths=files, budget=local_budget)
+        ready = (readiness(graph, investigation_snapshot, require_graph, graph_error)
+                 if require_graph or optional_snapshot_graph and not static_only else None)
+        if ready:
+            ready['elapsed_seconds'] = review_clock.monotonic() - preparation_started
+            emit('repository.readiness', **ready)
+        if require_graph and ready['failures']:
+            # Operational stop precedes bundle scheduling, requirements and verification.
+            code = ready['status']
+            result = ReviewResult(decision=None, health=ReviewHealth(status='failed', stages=[
+                StageOutcome(stage='repository_readiness', status='failed', code=code), *self.stage_errors]),
+                target=ReviewTarget(repo=str(getattr(ctx, 'repo', '') or ''),
+                    number=int(getattr(ctx, 'number', 0) or 0),
+                    base_sha=str(getattr(ctx, 'pr_base_sha', '') or ''),
+                    head_sha=str(getattr(ctx, 'pr_head_sha', '') or '')),
+                inspection=collect_inspection(units, bundles, []),
+                provenance={**_provenance(self.agent, reviewer_provenance(reviewer_start, capture_reviewer_identity())),
+                    'budget': self.budget.to_dict(), 'repository_readiness': ready,
+                    'analytical_status': 'unassessed', 'operational_status': code,
+                    'optional_graph_context': dict(profile='graph_assisted', status='degraded',
+                        artifacts=getattr(graph, 'availability', {}), queries=[])})
+            emit('review.completed', status='failed', code=code)
+            return result
         planned_native = (isinstance(self.agent,BundleAgent) and self.agent.discovery_protocol=='semantic'
                           and any('head_end_line' in c for b in bundles for c in b.change_context.get('changes',())))
         if investigation_snapshot is not None and planned_native and not hasattr(impact_index,'budget'):
@@ -1273,6 +1299,9 @@ class ReviewRuntime:
             health=health, inspection=inspection, unresolved=unresolved,
             approval_eligible=outcome.approval_eligible, policy_reasons=outcome.reasons,
             provenance={**_provenance(self.agent, reviewer_binding),
+                        **({'repository_readiness': ready} if ready else {}),
+                        **({'operational_status': self.budget.cancellation_reason.upper()}
+                           if self.budget.cancellation_reason in ('graph_treatment_unavailable','financial_admission_denied') else {}),
                         'policy_inputs':{'classification':classif,'persistence_changed':any(touches_persistence(u) for u in units),
                             'synchronization_changed':any(touches_synchronization(u) for u in units)}, "budget": self.budget.to_dict(),
                         "investigation_source": "git_snapshot" if investigation_snapshot is not None else "unavailable" if prepared_pr else "legacy_checkout",

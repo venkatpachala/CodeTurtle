@@ -31,3 +31,32 @@ def development_budget(settings):
         raise ValueError('retrieval initial limits exceed maxima')
     return RetrievalBudget(max_queries=initial[0], max_spans=initial[1], max_chars=initial[2],
                            graph_depth=initial[3], ceilings=maximum)
+
+
+def graph_deadline(budget):
+    """One shared wall deadline. Two parallel workers can spend at most half
+    of the remaining active allowance, leaving the rest for source retrieval.
+    """
+    import time
+    now = time.monotonic()
+    return min(budget.deadline(), now + budget.remaining() / 4)
+
+
+def readiness(graph, snapshot, required, setup_error=None):
+    """Check the retained indexed objects themselves, not a second cache lookup."""
+    failed, accepted = {}, {}
+    for side in ('base', 'head'):
+        record = graph.availability.get(side, {}) if graph is not None else {}
+        indexed = graph._sides.get(side) if graph is not None else None
+        if (indexed and record.get('status') == 'loaded'
+                and record.get('revision_sha') == snapshot.revision(side)
+                and record.get('artifact_id') == indexed[0].id
+                and indexed[0].manifest['snapshot_id'] == snapshot.source_id
+                and indexed[0].manifest['side'] == side
+                and indexed[0].manifest['revision'] == snapshot.revision(side)):
+            accepted[side] = indexed[0].id
+        else:
+            failed[side] = record.get('code') or setup_error or 'GRAPH_SOURCE_UNAVAILABLE'
+    return dict(required=required, artifacts=accepted, failures=failed,
+                snapshot_id=snapshot.id if snapshot else None,
+                status=('ready' if not failed else 'GRAPH_TREATMENT_UNAVAILABLE' if required else 'degraded'))

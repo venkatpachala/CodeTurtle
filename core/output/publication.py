@@ -177,6 +177,21 @@ def render_review_report(result,*,finding_id=None):
         f"**Reasons:** {', '.join(policy.reasons)}",f"**Revisions:** BASE `{result.target.comparison_base_sha or result.target.base_sha}`; HEAD `{result.target.head_sha}`",
         'The assessment covers inspected code only and is not proof that the PR is correct.']
     provenance = getattr(result, 'provenance', {})
+    ready = provenance.get('repository_readiness') or {}
+    if (ready.get('required') and ready.get('status') == 'GRAPH_TREATMENT_UNAVAILABLE'
+            and result.health.status == 'failed' and not result.findings):
+        from core.repository_knowledge.graph_diagnostics import SAFE_CODES
+        lines[2] = "**Analysis:** Not performed. Analytical measurements unavailable."
+        for side in ('base', 'head'):
+            code = ready.get('failures', {}).get(side)
+            if isinstance(code, str):
+                safe = code if code in SAFE_CODES else 'GRAPH_UNKNOWN_FAILURE'
+                lines.append(f"Required {side.upper()} Graphify preparation failed ({safe}).")
+        lines.append("Semantic generation requests: 0. Preparation stopped before model admission.")
+        lines.extend(f"Secondary stage: {stage.stage} ({stage.code})" for stage in result.health.stages[1:])
+        return '\n\n'.join(lines)
+    if provenance.get('operational_status') in {'GRAPH_TREATMENT_UNAVAILABLE','FINANCIAL_ADMISSION_DENIED'}:
+        lines.append("The host broker denied a request before dispatch (" + provenance['operational_status'] + ").")
     budget = provenance.get('budget') or {}
     calls = provenance.get('model_calls') or []
     metrics = []
