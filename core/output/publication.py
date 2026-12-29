@@ -123,7 +123,14 @@ def render_finding_report(result,finding, *, detailed=True):
             lines.append(f"**Trigger** — {finding.violating_condition}")
         if finding.invariant:
             lines.append(f"**Contract** — {finding.invariant}")
-        if finding.expected and finding.actual:
+        if finding.execution_path and all(_inline_label(part) for part in finding.execution_path):
+            lines.append("**Reported call path** — " + " → ".join(f"`{part}`" for part in finding.execution_path))
+        paired_return = record is not None and record.verdict == 'supported' and record.source_rule_id in {
+            'python-default-consumer-contract-v1', 'python-constructor-consumer-contract-v1',
+        }
+        if paired_return:
+            lines.append(f"**BASE return** {finding.expected} · **HEAD return** {finding.actual}")
+        elif finding.expected and finding.actual:
             lines.append(f"**Expected** {finding.expected} · **Observed** {finding.actual}")
         lines.extend([f"**Verification method:** {assessment['verification_method']} ({assessment['evidence_level']})",
                       f"**Disposition:** {assessment['disposition']} · **Blocking:** {assessment['blocking']}"])
@@ -140,6 +147,9 @@ def render_finding_report(result,finding, *, detailed=True):
             if record.source_rule_id == 'python-default-consumer-contract-v1':
                 lines.append("**Suggested correction** — Restore the previous default for omitted arguments "
                              "and test the downstream return value.")
+            elif record.source_rule_id == 'python-constructor-consumer-contract-v1':
+                lines.append("**Suggested correction** — Restore the constructor's previous assignment "
+                             "and test the consumer on a fresh instance.")
         lines.append(f"**Attribution** — {assessment['attribution']}")
         lines.append("Verification applies to the reported trigger and captured source.")
         return "\n\n".join(lines)
@@ -167,6 +177,80 @@ def render_finding_report(result,finding, *, detailed=True):
         for gap in record.evidence_gaps:lines.append(f"- Unresolved evidence: {gap.cause}")
     lines.append('Model confidence is uncalibrated; source authenticity is distinct from semantic correctness.')
     return '\n'.join(lines)
+
+
+def _inline_label(value):
+    return isinstance(value, str) and 0 < len(value) <= 256 and value.isprintable() and "`" not in value
+
+
+# Only summarize known diagnostic codes. Model prose and unqualified claims
+# stay in the structured artifact, never in the developer's action list.
+_REVIEW_GAPS = (
+    ({"review_prompt_limit"},
+     "The next request exceeded the review's prompt allowance."),
+    ({"review_call_limit", "deadline_exceeded", "model_input_budget"},
+     "The review reached a resource limit before the comparison could finish."),
+    ({"source_clipped", "required_context_clipped", "incomplete source scope",
+      "required source path unavailable or incomplete", "incomplete_tool_observation"},
+     "Some required source was incomplete. Check the enclosing guards and return or error paths."),
+    ({"no_bounded_downstream_consumer"},
+     "The review could not trace a value to its use. Compare the receiving operation on BASE and HEAD with the same input."),
+    ({"ambiguous_or_missing_changed_anchor", "seed_definition_ambiguous"},
+     "A source location could not be resolved uniquely. Confirm which definition the caller uses."),
+    ({"BASE_HEAD_attribution_required", "semantic_interpretation_required"},
+     "Compare outcomes for the same input on BASE and HEAD and check the documented contract."),
+    ({"required_question_request_omission"},
+     "A required source question was left open. Check the missing dependency in the structured review."),
+)
+
+
+def _captured_examples(investigation, catalog):
+    """Keep excerpts from different investigations out of the same comparison."""
+    references = {}
+    evidence_rows = investigation.get("evidence")
+    for evidence in evidence_rows if isinstance(evidence_rows, (list, tuple)) else ():
+        if not isinstance(evidence, dict) or evidence.get("authenticity") != "authenticated":
+            continue
+        refs = evidence.get("observation_refs")
+        for ref in refs if isinstance(refs, (list, tuple)) else ():
+            obs = catalog.get(ref) if isinstance(ref, str) else None
+            if (obs and obs.snapshot_id == investigation.get("snapshot_id")
+                    and obs.revision_side == evidence.get("side")
+                    and obs.status in {"success", "truncated"} and obs.text and _inline_label(obs.path)):
+                suffix = " (partial)" if obs.status == "truncated" else ""
+                references.setdefault(obs.revision_side,
+                    f"{obs.revision_side.upper()} `{obs.path}:{obs.start_line}-{obs.end_line}`{suffix}")
+    return ", ".join(references.values())
+
+
+def _review_gaps(result, investigations):
+    reasons = {str(item.get("reason")) for item in [*result.unresolved, *investigations]}
+    reasons.update(str(item.get("error")) for item in result.unresolved if item.get("error"))
+    paths = dict.fromkeys(path for item in result.unresolved
+                          if _inline_label(path := item.get("file") or item.get("path")))
+    location = ", ".join(f"`{path}`" for path in list(paths)[:3])
+    if len(paths) > 3:
+        location += f" and {len(paths) - 3} other files"
+    scope = f" in {location}" if location else ""
+    rows = [f"Unresolved obligations{scope}. These checks did not establish a defect."]
+    for codes, explanation in _REVIEW_GAPS:
+        if reasons & codes:
+            rows.append("- " + explanation)
+            reasons -= codes
+    if reasons:
+        rows.append("- See the structured review for remaining evidence gaps before deciding whether to merge.")
+    if investigations:
+        # The result contract has already checked observation hashes and comparison revisions.
+        catalog = {obs.id: obs for obs in result.source_observations}
+        examples = {}
+        for investigation in investigations:
+            if example := _captured_examples(investigation, catalog):
+                examples[example] = None
+                if len(examples) == 3:
+                    break
+        rows.extend("Captured source for unresolved work — " + example for example in examples)
+        rows.append("Investigation status — UNRESOLVED_HYPOTHESIS")
+    return rows
 
 
 def render_review_report(result,*,finding_id=None):
@@ -229,22 +313,11 @@ def render_review_report(result,*,finding_id=None):
             for stage in failed
         ))
     unresolved = []
-    grouped = {}
-    for item in result.unresolved:
+    pending = []
+    for item in result.unresolved if detailed else ():
         path = item.get('file')
-        if not detailed:
-            group = grouped.setdefault((str(item.get('stage', 'analysis')), str(item.get('reason', 'unknown'))), {})
-            if path:
-                group[str(path)] = None
-            continue
         location = f" in `{path}`" if path else ""
         unresolved.append(f"- Unresolved obligation [{item.get('stage', 'analysis')}]{location}: {item.get('reason', 'unknown')}")
-    for (stage, reason), paths in grouped.items():
-        locations = ', '.join(f'`{path}`' for path in list(paths)[:3])
-        if len(paths) > 3:
-            locations += f' and {len(paths) - 3} more files'
-        suffix = f" in {locations}" if locations else ""
-        unresolved.append(f"- Unresolved obligation [{stage}]{suffix} — {reason}")
     refuted = []
     for run in result.agent_runs:
         for proof in run.get('proof_runs', ()):
@@ -257,15 +330,15 @@ def render_review_report(result,*,finding_id=None):
             if detailed:
                 unresolved.append(f"- Investigation {investigation.get('hypothesis_id')}: {tier} — {investigation.get('reason', 'unknown')}")
             elif tier == 'REFUTED_HYPOTHESIS':
-                refuted.append(f"- {tier} — {investigation.get('reason', 'unknown')}")
+                refuted.append("- A proposed regression was refuted for its investigated trigger.")
             elif tier == 'UNRESOLVED_HYPOTHESIS':
-                unresolved.append(f"- {tier} — {investigation.get('reason', 'unknown')}")
+                pending.append(investigation)
+    if not detailed and (result.unresolved or pending):
+        unresolved = _review_gaps(result, pending)
     if unresolved:
         unique = list(dict.fromkeys(unresolved))
         lines.append('## Unresolved investigations')
-        lines.extend(unique if detailed else unique[:6])
-        if not detailed and len(unique) > 6:
-            lines.append(f"- {len(unique) - 6} additional items in the structured review artifact.")
+        lines.extend(unique)
     if refuted:
         lines.append('## Refuted hypotheses')
         lines.extend(list(dict.fromkeys(refuted))[:3])
