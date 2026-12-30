@@ -25,7 +25,13 @@ app = typer.Typer(
 app.command(name="new-session")(session.new_session)
 app.command(name="list-sessions")(session.list_sessions)
 app.command()(init.init)
-app.command()(review.review)
+app.command("review-pr")(review.review)
+from cli.commands import product
+app.command("review")(product.review)
+app.command("doctor")(product.doctor)
+app.command("demo")(product.demo)
+app.add_typer(product.config_app, name="config")
+app.add_typer(product.models_app, name="models")
 app.command("review-local")(review_local)
 app.command("report")(report)
 app.command("explain")(explain)
@@ -39,7 +45,19 @@ app.command("graphify-test")(graphify_test)
 
 
 @app.callback(invoke_without_command=True)
-def main(ctx: typer.Context):
+def main(ctx: typer.Context, version: bool = typer.Option(False, "--version", is_eager=True),
+         no_color: bool = typer.Option(False, "--no-color")):
+    if version:
+        from importlib.metadata import version as package_version
+        from importlib.metadata import PackageNotFoundError
+        try:
+            current = package_version("codeturtle-review")
+        except PackageNotFoundError:
+            current = "development"
+        typer.echo(current)
+        raise typer.Exit()
+    if no_color:
+        os.environ["NO_COLOR"] = "1"
     """Open the first-run menu, or run a subcommand."""
     if ctx.invoked_subcommand is not None:
         return

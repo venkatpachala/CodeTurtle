@@ -1,0 +1,44 @@
+import json
+from pathlib import Path
+import subprocess
+
+from typer.testing import CliRunner
+from cli.main import app
+
+runner = CliRunner()
+
+
+def test_public_help_and_version():
+    assert runner.invoke(app, ['--version']).exit_code == 0
+    for command in ('review','doctor','demo','config','models'):
+        assert runner.invoke(app, [command,'--help']).exit_code == 0
+
+
+def test_demo_verifies_and_control_abstains(tmp_path):
+    from core.review.demo import run_demo
+    result = run_demo(tmp_path/'positive')
+    assert len(result.product_findings) == 1
+    assert result.finding_verifications[0].source_rule_id == 'python-cross-object-contract-v1'
+    control = run_demo(tmp_path/'control', control=True)
+    assert not control.product_findings and not control.advisories
+
+
+def test_local_snapshot_keeps_index_and_working_files(tmp_path):
+    from core.input.local_changes import capture
+    def git(*args):
+        return subprocess.check_output(['git','-C',str(tmp_path),*args]).decode().strip()
+    git('init');git('config','user.name','fixture');git('config','user.email','fixture@example.invalid')
+    file=tmp_path/'a.py';file.write_text('x = 1\n');git('add','.');git('commit','-m','baseline')
+    file.write_text('x = 2\n');git('add','.');file.write_text('x = 3\n')
+    index=(tmp_path/'.git/index').read_bytes()
+    base, staged=capture(tmp_path,staged=True)
+    _, working=capture(tmp_path,staged=False)
+    assert git('show',staged+':a.py') == 'x = 2'
+    assert git('show',working+':a.py') == 'x = 3'
+    assert (tmp_path/'.git/index').read_bytes() == index
+    assert file.read_text() == 'x = 3\n'
+
+
+def test_hosted_admission_requires_explicit_cost():
+    result=runner.invoke(app,['review','--provider','openai'])
+    assert result.exit_code == 2 and '--max-cost' in result.output

@@ -57,9 +57,12 @@ def _show(path, finding_id=None, reproduction=False, output=None):
         raise typer.Exit(3) from exc
 
 
-def report(path: Path=typer.Argument(...,exists=True,dir_okay=False),output: Path|None=typer.Option(None,'--output')):
+def report(path: Path|None=typer.Argument(None,exists=True,dir_okay=False),input: Path|None=typer.Option(None,"--input",exists=True,dir_okay=False),output: Path|None=typer.Option(None,'--output')):
     """Render stored canonical JSON as Markdown; exit 0/1/2/3 by policy."""
-    _show(path,output=output)
+    selected = input or path
+    if selected is None:
+        raise typer.BadParameter("Supply a report path or --input.")
+    _show(selected,output=output)
 
 
 def explain(path: Path=typer.Argument(...,exists=True,dir_okay=False),finding_id: str=typer.Argument(...)):
