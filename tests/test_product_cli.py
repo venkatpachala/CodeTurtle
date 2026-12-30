@@ -42,3 +42,18 @@ def test_local_snapshot_keeps_index_and_working_files(tmp_path):
 def test_hosted_admission_requires_explicit_cost():
     result=runner.invoke(app,['review','--provider','openai'])
     assert result.exit_code == 2 and '--max-cost' in result.output
+
+
+def test_snapshot_does_not_execute_repository_clean_filter(tmp_path):
+    from core.input.local_changes import capture
+    def git(*args):
+        return subprocess.check_output(['git','-C',str(tmp_path),*args]).decode().strip()
+    git('init');git('config','user.name','fixture');git('config','user.email','fixture@example.invalid')
+    (tmp_path/'a.py').write_text('x = 1\n');git('add','.');git('commit','-m','baseline')
+    marker=tmp_path/'filter-executed'
+    git('config','filter.danger.clean',f'touch {marker}')
+    (tmp_path/'.gitattributes').write_text('*.py filter=danger\n')
+    (tmp_path/'a.py').write_text('x = 2\n')
+    _, head=capture(tmp_path,staged=False)
+    assert not marker.exists()
+    assert git('show',head+':a.py')=='x = 2'
