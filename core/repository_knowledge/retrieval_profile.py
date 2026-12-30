@@ -16,7 +16,7 @@ def retrieval_mode(settings) -> str:
         if getattr(settings, "graphify_enabled", False) and str(getattr(settings, "graphify_snapshot_artifact_dir", "") or "").strip():
             return "graph_assisted"
         return "lexical"
-    if profile in {"lexical", "graph_assisted", "codebase_memory", "graphify_codebase_memory"}:
+    if profile in {"lexical", "graph_assisted", "codebase_memory", "graphify_codebase_memory", "selective_graph"}:
         return profile
     raise ValueError("unknown retrieval profile")
 

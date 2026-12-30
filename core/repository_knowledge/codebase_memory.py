@@ -171,7 +171,7 @@ def experimental_provider(profile, settings, provider, snapshot):
     except (ImportError, OSError, ValueError):
         graphify_store = _UnavailableStore("graphify_store_unavailable")
     return CompositeGraphProvider({"graphify": SnapshotGraphProvider(graphify_store, provider, snapshot),
-                                   "codebase_memory": codebase})
+                                   "codebase_memory": codebase}, selective=profile == "selective_graph")
 
 
 class _UnavailableStore:

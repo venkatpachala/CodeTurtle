@@ -607,7 +607,7 @@ class ReviewRuntime:
                         graph = experimental_provider(retrieval, _settings, investigation_inputs, investigation_snapshot)
                     if not static_only and isinstance(self.agent, BundleAgent) and self.agent.discovery_protocol == 'semantic':
                         deadline = graph_deadline(local_budget)
-                        if retrieval == 'graphify_codebase_memory':
+                        if retrieval in {'graphify_codebase_memory', 'selective_graph'}:
                             graph.prepare(deadline, refresh_graphify=bool(artifact_dir and _settings.graphify_refresh_cache),
                                           budget=local_budget)
                         else:

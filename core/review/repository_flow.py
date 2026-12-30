@@ -329,3 +329,97 @@ def trace_origin(index, origin, query, line, deadline):
         edges.append(dict(kind='parameter_binding', source=_location(endpoint, parameter),
                           destination=_location(endpoint, use), name=name))
     return (Endpoint(origin, symbol, operation, parameter.lineno), edges) if parameter is not None else None
+
+
+def trace_registration(origin, name, leads, deadline):
+    """Locate a later literal-key validation on a same-class registration record.
+
+    These are source links. The caller still needs construction, method ordering,
+    receiver continuity and a mapping whose behavior matches the assumed reads.
+    """
+    from core.review.value_navigation import _attribute, _function, _own_body, _owner, _receiver
+
+    definitions, _ = origin.syntax.definitions
+    owner = _owner(definitions, name)
+    if owner is None or owner.decorator_list or len(owner.body) > 32:
+        return None
+    prefix = name.rpartition('.')[0]
+    methods = {}
+    for operation in owner.body:
+        if not isinstance(operation, FUNCTION):
+            continue
+        check_deadline(deadline)
+        symbol = f'{prefix}.{operation.name}'
+        rows = _own_body(operation, deadline)
+        receiver = _receiver(operation, owner, deadline=deadline)
+        if _function(definitions, symbol) is not operation or not rows or receiver is None:
+            return None
+        methods[symbol] = (operation, receiver, rows)
+
+    for lead in leads:
+        if lead.seed.kind != 'receiver_attribute' or lead.symbol not in methods:
+            continue
+        operation, receiver, _ = methods[lead.symbol]
+        for statement in operation.body:
+            if not (isinstance(statement, ast.Assign) and len(statement.targets) == 1
+                    and _attribute(statement.value, receiver) and statement.value.attr == lead.seed.name):
+                continue
+            write = statement.targets[0]
+            if not (isinstance(write, ast.Subscript) and _attribute(write.value, receiver)
+                    and isinstance(write.slice, ast.Constant) and isinstance(write.slice.value, str)):
+                continue
+            reads = _record_reads(methods, write, deadline)
+            for symbol, consumer, read in reads:
+                if symbol in {name, lead.symbol}:
+                    continue
+                guard = next((node for node in _validation_body(consumer) if isinstance(node, ast.If)), None)
+                if guard is None or not any(node is read for node in ast.walk(guard.test)):
+                    continue
+                register = Endpoint(origin, lead.symbol, operation, statement.lineno)
+                validate = Endpoint(origin, symbol, consumer, guard.lineno)
+                terminal = guard.body[0]
+                return origin.source, consumer, dict(
+                    symbol=symbol, line=guard.lineno, runtime_dispatch='unestablished',
+                    assumptions=['same_receiver', 'registration_precedes_validation', 'ordinary_mapping_access'],
+                    path=[
+                        dict(kind='receiver_attribute_read', source=_location(register, statement.value),
+                             origin_symbol=name, origin_line=lead.seed.anchor),
+                        dict(kind='literal_key_write', source=_location(register, write), key=write.slice.value),
+                        dict(kind='literal_key_read', source=_location(validate, read), key=write.slice.value),
+                        dict(kind='validation_guard', source=_location(validate, guard.test),
+                             terminal=_location(validate, terminal)),
+                    ],
+                )
+    return None
+
+
+def _record_reads(methods, write, deadline):
+    """Reject visible escapes, nonliteral access and competing writes to the key."""
+    from core.review.value_navigation import _attribute
+
+    reads = []
+    for symbol, (operation, receiver, rows) in methods.items():
+        parents = dict(rows)
+        for node, parent in rows:
+            check_deadline(deadline)
+            if not _attribute(node, receiver) or node.attr != write.value.attr:
+                continue
+            # Permit direct initialization from an empty dict in the constructor.
+            if (symbol.endswith('.__init__') and isinstance(node.ctx, ast.Store)
+                    and isinstance(parent, ast.Assign) and parent in operation.body
+                    and len(parent.targets) == 1 and isinstance(parent.value, ast.Dict)
+                    and not parent.value.keys):
+                continue
+            if (not isinstance(parent, ast.Subscript) or parent.value is not node
+                    or not isinstance(parent.slice, ast.Constant)
+                    or not isinstance(parent.slice.value, str)):
+                return ()
+            if parent is write:
+                continue
+            if isinstance(parent.ctx, ast.Load) and isinstance(parents.get(parent), ast.AugAssign):
+                return ()
+            if parent.slice.value == write.slice.value:
+                if not isinstance(parent.ctx, ast.Load):
+                    return ()
+                reads.append((symbol, operation, parent))
+    return tuple(reads)

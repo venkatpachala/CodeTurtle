@@ -388,8 +388,9 @@ class SnapshotGraphProvider:
 class CompositeGraphProvider:
     """Query both sealed providers without merging their identity or resolving disagreement."""
 
-    def __init__(self, members):
+    def __init__(self, members, *, selective=False):
         self.members = members
+        self.selective = selective
 
     @property
     def availability(self):
@@ -401,7 +402,7 @@ class CompositeGraphProvider:
             member.prepare(deadline, refresh=name == "graphify" and refresh_graphify,
                            workers=1, budget=budget)
 
-    def query(self, symbol, *, reserve_extra, **kwargs):
+    def query(self, symbol, *, reserve_extra, reserve_primary=None, **kwargs):
         from itertools import zip_longest
 
         results, outcomes = [], []
@@ -409,9 +410,18 @@ class CompositeGraphProvider:
         queried = 0
         for name, member in self.members.items():
             side_status = getattr(member, "availability", {}).get(kwargs["side"], {})
+            if (self.selective and name == "codebase_memory"
+                    and (kwargs.get("kind") not in {"callers", "callees", "tests"}
+                         or any(result.leads or result.status == "ambiguous" for result in results))):
+                outcomes.append(dict(provider=name, status="skipped", reason="selective_routing",
+                                     artifact_id="", leads=0))
+                continue
             if side_status.get("status") == "degraded":
                 result = LeadResult("unavailable", side_status.get("code", "artifact_or_source_unavailable"))
-            elif queried and not reserve_extra():
+            elif (queried or (self.selective and name == "codebase_memory")) and not reserve_extra():
+                result = LeadResult("unavailable", "shared_query_budget")
+                truncated = True
+            elif self.selective and name == "graphify" and reserve_primary and not reserve_primary():
                 result = LeadResult("unavailable", "shared_query_budget")
                 truncated = True
             else:
@@ -472,8 +482,8 @@ class RetrievalBudget:
         return True
 
     @synchronized
-    def reserve(self):
-        if self.queries >= self.max_queries or self._active_used(time.monotonic()) >= self.max_seconds:
+    def reserve(self, *, keep=0):
+        if self.queries >= self.max_queries - keep or self._active_used(time.monotonic()) >= self.max_seconds:
             return False
         self.queries += 1
         return True
@@ -656,9 +666,16 @@ class SnapshotLeadRetrieval:
                for member in graph_members):
             result['graph_reason'] = 'artifact_or_source_unavailable'
         elif self.graph is not None and providers != 'lexical':
-            if self.budget.reserve():
+            selective = isinstance(self.graph, CompositeGraphProvider) and self.graph.selective
+            if selective or self.budget.reserve():
                 try:
-                    route = {'reserve_extra': self.budget.reserve} if isinstance(self.graph, CompositeGraphProvider) else {}
+                    route = {}
+                    if isinstance(self.graph, CompositeGraphProvider):
+                        def reserve_extra():
+                            return self.budget.reserve(keep=2 if self.graph.selective else 0)
+                        route['reserve_extra'] = reserve_extra
+                    if selective:
+                        route['reserve_primary'] = self.budget.reserve
                     observed = self.graph.query(symbol, kind=kind, side=side, path=path,
                                                 preferred_paths=self.changed, deadline=self.budget.deadline(), **route)
                     if getattr(observed, 'artifact_ids', ()):

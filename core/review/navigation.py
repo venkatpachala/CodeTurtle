@@ -295,7 +295,13 @@ def structural_lookup(tools, request, retrieval, deadline):
             seeds = anchored or changed_value_seeds(tree, name, changes[0], deadline=deadline)
             leads = [lead for lead in consumer_leads(tree, name, seeds, deadline=deadline)
                      if lead.symbol != name]
-            flow = trace_forward(index, origin, name, changes[0], deadline, attribute_leads=leads)
+            from core.review.repository_flow import trace_registration
+
+            flow = trace_registration(origin, name, leads, deadline)
+            if flow is None:
+                flow = trace_forward(index, origin, name, changes[0], deadline, attribute_leads=leads)
+            else:
+                resolution = 'stored_value_consumer_lead'
         if flow is not None:
             source, node, relationship = flow
             path, first, last = source.path, first_line(node), node.end_lineno
