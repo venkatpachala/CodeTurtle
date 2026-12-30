@@ -306,6 +306,8 @@ class SnapshotGraphProvider:
                 "definition_anchor_mismatch": len(mismatched_definition_sites),
             },
         }
+        if cbm:
+            self.availability[side]["index_coverage"] = raw.get("index_coverage", {})
         check_deadline(deadline)
         self._sides[side] = result
         return result
@@ -404,12 +406,17 @@ class CompositeGraphProvider:
 
         results, outcomes = [], []
         truncated = False
-        for index, (name, member) in enumerate(self.members.items()):
-            if index and not reserve_extra():
+        queried = 0
+        for name, member in self.members.items():
+            side_status = getattr(member, "availability", {}).get(kwargs["side"], {})
+            if side_status.get("status") == "degraded":
+                result = LeadResult("unavailable", side_status.get("code", "artifact_or_source_unavailable"))
+            elif queried and not reserve_extra():
                 result = LeadResult("unavailable", "shared_query_budget")
                 truncated = True
             else:
                 result = member.query(symbol, **kwargs)
+                queried += 1
             results.append(result)
             outcomes.append(dict(provider=name, status=result.status, reason=result.reason,
                                  artifact_id=result.artifact_id, leads=len(result.leads)))
@@ -644,7 +651,9 @@ class SnapshotLeadRetrieval:
             return result | {'error': 'invalid_query', 'status': 'denied'}
         leads = []
         queries_before = self.budget.queries
-        if getattr(self.graph, 'availability', {}).get(side, {}).get('status') == 'degraded':
+        graph_members = self.graph.members.values() if isinstance(self.graph, CompositeGraphProvider) else (self.graph,)
+        if all(getattr(member, 'availability', {}).get(side, {}).get('status') == 'degraded'
+               for member in graph_members):
             result['graph_reason'] = 'artifact_or_source_unavailable'
         elif self.graph is not None and providers != 'lexical':
             if self.budget.reserve():

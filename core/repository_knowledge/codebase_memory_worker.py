@@ -11,6 +11,9 @@ ROOT = "/input/project"
 CACHE = Path("/tmp/cache")
 MAX_NODES = 20_000
 MAX_EDGES = 50_000
+CONTROL_ROWS = {".codebase-memory/.semantic-input/" + name for name in (
+    "git-context-v1", "global-extension-config-v1", "project-extension-config-v1", "include-listing-v1",
+)}
 
 
 def check_isolation():
@@ -90,8 +93,12 @@ def main():
         raw = read_graph(db)
         if db.execute("PRAGMA user_version").fetchone() != (7,):
             raise ValueError("index format mismatch")
-        indexed = dict(db.execute("SELECT rel_path,sha256 FROM file_hashes WHERE project=? LIMIT 201",
-                                  ("input-project",)))
+        limit = 200 + len(CONTROL_ROWS)
+        rows = db.execute("SELECT rel_path,sha256 FROM file_hashes WHERE project=? LIMIT ?",
+                          ("input-project", limit + 1)).fetchall()
+        if len(rows) > limit:
+            raise ValueError("index inventory limit")
+        indexed = {path: signature for path, signature in rows if path not in CONTROL_ROWS}
         if any(expected.get(path) != signature for path, signature in indexed.items()):
             raise ValueError("index source mismatch")
     raw["failed_sources"] = sorted(expected.keys() - indexed.keys())
