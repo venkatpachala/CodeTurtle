@@ -964,6 +964,8 @@ def run_semantic(agent, bundle, tools):
                 execution_path = [hyp.symbol]
                 evidence_context = hyp.evidence_context
                 if ledger.get('consumer_delivery'):
+                    if ledger.get('registration_target'):
+                        execution_path.append(ledger['registration_target'])
                     execution_path.append(ledger['consumer_target'])
                     invariant = ledger.get('consumer_contract') or invariant
                 elif default_consumer is not None:

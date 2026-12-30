@@ -236,6 +236,24 @@ def receiver_anchors(tree, symbol, changed, requested, *, deadline=None):
                         key=lambda seed: (seed.anchor, seed.name)))
 
 
+def receiver_field_operation(tree, field, changed, line, deadline):
+    """Resolve a field query only at the authenticated write of that field."""
+    owner, _, attribute = field.rpartition('.')
+    definitions, _ = definitions_by_name(tree)
+    possible = []
+    for symbol in definitions:
+        check_deadline(deadline)
+        if symbol.rpartition('.')[0] != owner:
+            continue
+        function = _function(definitions, symbol)
+        if function is None or not function.lineno <= line <= function.end_lineno:
+            continue
+        anchored = receiver_anchors(tree, symbol, changed, line, deadline=deadline)
+        if len(anchored) == 1 and anchored[0].name == attribute:
+            possible.append((symbol, anchored))
+    return possible[0] if len(possible) == 1 else None
+
+
 def consumer_leads(tree, symbol, seeds, *, deadline=None):
     """Find distinct local or same-class operation windows on the seed's side.
 

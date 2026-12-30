@@ -265,10 +265,17 @@ def structural_lookup(tools, request, retrieval, deadline):
                   if (unit.get('path') if isinstance(unit, dict) else unit.path) == path]
         changes = [lines for lines in groups if request.line in lines]
         anchored = ()
-        if not changes and '.' in name:
-            from core.review.value_navigation import receiver_anchors
+        changed = set().union(*groups)
+        from core.review.value_navigation import receiver_anchors, receiver_field_operation
 
-            changed = set().union(*groups)
+        if '.' in name and not origin.syntax.definitions[0].get(name):
+            found = receiver_field_operation(tree, name, changed, request.line, deadline)
+            if found is not None:
+                operation, anchored = found
+                meta.update(requested_symbol=name, anchor_resolution='exact_receiver_field_write',
+                            requested_line=request.line, source_seed=asdict(anchored[0]))
+                changes, name = [changed], operation
+        if not changes and '.' in name:
             anchored = receiver_anchors(tree, name, changed, request.line, deadline=deadline)
             if len(anchored) == 1:
                 changes = [changed]

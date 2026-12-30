@@ -29,10 +29,10 @@ def review_config() -> dict:
                    if k.startswith("retrieval_") or k in ("analysis_workers", "graphify_refresh_cache")})
     from core.repository_knowledge.retrieval_profile import retrieval_mode
     profile = retrieval_mode(settings)
-    if profile in {'graph_assisted', 'graphify_codebase_memory'} and settings.graphify_snapshot_artifact_dir:
+    if profile in {'graph_assisted', 'graphify_codebase_memory', 'selective_graph'} and settings.graphify_snapshot_artifact_dir:
         config['snapshot_graph'] = {'profile':'optional-graphify-leads-v1',
                                     'artifact_root_hash':digest(str(Path(settings.graphify_snapshot_artifact_dir).expanduser().resolve()))}
-    if profile in {'codebase_memory', 'graphify_codebase_memory'} and settings.codebase_memory_artifact_dir:
+    if profile in {'codebase_memory', 'graphify_codebase_memory', 'selective_graph'} and settings.codebase_memory_artifact_dir:
         config['snapshot_codebase_memory'] = {'profile': 'optional-codebase-memory-calls-v1',
             'artifact_root_hash': digest(str(Path(settings.codebase_memory_artifact_dir).expanduser().resolve()))}
     return config

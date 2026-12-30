@@ -391,6 +391,7 @@ class CompositeGraphProvider:
     def __init__(self, members, *, selective=False):
         self.members = members
         self.selective = selective
+        self._raw_cache = {}
 
     @property
     def availability(self):
@@ -398,6 +399,7 @@ class CompositeGraphProvider:
                 for side, record in member.availability.items()}
 
     def prepare(self, deadline, *, budget=None, refresh_graphify=False):
+        self._raw_cache.clear()
         for name, member in self.members.items():
             member.prepare(deadline, refresh=name == "graphify" and refresh_graphify,
                            workers=1, budget=budget)
@@ -416,20 +418,41 @@ class CompositeGraphProvider:
                 outcomes.append(dict(provider=name, status="skipped", reason="selective_routing",
                                      artifact_id="", leads=0))
                 continue
-            if side_status.get("status") == "degraded":
+            cache_key = None
+            if self.selective and side_status.get("status") == "loaded" and side_status.get("artifact_id"):
+                cache_key = (name, side_status["artifact_id"], kwargs["side"], symbol,
+                             kwargs.get("kind"), kwargs.get("path"), tuple(kwargs.get("preferred_paths", ())))
+            if (self.selective and kwargs.get("deadline") is not None
+                    and time.monotonic() >= kwargs["deadline"]):
+                outcomes.append(dict(provider=name, status="unavailable", reason="retrieval_deadline",
+                                     artifact_id="", leads=0))
+                truncated = True
+                break
+            cached = self._raw_cache.get(cache_key)
+            if cached is not None:
+                result = cached
+            elif side_status.get("status") == "degraded":
                 result = LeadResult("unavailable", side_status.get("code", "artifact_or_source_unavailable"))
-            elif (queried or (self.selective and name == "codebase_memory")) and not reserve_extra():
-                result = LeadResult("unavailable", "shared_query_budget")
-                truncated = True
-            elif self.selective and name == "graphify" and reserve_primary and not reserve_primary():
-                result = LeadResult("unavailable", "shared_query_budget")
-                truncated = True
             else:
-                result = member.query(symbol, **kwargs)
-                queried += 1
+                reservation = None
+                if self.selective:
+                    reservation = reserve_primary if name == "graphify" else reserve_extra
+                elif queried:
+                    reservation = reserve_extra
+                if reservation is not None and not reservation():
+                    result = LeadResult("unavailable", "shared_query_budget")
+                    truncated = True
+                else:
+                    result = member.query(symbol, **kwargs)
+                    queried += 1
+                    if (cache_key is not None and len(self._raw_cache) < 128
+                            and result.status == "partial" and result.artifact_id == side_status["artifact_id"]):
+                        self._raw_cache[cache_key] = result
             results.append(result)
             outcomes.append(dict(provider=name, status=result.status, reason=result.reason,
                                  artifact_id=result.artifact_id, leads=len(result.leads)))
+            if self.selective:
+                outcomes[-1]["raw_cache_hit"] = cached is not None
         identities = tuple(dict.fromkeys(r.artifact_id for r in results if r.artifact_id))
         rows = [row for pair in zip_longest(*(r.leads for r in results)) for row in pair if row]
         limitations = list(dict.fromkeys(value for r in results for value in r.limitations))

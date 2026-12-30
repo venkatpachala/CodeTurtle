@@ -356,11 +356,24 @@ def trace_registration(origin, name, leads, deadline):
             return None
         methods[symbol] = (operation, receiver, rows)
 
+    if name not in methods:
+        return None
     for lead in leads:
         if lead.seed.kind != 'receiver_attribute' or lead.symbol not in methods:
             continue
+        producer, producer_receiver, _ = methods[name]
+        origin_line = lead.seed.via_line or lead.seed.source_end_line
+        overwritten = any(
+            isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign))
+            and stmt.lineno > origin_line
+            and any(_attribute(target, producer_receiver) and target.attr == lead.seed.name
+                    for target in (stmt.targets if isinstance(stmt, ast.Assign) else (stmt.target,)))
+            for stmt in producer.body
+        )
+        if overwritten:
+            continue
         operation, receiver, _ = methods[lead.symbol]
-        for statement in operation.body:
+        for statement in _direct_body(operation):
             if not (isinstance(statement, ast.Assign) and len(statement.targets) == 1
                     and _attribute(statement.value, receiver) and statement.value.attr == lead.seed.name):
                 continue

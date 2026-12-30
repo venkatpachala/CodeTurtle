@@ -471,8 +471,14 @@ def inspect_consumer_delivery(row, tools, package):
     view = tools.evidence_view
     path = next(o['path'] for o in row['obligations'] if o['role'] == 'consumer_source')
     sources = [o for o in authenticated_sources(tools, path) if o.status == 'success' and o.scope == 'file']
-    contracts = {}
-    declarations = {}
+    from core.intelligence.receiver_provenance import registration_call
+
+    contracts, declarations, registrations = {}, {}, {}
+    obligation = next(o for o in row['obligations'] if o['role'] == 'consumer_source')
+    row.pop('consumer_delivery', None)
+    row.pop('registration_target', None)
+    row.pop('consumer_contract', None)
+    obligation.update(status='unresolved', observation_refs=[], reason='exact_downstream_source_must_be_delivered')
     for side in ('base', 'head'):
         whole = [o for o in sources if o.revision_side == side]
         if len(whole) != 1:
@@ -481,30 +487,55 @@ def inspect_consumer_delivery(row, tools, package):
             tree = ast.parse(whole[0].text)
             definitions, _ = definitions_by_name(tree)
             matches = definitions.get(target, ())
-            owner = definitions.get(target.rpartition('.')[0], ())
+            owner_name = target.rpartition('.')[0]
+            owner = definitions.get(owner_name, ())
             if len(matches) != 1 or not isinstance(matches[0], ast.FunctionDef) or len(owner) != 1:
                 return
             node = matches[0]
             declarations[side] = (node.lineno, node.end_lineno)
             contracts[side] = ast.get_docstring(owner[0]) or ''
+            name = registration_call(node)
+            if name is not None:
+                symbol = owner_name + '.' + name
+                helpers = definitions.get(symbol, ())
+                if len(helpers) != 1 or not isinstance(helpers[0], ast.FunctionDef):
+                    return
+                registrations[side] = (symbol, helpers[0].lineno, helpers[0].end_lineno)
         except (SyntaxError, ValueError, RecursionError, TypeError):
             return
     candidates = list(package.get('context_observations', ()))
     candidates.extend(entry['result']['observation'] for entry in package.get('source_results', ())
                       if entry.get('result', {}).get('observation'))
-    first, last = declarations['head']
-    for raw in candidates:
-        obs = view.observations.get(raw.get('id'))
-        if (obs and obs.model_dump(mode='json') == raw and obs.path == path and obs.revision_side == 'head'
-                and obs.start_line <= first <= last <= obs.end_line and view.authenticate(obs, (path,))):
-            obligation = next(o for o in row['obligations'] if o['role'] == 'consumer_source')
-            obligation.update(status='satisfied', observation_refs=[obs.id], reason='exact_current_request_source')
-            row['consumer_delivery'] = {'observation_id': obs.id, 'range': [first, last],
-                                        'runtime_dispatch': 'unestablished'}
-            if contracts['base'] == contracts['head']:
-                row['consumer_contract'] = contracts['head']
-            return
 
+    def delivered(side, first, last):
+        for raw in candidates:
+            obs = view.observations.get(raw.get('id'))
+            if (obs and obs.model_dump(mode='json') == raw and obs.path == path and obs.revision_side == side
+                    and obs.start_line <= first <= last <= obs.end_line and view.authenticate(obs, (path,))):
+                return obs.id
+        return None
+
+    first, last = declarations['head']
+    consumer = delivered('head', first, last)
+    if consumer is None:
+        return
+    refs = [consumer]
+    if registrations:
+        if (set(registrations) != {'head', 'base'}
+                or registrations['head'][0] != registrations['base'][0]):
+            return
+        for side in ('base', 'head'):
+            refs.extend([delivered(side, *registrations[side][1:]), delivered(side, *declarations[side])])
+        if None in refs:
+            obligation['reason'] = 'paired_registration_and_consumer_source_not_delivered'
+            return
+        row['registration_target'] = registrations['head'][0]
+    obligation.update(status='satisfied', observation_refs=list(dict.fromkeys(refs)),
+                      reason='exact_current_request_source')
+    row['consumer_delivery'] = {'observation_id': consumer, 'range': [first, last],
+                                'runtime_dispatch': 'unestablished'}
+    if contracts['base'] == contracts['head']:
+        row['consumer_contract'] = contracts['head']
 
 
 def inspect_default_delivery(row, tools, hyp, lead, package):

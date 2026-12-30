@@ -71,10 +71,10 @@ def verify_constructor_consumer(candidate, observations):
     owner, separator, member = candidate.symbol.partition('.')
     path = tuple(candidate.execution_path)
     if (not separator or member != '__init__' or not owner.isidentifier()
-            or len(path) != 2 or path[0] != candidate.symbol
-            or not path[1].startswith(owner + '.')):
+            or len(path) not in {2, 3} or path[0] != candidate.symbol
+            or not path[-1].startswith(owner + '.')):
         return None
-    consumer = path[1][len(owner) + 1:]
+    consumer = path[-1][len(owner) + 1:]
     if not consumer.isidentifier() or consumer.startswith('__'):
         return None
     try:
@@ -111,19 +111,21 @@ def verify_constructor_consumer(candidate, observations):
         if (candidate.start_line != new_assignment.lineno
                 or candidate.existing_code != _code(pair['head'], new_assignment)):
             return None
-        arguments = new_consumer.args.posonlyargs + new_consumer.args.args
-        if not arguments:
-            return None
-        receiver = arguments[0].arg
-        if not any(isinstance(node, ast.Attribute) and node.attr == attribute
-                   and isinstance(node.value, ast.Name) and node.value.id == receiver
-                   and isinstance(node.ctx, ast.Load) for node in ast.walk(new_consumer)):
-            return None
+        if len(path) == 2:
+            arguments = new_consumer.args.posonlyargs + new_consumer.args.args
+            if not arguments:
+                return None
+            receiver = arguments[0].arg
+            if not any(isinstance(node, ast.Attribute) and node.attr == attribute
+                       and isinstance(node.value, ast.Name) and node.value.id == receiver
+                       and isinstance(node.ctx, ast.Load) for node in ast.walk(new_consumer)):
+                return None
         requirement = f'Compatibility contract: {candidate.violating_condition} returns {candidate.expected}.'
         if (candidate.invariant != requirement or ast.get_docstring(old_class) != requirement
                 or ast.get_docstring(new_class) != requirement):
             return None
-        facts = method_comparison(tuple(pair.values()), candidate.file, path[1], candidate.violating_condition)
+        facts = method_comparison(tuple(pair.values()), candidate.file, path[-1], candidate.violating_condition,
+                                  allow_registration=len(path) == 3)
         if facts['status'] != 'evaluated':
             return None
         base, head = facts['base'], facts['head']
@@ -131,16 +133,30 @@ def verify_constructor_consumer(candidate, observations):
                 or head['outcome'] != {'kind': 'return_value', 'value': candidate.actual}
                 or base['outcome'] == head['outcome']):
             return None
+        register = {}
+        if len(path) == 3:
+            for side, cls in (('base', old_class), ('head', new_class)):
+                fact = facts[side]['registration']
+                if (not fact or fact['field'] != attribute
+                        or path[1] != f"{owner}.{fact['symbol']}"):
+                    return None
+                register[side], = [node for node in cls.body
+                                   if isinstance(node, ast.FunctionDef) and node.name == fact['symbol']]
+            if _code(pair['base'], register['base']) != _code(pair['head'], register['head']):
+                return None
+        elif any(facts[side]['registration'] is not None for side in ('base', 'head')):
+            return None
         citations = []
         for side, assignment, operation in (('base', old_assignment, old_consumer),
                                              ('head', new_assignment, new_consumer)):
             observation = pair[side]
-            for node in (assignment, operation):
+            for node in (assignment, *([register[side]] if register else []), operation):
                 citations.append(SourceCitation(observation_id=observation.id, start_line=node.lineno,
                     end_line=node.end_lineno, quote=_code(observation, node)))
         return FindingDecision(verdict='supported', checked_trigger=candidate.violating_condition,
             rationale='An unchanged authenticated compatibility contract and unchanged consumer independently establish the consequence of one changed constructor assignment.',
-            path_analysis='Fresh no-argument receiver, one differing literal attribute origin, unchanged consumer, and bounded selected-path replay; no target execution.',
+            path_analysis=('Fresh receiver, explicit same-instance registration into an empty built-in dictionary, and bounded selected-path replay.' if register else
+                           'Fresh receiver, one differing literal attribute origin, and bounded selected-path replay.'),
             supporting_citations=tuple(citations), counter_citations=(), missing_evidence=())
     except (ValueError, TypeError, SyntaxError, AttributeError, RecursionError):
         return None

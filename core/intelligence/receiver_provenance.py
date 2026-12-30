@@ -34,7 +34,57 @@ def _trigger(trigger, symbol):
     return call, trigger, proposed_state
 
 
-def resolve_receiver(observation, symbol, trigger):
+def registration_call(consumer):
+    """Recognize one direct no-argument call before the consumer reads state."""
+    args = consumer.args
+    parameters = args.posonlyargs + args.args
+    if not parameters or not consumer.body or not isinstance(consumer.body[0], ast.Expr):
+        return None
+    call = consumer.body[0].value
+    if (isinstance(call, ast.Call) and not call.args and not call.keywords
+            and isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name)
+            and call.func.value.id == parameters[0].arg and not call.func.attr.startswith('__')):
+        return call.func.attr
+    return None
+
+
+def _register_literal(methods, selected, state):
+    """Evaluate a single exact dictionary write without invoking target code."""
+    name = registration_call(selected)
+    if name is None:
+        return None
+    matches = [node for node in methods if node.name == name]
+    if len(matches) != 1 or matches[0] is selected or name in state:
+        raise ValueError('ambiguous registration method')
+    registration = matches[0]
+    args = registration.args
+    if (len(args.args) != 1 or args.posonlyargs or args.kwonlyargs
+            or args.vararg or args.kwarg or args.defaults or len(registration.body) != 1):
+        raise ValueError('unsupported registration shape')
+    statement = registration.body[0]
+    if not isinstance(statement, ast.Assign) or len(statement.targets) != 1:
+        raise ValueError('registration must be one assignment')
+    target = statement.targets[0]
+    receiver = args.args[0].arg
+
+    def field(node):
+        if (not isinstance(node, ast.Attribute) or not isinstance(node.value, ast.Name)
+                or node.value.id != receiver or node.attr not in state or node.attr.startswith('__')):
+            raise ValueError('registration requires fresh receiver fields')
+        return node.attr
+
+    if (not isinstance(target, ast.Subscript) or not isinstance(target.slice, ast.Constant)
+            or type(target.slice.value) is not str):
+        raise ValueError('registration requires a literal key')
+    container, value = field(target.value), field(statement.value)
+    if type(state[container]) is not dict or state[container] or type(state[value]) not in {bool, int, str, type(None)}:
+        raise ValueError('registration requires an empty built-in dict and a scalar')
+    state[container][target.slice.value] = state[value]
+    return dict(symbol=name, range=[registration.lineno, registration.end_lineno],
+                field=value, container=container, key=target.slice.value)
+
+
+def resolve_receiver(observation, symbol, trigger, *, allow_registration=False):
     """A static relationship for a fresh no-argument object, never arbitrary state."""
     if observation.status != 'success' or observation.scope != 'file':
         raise ValueError('complete directional source required')
@@ -105,7 +155,14 @@ def resolve_receiver(observation, symbol, trigger):
                 raise ValueError('runtime state mutation')
     selected = select_callable(source, symbol)
     binding = bind_invocation(selected, call)
-    path = analyze_path(selected.node, binding.values, receiver_name=binding.receiver, receiver_state=state)
+    from copy import copy
+
+    operation = selected.node
+    registration = _register_literal(methods, operation, state) if allow_registration else None
+    if registration is not None:
+        operation = copy(operation)
+        operation.body = operation.body[1:]
+    path = analyze_path(operation, binding.values, receiver_name=binding.receiver, receiver_state=state)
     if path['status'] != 'evaluated':
         raise ValueError(path['reason'])
     from core.intelligence.api_compatibility import declares_intentional_break
@@ -116,17 +173,18 @@ def resolve_receiver(observation, symbol, trigger):
             'constructor_range': [init.lineno, init.end_lineno], 'attribute_origins': origins,
             'receiver_state': state, 'operation_range': [selected.node.lineno, selected.node.end_lineno],
             'outcome': path['outcome'], 'trace': path['trace'], 'trigger': raw_trigger,
+            'registration': registration,
             'contract': ast.get_docstring(owner) or '',
             'intentional_break': declares_intentional_break(selected.node), 'remaining_uncertainty': []}
 
 
-def method_comparison(observations, path, symbol, trigger):
+def method_comparison(observations, path, symbol, trigger, *, allow_registration=False):
     try:
         pair = {side: next(o for o in observations if o.path == path and o.revision_side == side)
                 for side in ('base', 'head')}
         if pair['base'].snapshot_id != pair['head'].snapshot_id:
             raise ValueError('source snapshot mismatch')
-        return {'status': 'evaluated', **{side: resolve_receiver(pair[side], symbol, trigger)
+        return {'status': 'evaluated', **{side: resolve_receiver(pair[side], symbol, trigger, allow_registration=allow_registration)
                                         for side in ('base', 'head')}}
     except (ValueError, SyntaxError, TypeError, StopIteration, RecursionError, BindingUnsupported):
         return {'status': 'unsupported', 'reason': 'receiver_provenance_unestablished'}
