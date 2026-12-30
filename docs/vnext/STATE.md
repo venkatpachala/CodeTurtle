@@ -1,3 +1,7 @@
+# RI-10 experimental Codebase Memory MCP — 2026-12-30
+
+Production qualification remains PARTIAL. The isolated opt-in CALLS adapter at `a7b35e0` passed 2,071 tests, 21 existing skips and seven installed-wheel checks. A four-profile, six-case disconnected replay delivered identical annotated coverage across profiles. In the paired Click replay, Codebase Memory alone matched Graphify coverage. Running both providers returned more leads but lost three Click B witness lines. Retain native Python and Graphify in production. No paid inference, target execution or publication. [Engineering record](tasks/20261230-ri10-codebase-memory.md)
+
 # RI-10 investigation context — 2026-12-30
 
 Offline qualification remains partial. Implementation 44ff736 passed 2,066 tests with 21 prior skips and seven wheel checks. Disconnected Click follow-ups delivered additional evidence. Both scripted investigations remained unresolved. Strict Dask graph preparation timed out. No new native inference or preview approval. [Engineering record](tasks/20261230-ri10.md)
