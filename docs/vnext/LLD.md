@@ -1,3 +1,7 @@
+# RI-10 investigation context — 2026-12-30
+
+DiscoveryMemory remembers delivered observation identities and revalidates paired producers against EvidenceView. ReviewBudget.packet_plan supplies a soft target and hard remaining cap. pack_request_context protects pending answers and opposing evidence. Atomic admission and prompt-bound delivery receipts remain separate controls. [Engineering record](tasks/20261230-ri10.md)
+
 # RI-9B operational repair — 2026-12-29
 
 ReviewRuntime.run(require_graph=True) uses retrieval_profile.graph_deadline once for both revisions. With 30 active seconds remaining the pair shares a 7.5-second monotonic deadline. Graph preparation sums independent worker time and charges nested work once. SnapshotGraphStore validates the input projection, provider, implementation, cache ownership and nested schema. Git waits inherit the remaining projection time. SnapshotGraphProvider retains per-side diagnostics and the indexed artifact. Missing prerequisites return GRAPH_TREATMENT_UNAVAILABLE with comparison and diff identity. TrustedBrokerTransport binds a pre-dispatch denial to a fresh attempt, run, case, payload digest and no-reservation state. The gateway cancels further calls, and semantic discovery and proof preserve the terminal reason. [Engineering record](tasks/20261229-ri9b-operational-repair.md)

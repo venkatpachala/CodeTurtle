@@ -4,6 +4,8 @@ CodeTurtle is an experimental developer preview for evidence-driven Python code 
 
 The main workflow is report-only. Static review makes no model requests and does not execute target code. Model-assisted review requires an explicit opt-in and configured provider admission. Publication and behavioral execution remain separate, guarded operations.
 
+Model-assisted investigations can carry authenticated constructor evidence into a later consumer review and prioritize pending source answers within the remaining prompt budget. Partial source is a navigation aid. [Offline results and limits](docs/vnext/tasks/20261230-ri10.md)
+
 ## Install
 
 Use Python 3.11 or later and Git. The qualified Graphify extraction profile uses Python 3.12 on Linux with the qualified Bubblewrap 0.11.1 controls.

@@ -1,3 +1,7 @@
+# RI-10 investigation context — 2026-12-30
+
+Offline qualification remains partial. Implementation 44ff736 passed 2,066 tests with 21 prior skips and seven wheel checks. Disconnected Click follow-ups delivered additional evidence. Both scripted investigations remained unresolved. Strict Dask graph preparation timed out. No new native inference or preview approval. [Engineering record](tasks/20261230-ri10.md)
+
 # RI-9B operational repair — 2026-12-29
 
 The original native attempt at 97238dc remains blocked before generation. Reproductions establish a nested deadline defect and multiple possible timeout stages. The original failing substage remains unknown. Frozen repair ri9b-repair-reviewer-51c022c passed 2,005 tests with 21 documented skips and seven wheel checks. Both sides loaded in 30/30 ephemeral, 10/10 cold persistent and 10/10 warm read-only Click A pairs. Strict disconnected Click A and B preserved 71/146 and 25/25 lines. Forced HEAD failure stopped before scheduling. Host and proof refusals released only confirmed unsent reservations. Zero paid requests. New native execution remains separately gated. [Engineering record](tasks/20261229-ri9b-operational-repair.md)

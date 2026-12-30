@@ -1,3 +1,7 @@
+# RI-10 investigation context — 2026-12-30
+
+Measure strict graph indexing deadlines on larger exposed repositories. Separately gate a native Click evaluation on the frozen implementation. Score complete trigger recovery and actionable verified output before considering a broader preview. Keep the reserve sealed. [Engineering record](tasks/20261230-ri10.md)
+
 # RI-9B operational repair — 2026-12-29
 
 Offline graph preparation, strict admission and refusal controls passed on the frozen RI-9B repair. The next decision is a separately authorized, serial native Click pair with fresh financial preflight and an independently qualified host transport. Preserve the original operational failure and keep the reserve sealed. No public rollout or analytical effectiveness claim follows. [Engineering record](tasks/20261229-ri9b-operational-repair.md)

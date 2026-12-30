@@ -1,3 +1,7 @@
+# RI-10 investigation context — 2026-12-30
+
+Bundle-local discovery memory links authenticated changed operations to later consumer proofs. Shared budget advice guides compact packing. A partial producer window can guide a source request. Only independently supported claims can become verified findings. [Engineering record](tasks/20261230-ri10.md)
+
 # RI-9B operational repair — 2026-12-29
 
 Strict combined evaluation authenticates the indexed BASE and HEAD graph artifacts before any semantic work. Both are retained through the review. A failed prerequisite is an operationally unassessed review. Ordinary report-only mode retains explicit degraded fallback. Only a trusted, request-bound broker acknowledgement can confirm an unsent reservation after socket handoff. The host journal remains authoritative for external spend. [Engineering record](tasks/20261229-ri9b-operational-repair.md)
