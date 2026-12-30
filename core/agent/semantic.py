@@ -801,7 +801,7 @@ def run_semantic(agent, bundle, tools):
             def proof_json(payload):
                 return json.dumps(payload, separators=(',', ':') if compact_json else None)
 
-            def pack_proof(payload, stage="semantic_proof"):
+            def pack_proof(payload, stage="semantic_proof", *, pending_id=None):
                 from core.review.context_selection import pack_request_context
 
                 proposed = packet_plan("investigation")
@@ -813,12 +813,12 @@ def run_semantic(agent, bundle, tools):
                     overflow = min(proposed.remaining, overflow)
                 if adaptive and payload.get('investigation', {}).get('evidence_admission', {}).get('admitted'):
                     from core.review.proof_context import followup_context
-                    if payload.get('producer_windows') or 'source_turns_remaining' in payload:
+                    if payload.get('producer_windows') or 'source_turns_remaining' in payload or getattr(tools, 'optional_contract_ids', ()):
                         payload = followup_context(payload)
                 return pack_request_context(payload, instruction=proof_instruction, tools=tools, stage=stage,
                     limit=limit, compact_json=compact_json, overflow_limit=overflow,
                     optional_limit=proposed.target if proposed else None,
-                    pending_id=followup['id'] if 'source_turns_remaining' in payload else None)
+                    pending_id=pending_id)
 
             decomposed = None
             proof_state = package
@@ -877,7 +877,8 @@ def run_semantic(agent, bundle, tools):
                     iteration['termination'] = action['reason'] or 'no_productive_action'
                     break
                 package = pack_proof({**proof_state, 'source_results': proof_history(unit_id, hyp.id),
-                                      'source_turns_remaining': max(0, proof_limit - len(record['attempts']) - 1)})
+                                      'source_turns_remaining': max(0, proof_limit - len(record['attempts']) - 1)},
+                                     pending_id=followup['id'])
                 prompt = proof_instruction + '\nPACKAGE\n' + proof_json(package)
                 if not navigation_feedback_in_prompt(prompt, followup):
                     iteration['termination'] = 'requested_source_omitted'

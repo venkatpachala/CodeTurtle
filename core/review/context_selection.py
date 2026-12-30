@@ -1000,10 +1000,7 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
     # the number or length of omitted items; the full ledger stays external.
     package['context_omissions']={'present':bool(package.get('context_omissions',{}).get('present')),
                                   'details':'context_packing'}
-    # Keep the existing selection order and admission sizes. Spending
-    # whitespace savings earlier can replace a small direct dependency
-    # with a larger competing lookup before we consider documentation.
-    separators = None
+    separators = (",", ":") if compact_json else None
     def size(candidate):
         return len(instruction + '\nPACKAGE\n' + json.dumps(candidate, separators=separators))
     def omit(field,index,value,reason,required=False):
@@ -1030,8 +1027,6 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             else:omit('changed_source',index,obs,'unauthenticated_changed_operation',True)
         package['changed_source']=authenticated
     windows = package.pop('producer_windows', [])
-    if compact_json:
-        separators = (',', ':')
     mandatory_characters = size(package)
     if limit < mandatory_characters <= (overflow_limit or limit):
         # Borrow only enough for the required packet. Optional context cannot
@@ -1062,7 +1057,16 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
         limit = max(size(package), min(optional_limit, limit))
     accepted_navigation = []
     contextual_documents = []
-    for index, entry in reversed(list(enumerate(navigation))):
+    def priority(indexed):
+        index, entry = indexed
+        if pending_id and entry.get('id') == pending_id:
+            return 0, -index
+        if (stage.startswith('semantic_proof') and entry.get('request', {}).get('tool') == 'find_value_consumers'
+                and entry.get('result', {}).get('status') == 'captured'):
+            return 1, -index
+        return 2, -index
+
+    for index, entry in sorted(enumerate(navigation), key=priority):
         if tools is not None and getattr(tools,'navigation_packets',{}).get(entry.get('id'))!=json.dumps(entry,sort_keys=True):
             omit('source_results',index,entry,'unauthenticated_navigation_result',True)
             continue
@@ -1095,10 +1099,8 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             contextual = entry.get('request', {}).get('tool') == 'find_value_consumers'
             omit('source_results',index,entry,'navigation_request_omission',not contextual)
     if accepted_navigation:
-        package['source_results'] = [entry for _, entry in reversed(accepted_navigation)]
-    if optional_limit is not None:
-        limit = max(size(package), min(optional_limit, limit))
-    if windows or pending_id:
+        package['source_results'] = [entry for _, entry in sorted(accepted_navigation)]
+    if contextual_documents:
         # Protect original authority ahead of optional history. A compact
         # source lead never counts as delivery of a navigation envelope.
         for index, entry in list(contextual_documents):
@@ -1114,6 +1116,10 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
                     seen.add(obs.id)
                     contextual_documents.remove((index, entry))
                     omit('source_results', index, entry, 'navigation_metadata_omitted_source_retained')
+    if windows and package.get('producer_windows'):
+        # Both sides and the current answer are already present. Don't top
+        # this packet up with unrelated history at the expense of a later read.
+        limit = size(package)
     metadata_packets=[]
     admitted_roles = []
     for index,row in sorted(enumerate(rows),key=lambda item:not bool(item[1].get('observation_refs') or item[1].get('observations'))):
@@ -1200,8 +1206,6 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             seen.add(observation['id'])
         else:
             omit('context_observations', index, observation, 'supplementary_source_request_omission', True)
-    if compact_json:
-        separators = (',', ':')
     for index, entry in contextual_documents:
         observation_id = entry['result'].get('observation', {}).get('id')
         if observation_id in seen:
