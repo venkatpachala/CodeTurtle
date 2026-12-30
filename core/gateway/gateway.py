@@ -102,7 +102,7 @@ class AIGateway:
         from config import settings
         backend = str(settings.llm_backend).lower()
         if backend not in {"ollama", "openai"}:
-            raise ValueError(f"Unsupported LLM backend: {backend}")
+            raise ValueError("Unsupported LLM backend. Choose ollama or openai.")
         if backend == "openai":
             import os
             from config import settings
@@ -111,7 +111,7 @@ class AIGateway:
                 entry.update(provider="openai", model=model)
 
     def _get_provider(self, capability: str):
-        config = self.model_registry.get(capability, {"provider": self.default_provider})
+        config = self.model_registry.get(capability, self.model_registry["default"])
         return _load_provider(config["provider"]), config["model"]
 
     def assess_budget(

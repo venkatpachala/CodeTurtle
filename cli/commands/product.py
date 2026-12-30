@@ -37,8 +37,12 @@ def config_validate():
 @models_app.command('list')
 def models_list():
     """List models from the configured Ollama server."""
-    from cli.commands.wizard import list_ollama_models
-    typer.echo(json.dumps({'models': list_ollama_models()}))
+    from core.gateway.providers.ollama_provider import list_models
+    try:
+        typer.echo(json.dumps({'models': list_models()}))
+    except (RuntimeError, ValueError):
+        typer.echo('Ollama unavailable. Start ollama serve and check OLLAMA_BASE_URL.', err=True)
+        raise typer.Exit(3)
 
 
 def review(
@@ -85,12 +89,21 @@ def review(
     if working_tree or staged:
         from core.input.local_changes import capture
         base, head = capture(repo, staged=staged)
+    import os
+    previous_model_env = os.environ.get('OPENAI_MODEL')
+    previous_local = getattr(settings, 'ollama_local_only', False)
     previous = settings.llm_backend, settings.openai_model, settings.ollama_model
     try:
         if provider != 'static':
             settings.llm_backend = provider
+            settings.ollama_local_only = local_only or previous_local
             if model:
                 setattr(settings, provider + '_model', model)
+                if provider == 'openai':
+                    os.environ['OPENAI_MODEL'] = model
+        if provider == 'ollama':
+            from core.gateway.providers.ollama_provider import endpoint
+            endpoint()
         if provider == 'openai':
             cap = int(max_cost * 1_000_000_000)
             install_ledger(SpendLedger(limit_nano=cap, lanes={settings.openai_spend_lane: cap}, allow_estimates=True))
@@ -112,6 +125,11 @@ def review(
         raise typer.Exit(3)
     finally:
         settings.llm_backend, settings.openai_model, settings.ollama_model = previous
+        settings.ollama_local_only = previous_local
+        if previous_model_env is None:
+            os.environ.pop('OPENAI_MODEL', None)
+        else:
+            os.environ['OPENAI_MODEL'] = previous_model_env
 
 
 def demo(output: Path = Path('demo-review.md'), control: bool = False):

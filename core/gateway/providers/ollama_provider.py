@@ -1,7 +1,12 @@
 from dataclasses import asdict, dataclass
 import hashlib
+from ipaddress import ip_address
 import json
+from urllib.parse import urlsplit, urlunsplit
+
+import httpx
 from langchain_ollama import ChatOllama
+from langsmith import tracing_context
 from ollama._types import ChatRequest
 from ollama._client import _copy_messages, _copy_tools
 from pydantic import BaseModel
@@ -9,6 +14,62 @@ from config import settings
 from core.review.diagnostics import emit
 from core.gateway.request import PreparedRequest, admit_tokens
 from core.review.budget import BudgetExceeded
+
+
+def endpoint(*, local_only=None):
+    """Validate the configured origin without contacting it."""
+    local_only = settings.ollama_local_only if local_only is None else local_only
+    configured = settings.ollama_base_url
+    if not configured or any(char.isspace() or ord(char) < 32 or char == chr(92) for char in configured):
+        raise ValueError("Set OLLAMA_BASE_URL to an HTTP or HTTPS Ollama origin.")
+    try:
+        parsed = urlsplit(configured)
+        host, port = parsed.hostname, parsed.port
+        if (parsed.scheme not in {"http", "https"} or not host or parsed.username is not None
+                or parsed.password is not None or parsed.query or parsed.fragment
+                or parsed.path not in {"", "/"}):
+            raise ValueError
+    except ValueError:
+        raise ValueError("Set OLLAMA_BASE_URL to an HTTP or HTTPS Ollama origin.") from None
+    if local_only:
+        # Resolve the standard alias ourselves so DNS cannot change its address.
+        if host == "localhost":
+            parsed = parsed._replace(netloc=f"127.0.0.1:{port}" if port is not None else "127.0.0.1")
+        else:
+            try:
+                if not ip_address(host).is_loopback:
+                    raise ValueError
+            except ValueError:
+                raise ValueError("Local-only Ollama requires localhost or a loopback IP address.") from None
+    return urlunsplit(parsed._replace(path=""))
+
+
+def list_models(*, timeout=5.0):
+    """Read the configured Ollama inventory without shelling out or generating."""
+    url = endpoint() + "/api/tags"
+    try:
+        with httpx.Client(follow_redirects=False, trust_env=False, timeout=timeout) as client:
+            with client.stream("GET", url) as response:
+                response.raise_for_status()
+                body = bytearray()
+                for chunk in response.iter_bytes():
+                    body.extend(chunk)
+                    if len(body) > 1_048_576:
+                        raise ValueError
+        rows = json.loads(body)["models"]
+        if not isinstance(rows, list):
+            raise ValueError
+        models = []
+        for row in rows:
+            name = row.get("name") or row.get("model") if isinstance(row, dict) else None
+            if not isinstance(name, str) or not name.strip() or len(name) > 256:
+                raise ValueError
+            models.append(name)
+        return sorted(set(models))
+    except httpx.HTTPError:
+        raise RuntimeError("Ollama inventory is unavailable. Check OLLAMA_BASE_URL and start Ollama.") from None
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise RuntimeError("Ollama returned an invalid model inventory.") from None
 
 
 def _usage(response) -> dict:
@@ -46,13 +107,25 @@ class PreparedCall:
 
 
 def prepare(prompt, temperature=0.2, max_tokens=1500, model='qwen2.5-coder:7b', response_schema=None, *, token_identity=None):
+    base_url = endpoint()
+    if settings.ollama_local_only and (
+        model.endswith("-cloud") or model.endswith(":cloud") or model.startswith("ollama.com/")
+    ):
+        raise ValueError("Local-only Ollama requires a locally installed model.")
+    client_options = {"timeout": 120.0, "trust_env": False, "follow_redirects": False}
+    if settings.ollama_local_only:
+        # The Ollama SDK supplies its environment key if Authorization is absent.
+        client_options["headers"] = {"Authorization": "None"}
     llm=ChatOllama(model=model,temperature=temperature,num_predict=max_tokens,
         num_ctx=settings.ollama_context_tokens,
         format=response_schema.model_json_schema() if response_schema is not None else None,
-        base_url=settings.ollama_base_url,client_kwargs={'timeout':120.0})
+        base_url=base_url,client_kwargs=client_options)
+    if settings.ollama_local_only:
+        llm._client._client.headers.pop("Authorization", None)
+        llm._async_client._client.headers.pop("Authorization", None)
     messages=llm._convert_input(prompt).to_messages()
     payload=_payload(llm._chat_params(messages))
-    request=PreparedRequest(payload,hashlib.sha256(settings.ollama_base_url.encode()).hexdigest(),token_identity)
+    request=PreparedRequest(payload,hashlib.sha256(base_url.encode()).hexdigest(),token_identity)
     return PreparedCall(request,prompt,llm)
 
 
@@ -82,7 +155,8 @@ def invoke_prepared(call, *, token_counter=None, admitted_count=None, timeout=No
     # The same call object can be retried without nesting transport guards.
     if isinstance(client,_PreparedClient):client=client.client
     llm._client=_PreparedClient(client,call.request)
-    response=llm.invoke(call.prompt)
+    with tracing_context(enabled=False):
+        response=llm.invoke(call.prompt)
     payload=json.loads(call.request.payload)
     meta=response.response_metadata or {}
     emit('ollama.usage',prompt_tokens=meta.get('prompt_eval_count'),completion_tokens=meta.get('eval_count'),

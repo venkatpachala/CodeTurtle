@@ -1,8 +1,5 @@
 import logging
 import os
-from dotenv import load_dotenv
-
-load_dotenv()
 
 class _KwargsLogger:
     """stdlib logger that accepts structlog-style keyword fields."""
@@ -55,6 +52,8 @@ except ImportError:
 
 def get_langfuse_handler():
     """Initialize Langfuse when the optional extra and keys are present."""
+    if os.getenv("CODETURTLE_LANGFUSE_ENABLED") != "1":
+        return None
     public_key = os.getenv("LANGFUSE_PUBLIC_KEY")
     secret_key = os.getenv("LANGFUSE_SECRET_KEY")
 
@@ -72,13 +71,15 @@ def get_langfuse_handler():
         handler = CallbackHandler()
         logger.info("Langfuse observability enabled")
         return handler
-    except Exception as e:
-        logger.error("Failed to initialize Langfuse", extra={"error": str(e)})
+    except Exception:
+        logger.error("Failed to initialize Langfuse")
         return None
 
 
 def get_langfuse_client():
-    """Return Langfuse client for adding metadata/tags."""
+    """Return an explicitly enabled Langfuse client for metadata and tags."""
+    if os.getenv("CODETURTLE_LANGFUSE_ENABLED") != "1":
+        return None
     try:
         from langfuse import Langfuse
 

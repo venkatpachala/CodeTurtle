@@ -150,10 +150,16 @@ def _api_key(explicit: str | None) -> str:
     return key
 
 
+class _DoNotRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # A redirect must not carry the bearer credential to another endpoint.
+        return None
+
+
 def _post(url, headers, payload, timeout):
     request = urllib.request.Request(url, data=payload, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.build_opener(_DoNotRedirect()).open(request, timeout=timeout) as response:
             return response.status, response.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()

@@ -1,16 +1,11 @@
 from pydantic_settings import BaseSettings
 from pydantic import ConfigDict, Field, field_validator
-from dotenv import load_dotenv
-import os
 import sys
 
-# ~/.codeturtle/config.toml first, then cwd .env (does not override existing env).
+# Process environment overrides the private user configuration.
 from core.user_config import apply_user_config_to_environ, home_dir, repos_dir
 
 apply_user_config_to_environ()
-# Preview source repositories are data, never an implicit provider/credential file.
-_preview_cli = len(sys.argv)>1 and sys.argv[1]=='preview'
-if not _preview_cli:load_dotenv()
 
 
 class Settings(BaseSettings):
@@ -20,6 +15,7 @@ class Settings(BaseSettings):
     verification_enabled: bool = True
     ollama_model: str = "qwen2.5:7b"
     ollama_base_url: str = "http://localhost:11434"
+    ollama_local_only: bool = False
     ollama_context_tokens: int = Field(default=8192, ge=1024, le=32768)
     # OpenAI is explicit. Defaults preserve the existing 22_000-character pack.
     openai_model: str = "gpt-6.2-sol"
@@ -60,7 +56,8 @@ class Settings(BaseSettings):
     traces_path: str = str(home_dir() / "traces")
 
     model_config = ConfigDict(
-        env_file=None if _preview_cli else ".env",
+        env_file=None,
+        hide_input_in_errors=True,
         extra="ignore",
     )
     # Graphify (structural knowledge)

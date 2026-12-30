@@ -16,6 +16,7 @@ _TOML_KEYS = (
     "ollama_model",
     "llm_backend",
     "ollama_base_url",
+    "ollama_local_only",
     "ollama_context_tokens",
     "openai_api_key",
     "openai_model",
@@ -26,6 +27,7 @@ _ENV_FOR_KEY = {
     "ollama_model": "OLLAMA_MODEL",
     "llm_backend": "LLM_BACKEND",
     "ollama_base_url": "OLLAMA_BASE_URL",
+    "ollama_local_only": "OLLAMA_LOCAL_ONLY",
     "ollama_context_tokens": "OLLAMA_CONTEXT_TOKENS",
     "openai_api_key": "OPENAI_API_KEY",
     "openai_model": "OPENAI_MODEL",
@@ -124,7 +126,7 @@ def apply_user_config_to_environ(
     blob = dict(data) if data is not None else load_user_config()
     for key, env_key in _ENV_FOR_KEY.items():
         val = blob.get(key)
-        if not val:
+        if val in (None, ""):
             continue
         if not str(env.get(env_key) or "").strip():
             env[env_key] = str(val)  # type: ignore[index]
