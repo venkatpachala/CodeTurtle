@@ -1,6 +1,6 @@
 # Experimental developer preview shipping
 
-The owner authorized the experimental report-only open-source preview on 2026-12-30. Broad analytical accuracy and arbitrary Python semantics remain unqualified. See [shipping record](tasks/20261230-developer-preview.md).
+The owner authorized the experimental report-only open-source preview on 2026-12-30. The release implementation passed 2,135 tests with 21 existing skips, fresh wheel and Git-tool installation checks, and independent release review. Broad analytical accuracy and arbitrary Python semantics remain unqualified. See [shipping record](tasks/20261230-developer-preview.md).
 
 # RI-11 evidence-driven investigation — 2026-12-30
 
