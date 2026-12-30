@@ -950,12 +950,14 @@ def run_semantic(agent, bundle, tools):
                                         question=step.question)
                         history_entries = directed.setdefault(hyp.id, [])
                         history_entries.extend(entry for entry in step.entries if entry not in history_entries)
-                        state = {**proof_state, 'source_results': proof_history(unit_id, hyp.id),
+                        state = {**full_proof_package, 'source_results': proof_history(unit_id, hyp.id),
                                  'investigation': investigation.packet(ledger),
                                  'source_turns_remaining': 0,
                                  'validation_feedback': step.question +
                                  ' Reassess the same trigger using the new source. Leave unsupported behavior unresolved.'}
                         try:
+                            from core.review.proof_context import compact_proof
+                            state = compact_proof(state, tools)
                             package = pack_proof(state, stage='semantic_proof_recovery',
                                 pending_ids=tuple(entry['id'] for entry in step.entries),
                                 pending_role_id=step.role_id)
@@ -970,13 +972,21 @@ def run_semantic(agent, bundle, tools):
                             else:
                                 recovery['status'] = 'reassessment_pending'
                                 iteration['termination'] = 'recovery_reassessed'
-                                answer = schema.model_validate(complete_proof(prompt, schema, 'semantic_proof_recovery'))
-                                if step.entries:
-                                    delivered = all(entry['delivered'] for entry in step.entries)
-                                else:
-                                    delivered = (hyp.id, proof_prompt_sha256) in tools.context_questions[
-                                        step.role_id].get('proof_delivery_receipts', ())
-                                recovery.update(status='reassessed', source_delivered=delivered)
+                                proof_protocol = 'not_checked'
+                                try:
+                                    answer = schema.model_validate(complete_proof(prompt, schema, 'semantic_proof_recovery'))
+                                except ValueError:
+                                    recovery['status'] = 'response_invalid'
+                                    raise
+                                finally:
+                                    if step.entries:
+                                        delivered = all(entry['delivered'] for entry in step.entries)
+                                    else:
+                                        token = hashlib.sha256(prompt.encode()).hexdigest()
+                                        delivered = (hyp.id, token) in tools.context_questions[
+                                            step.role_id].get('proof_delivery_receipts', ())
+                                    recovery['source_delivered'] = delivered
+                                recovery['status'] = 'reassessed'
                                 proof, head_code, default_consumer, disposition = assess_proof(answer)
             if hyp.id not in correction_parents:
                 corrected = investigation.corrected_expected_outcome(ledger, proof, lead)

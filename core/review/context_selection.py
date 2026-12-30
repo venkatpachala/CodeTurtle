@@ -1184,8 +1184,9 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             metadata_packets.append((index,row,packet))
             continue
         trial=copy.deepcopy(package);trial[context_key].append(packet)
+        role_limit = hard_limit if pending_role_id and packet['question'].get('id') == pending_role_id else limit
         compacted = []
-        if size(trial) > limit:
+        if size(trial) > role_limit:
             for position, original_index in reversed(list(enumerate([*admitted_roles, index]))):
                 previous = trial[context_key][position]
                 diagnostics = {key: previous.pop(key) for key in ('lookup', 'source_navigation')
@@ -1194,9 +1195,10 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
                     diagnostics['question'] = previous['question']
                     diagnostics['observation_refs'] = previous.get('observation_refs', [])
                     compacted.append((original_index, diagnostics))
-                if size(trial) <= limit:
+                if size(trial) <= role_limit:
                     break
-        if size(trial) <= limit:
+        if size(trial) <= role_limit:
+            limit = max(limit, size(trial))
             for omitted_index, diagnostics in compacted:
                 omit(context_key, omitted_index, diagnostics, 'provider_diagnostics_omitted_for_source')
             trial['context_omissions'] = package['context_omissions']

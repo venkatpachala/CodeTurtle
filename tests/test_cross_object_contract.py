@@ -208,3 +208,26 @@ def test_controller_recovers_serialized_cross_object_operations(tmp_path, monkey
         verification, = result.finding_verifications
         assert verification.source_rule_id == 'python-cross-object-contract-v1'
         assert 'Registry.consume' in report and TRIGGER in report
+
+
+def test_private_keyword_parameter_abstains(verification_case):
+    def private(text):
+        return (text.replace('def add(self, value)', 'def add(self, __value)')
+                    .replace('add(value=self.mode)', 'add(__value=self.mode)')
+                    .replace('self.stored = value', 'self.stored = __value'))
+
+    result, _ = verify(verification_case, private(source()), private(source(False)), claim())
+    assert result == 'UNCERTAIN'
+
+
+def test_private_parameter_does_not_shadow_global_receiver_class(verification_case):
+    def private(text):
+        return (text.replace('def render(self)', 'def render(__registry)')
+                    .replace('Registry()', '_Envelope__registry()')
+                    .replace('value=self.mode', 'value=__registry.mode')
+                    .replace('class Registry:', 'class _Envelope__registry:'))
+
+    candidate = replace(claim(), execution_path=[*PATH[:2], '_Envelope__registry.add',
+                                                 '_Envelope__registry.consume'])
+    result, _ = verify(verification_case, private(source()), private(source(False)), candidate)
+    assert result == 'UNCERTAIN'

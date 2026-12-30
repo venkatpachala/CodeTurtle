@@ -25,8 +25,8 @@ def _observations(package):
 
 
 def _covered(raw, package):
-    return any(obs.get('revision_sha') == raw['revision_sha']
-               and obs.get('path') == raw['path'] and obs.get('file_sha256') == raw['file_sha256']
+    keys = ('snapshot_id', 'revision_side', 'revision_sha', 'path', 'file_sha256')
+    return any(all(obs.get(key) == raw[key] for key in keys)
                and obs['start_line'] <= raw['start_line'] <= raw['end_line'] <= obs['end_line']
                for obs in _observations(package))
 
@@ -66,7 +66,7 @@ def recover(tools, ledger, package, *, calls, review_budget):
             continue
         role_id = role.split(':', 1)[1]
         row = getattr(tools, 'context_questions', {}).get(role_id, {})
-        if any(not _covered(raw, package) for raw in row.get('observations', ())):
+        if row.get('observations') and not role_source_ready(tools, package, role_id):
             return RecoveryAction(obligation['id'], 'How does this source affect the required relationship?',
                                   role_id=role_id)
     introduced = obligations.get('introduced_behavior')

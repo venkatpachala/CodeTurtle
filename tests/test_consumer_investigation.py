@@ -104,7 +104,7 @@ def test_canonical_changed_origin_and_unchanged_consumer(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize('control', [
-    'recovered', 'model_unresolved', 'no_progress', 'unavailable', 'omitted', 'verification_reserve',
+    'recovered', 'model_unresolved', 'no_progress', 'malformed', 'unavailable', 'omitted', 'verification_reserve',
 ])
 def test_backend_reassesses_after_terminal_proof_with_required_consumer(tmp_path, monkeypatch, control):
     from core.review import context_selection
@@ -138,6 +138,8 @@ def test_backend_reassesses_after_terminal_proof_with_required_consumer(tmp_path
                 row['hypothesis']['suspected'].update(kind='return_value', property='return', value="'encoded'")
             return json.dumps({'assessments': rows})
         prompts.append(packet)
+        if control == 'malformed' and len(prompts) == 2:
+            return 'not JSON'
         if control == 'no_progress' or (control == 'model_unresolved' and len(prompts) == 1):
             return json.dumps(dict(conclusion='unresolved', reason='Consumer still needs investigation',
                                    missing_evidence=['Which operation reads the receiver field?'],
@@ -157,11 +159,14 @@ def test_backend_reassesses_after_terminal_proof_with_required_consumer(tmp_path
         SimpleNamespace(review_snapshot=snapshot, input_provider=provider, pr_base_sha=snapshot.base_sha,
                         pr_head_sha=snapshot.head_sha, full_diff=provider.diff(snapshot),
                         files_changed=['app.py']))
-    assert len(prompts) == (2 if control in {'recovered', 'model_unresolved', 'no_progress'} else 1)
+    assert len(prompts) == (2 if control in {'recovered', 'model_unresolved', 'no_progress', 'malformed'} else 1)
     assert bool(result.product_findings) is (control in {'recovered', 'model_unresolved'})
     run, = result.agent_runs[0]['proof_runs']
-    if control in {'recovered', 'model_unresolved', 'no_progress'}:
+    if control in {'recovered', 'model_unresolved', 'no_progress', 'malformed'}:
         assert run['investigation']['iteration']['recovery']['source_delivered']
+    if control == 'malformed':
+        assert run['investigation']['iteration']['recovery']['status'] == 'response_invalid'
+        assert run['assessment']['protocol_status'] == 'parse_invalid'
     if control in {'recovered', 'model_unresolved'}:
         feedback, = [entry for entry in prompts[1]['source_results']
                      if entry['request']['tool'] == 'resolve_symbol']

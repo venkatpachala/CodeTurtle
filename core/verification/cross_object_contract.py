@@ -44,6 +44,10 @@ def _method_map(cls, *, initializer_allowed=False):
                 or args.defaults or args.posonlyargs or args.kwonlyargs or args.vararg or args.kwarg
                 or any(arg.annotation for arg in args.args)):
             raise ValueError('unsupported method signature')
+        for node in ast.walk(method):
+            name = node.arg if isinstance(node, ast.arg) else node.id if isinstance(node, ast.Name) else ''
+            if name.startswith('__') and not name.endswith('__'):
+                raise ValueError('class-private name mangling is outside the supported domain')
         methods[method.name] = method
     return methods
 
