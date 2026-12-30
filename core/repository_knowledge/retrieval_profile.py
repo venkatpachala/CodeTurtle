@@ -16,7 +16,7 @@ def retrieval_mode(settings) -> str:
         if getattr(settings, "graphify_enabled", False) and str(getattr(settings, "graphify_snapshot_artifact_dir", "") or "").strip():
             return "graph_assisted"
         return "lexical"
-    if profile in {"lexical", "graph_assisted"}:
+    if profile in {"lexical", "graph_assisted", "codebase_memory", "graphify_codebase_memory"}:
         return profile
     raise ValueError("unknown retrieval profile")
 
@@ -44,6 +44,16 @@ def graph_deadline(budget):
 
 def readiness(graph, snapshot, required, setup_error=None):
     """Check the retained indexed objects themselves, not a second cache lookup."""
+    members = getattr(graph, 'members', None)
+    if members is not None:
+        providers = {name: readiness(member, snapshot, required) for name, member in members.items()}
+        failures = {f'{name}/{side}': code for name, result in providers.items()
+                    for side, code in result['failures'].items()}
+        artifacts = {f'{name}/{side}': identity for name, result in providers.items()
+                     for side, identity in result['artifacts'].items()}
+        return dict(required=required, artifacts=artifacts, failures=failures, providers=providers,
+                    snapshot_id=snapshot.id if snapshot else None,
+                    status=('ready' if not failures else 'GRAPH_TREATMENT_UNAVAILABLE' if required else 'degraded'))
     failed, accepted = {}, {}
     for side in ('base', 'head'):
         record = graph.availability.get(side, {}) if graph is not None else {}

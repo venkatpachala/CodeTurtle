@@ -37,6 +37,9 @@ class LeadResult:
     artifact_id: str = ''
     leads_json: str = '[]'
     limitations: tuple[str, ...] = LIMITATIONS
+    artifact_ids: tuple[str, ...] = ()
+    provider_outcomes: tuple[dict, ...] = ()
+    truncated: bool = False
 
     @property
     def leads(self):
@@ -107,6 +110,7 @@ class SnapshotGraphProvider:
         self.store, self.provider, self.snapshot = store, provider, snapshot
         self._sides = {}
         self.availability = {}
+        self.limitations = LIMITATIONS
 
     def prepare(self, deadline, *, refresh=False, workers=2, budget=None):
         """Authenticate both immutable sides independently, even on an edge miss."""
@@ -169,6 +173,8 @@ class SnapshotGraphProvider:
         leaf_names = {}
         source_line_counts = {}
         parse_failures = Counter()
+        repeated_names = set()
+        cbm = artifact.manifest['provider'].get('name') == 'codebase_memory'
         for entry in artifact.manifest['files']:
             check_deadline(deadline)
             source = SourceRead(snapshot_id=self.snapshot.id, revision_sha=self.snapshot.revision(side), side=side,
@@ -184,6 +190,9 @@ class SnapshotGraphProvider:
             except (SyntaxError, UnicodeError, RecursionError) as error:
                 parse_failures[type(error).__name__] += 1
                 source_defs = []
+            if cbm:
+                repeated_names.update((entry['path'], name) for name, count in Counter(d[0] for d in source_defs).items()
+                                      if count > 1)
             sites_by_path[entry['path']] = {d[1] for d in source_defs}
             leaf_names[entry['path']] = {d[0].rsplit('.', 1)[-1] for d in source_defs}
             by_line = defaultdict(list)
@@ -241,6 +250,8 @@ class SnapshotGraphProvider:
         duplicate_ids = {nid for nid, members in nodes.items() if len(members) != 1}
         tainted_ids = set(raw.get('ambiguous_node_ids', ()))
         conflicts.update(duplicate_ids | tainted_ids)
+        conflicts.update(nid for nid, records in nodes.items()
+                         if any((row['path'], row['name']) in repeated_names for row in records))
         # Upstream can collapse two definitions into one node. Definition-site containment
         # still exposes the conflict; never reconstruct or redirect a missing symbol.
         sites = defaultdict(set)
@@ -366,10 +377,53 @@ class SnapshotGraphProvider:
                         rejected += 1
             omitted = len(artifact.manifest['omissions']) + len(raw.get('failed_sources', []))
             return LeadResult('partial', 'invalid_graph_entries' if rejected else 'graph_source_omissions' if omitted else 'graph_coverage_unknown', artifact.id,
-                              json.dumps(rows), LIMITATIONS + ((f'{rejected} invalid entries omitted',) if rejected else ())
+                              json.dumps(rows), self.limitations + ((f'{rejected} invalid entries omitted',) if rejected else ())
                               + ((f'{omitted} source omissions reported',) if omitted else ()))
         except (GraphUnavailable, InputError, OSError, TypeError, ValueError, RecursionError):
             return LeadResult('unavailable', 'artifact_or_source_unavailable')
+
+
+class CompositeGraphProvider:
+    """Query both sealed providers without merging their identity or resolving disagreement."""
+
+    def __init__(self, members):
+        self.members = members
+
+    @property
+    def availability(self):
+        return {f"{name}/{side}": record for name, member in self.members.items()
+                for side, record in member.availability.items()}
+
+    def prepare(self, deadline, *, budget=None, refresh_graphify=False):
+        for name, member in self.members.items():
+            member.prepare(deadline, refresh=name == "graphify" and refresh_graphify,
+                           workers=1, budget=budget)
+
+    def query(self, symbol, *, reserve_extra, **kwargs):
+        from itertools import zip_longest
+
+        results, outcomes = [], []
+        truncated = False
+        for index, (name, member) in enumerate(self.members.items()):
+            if index and not reserve_extra():
+                result = LeadResult("unavailable", "shared_query_budget")
+                truncated = True
+            else:
+                result = member.query(symbol, **kwargs)
+            results.append(result)
+            outcomes.append(dict(provider=name, status=result.status, reason=result.reason,
+                                 artifact_id=result.artifact_id, leads=len(result.leads)))
+        identities = tuple(dict.fromkeys(r.artifact_id for r in results if r.artifact_id))
+        rows = [row for pair in zip_longest(*(r.leads for r in results)) for row in pair if row]
+        limitations = list(dict.fromkeys(value for r in results for value in r.limitations))
+        limitations.extend(r.reason for r in results if r.status != "partial" and r.reason)
+        if len(rows) > 40:
+            limitations.append("Combined graph lead limit reached")
+            truncated = True
+        status = ("ambiguous" if not rows and any(r.status == "ambiguous" for r in results)
+                  else "partial" if identities else "unavailable")
+        return LeadResult(status, "combined_context", identities[0] if identities else "",
+                          json.dumps(rows[:40]), tuple(limitations), identities, tuple(outcomes), truncated)
 
 
 @dataclass
@@ -595,7 +649,14 @@ class SnapshotLeadRetrieval:
         elif self.graph is not None and providers != 'lexical':
             if self.budget.reserve():
                 try:
-                    observed = self.graph.query(symbol, kind=kind, side=side, path=path, preferred_paths=self.changed, deadline=self.budget.deadline())
+                    route = {'reserve_extra': self.budget.reserve} if isinstance(self.graph, CompositeGraphProvider) else {}
+                    observed = self.graph.query(symbol, kind=kind, side=side, path=path,
+                                                preferred_paths=self.changed, deadline=self.budget.deadline(), **route)
+                    if getattr(observed, 'artifact_ids', ()):
+                        result['artifact_ids'] = observed.artifact_ids
+                    if getattr(observed, 'provider_outcomes', ()):
+                        result['provider_outcomes'] = observed.provider_outcomes
+                        result['truncated'] |= observed.truncated
                     result['graph_status'] = observed.status
                     result['limitations'] = list(observed.limitations)
                     result['graph_reason'] = observed.reason
@@ -723,7 +784,8 @@ class SnapshotLeadRetrieval:
                            'lexical_status': result['lexical_status'], 'providers': providers,
                            'graph_observation_ids': [h['observation_id'] for h in result['matches']
                                                      if h.get('observation_id') and h.get('relationships')],
-                           'artifact_id': result.get('artifact_id'), 'matches': result['n'], 'truncated': result['truncated']})
+                           'artifact_id': result.get('artifact_id'), 'matches': result['n'], 'truncated': result['truncated'],
+                           **({'provider_outcomes': result['provider_outcomes']} if 'provider_outcomes' in result else {})})
         from core.review.context_health import request_outcome
         row = request_outcome(self.snapshot, kind, result, side=side, path=path, symbol=symbol)
         self.context_queries[(row['id'], row['status'], row['reason'])] = row

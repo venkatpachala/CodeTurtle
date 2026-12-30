@@ -442,11 +442,13 @@ def _caller_span(tree, path, source_text, scope, call):
 def source_origins(result, path, first, last, relation):
     """Keep graph origin when lexical navigation resolves the same source."""
     origins = []
+    artifact_ids = result.get('artifact_ids', (result.get('artifact_id'),))
     for hit in result.get('matches', ()):
         for edge in hit.get('relationships', ()):
-            if (result.get('artifact_id') and edge.get('artifact_id') == result['artifact_id']
+            artifact_id = edge.get('artifact_id')
+            if (artifact_id and artifact_id in artifact_ids
                     and relationship_anchors_source(edge, relation, path, first, last)):
-                item = {'provider': 'graph', 'artifact_id': result.get('artifact_id'),
+                item = {'provider': 'graph', 'artifact_id': artifact_id,
                         'relationship': edge, 'semantic_status': 'navigation_lead'}
                 if item not in origins:
                     origins.append(item)

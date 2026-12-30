@@ -468,7 +468,7 @@ class ReviewRuntime:
 
             from core.repository_knowledge.retrieval_profile import retrieval_mode
             retrieval = retrieval_mode(_settings)
-            optional_snapshot_graph = bool(investigation_snapshot is not None and retrieval == "graph_assisted")
+            optional_snapshot_graph = bool(investigation_snapshot is not None and retrieval != "lexical")
             bundle_max = int(
                 getattr(cfg, "bundle_max", None)
                 or getattr(_settings, "bundle_max", 4)
@@ -599,12 +599,21 @@ class ReviewRuntime:
                 from core.repository_knowledge.snapshot_graph import SnapshotGraphProvider, SnapshotLeadRetrieval
                 artifact_dir = str(_settings.graphify_snapshot_artifact_dir or "").strip()
                 try:
-                    store = SnapshotGraphStore(artifact_dir) if artifact_dir else EphemeralGraphStore()
-                    graph = SnapshotGraphProvider(store, investigation_inputs, investigation_snapshot)
+                    if retrieval == 'graph_assisted':
+                        store = SnapshotGraphStore(artifact_dir) if artifact_dir else EphemeralGraphStore()
+                        graph = SnapshotGraphProvider(store, investigation_inputs, investigation_snapshot)
+                    else:
+                        from core.repository_knowledge.codebase_memory import experimental_provider
+                        graph = experimental_provider(retrieval, _settings, investigation_inputs, investigation_snapshot)
                     if not static_only and isinstance(self.agent, BundleAgent) and self.agent.discovery_protocol == 'semantic':
-                        graph.prepare(graph_deadline(local_budget),
-                                      refresh=bool(artifact_dir and _settings.graphify_refresh_cache),
-                                      workers=_settings.analysis_workers, budget=local_budget)
+                        deadline = graph_deadline(local_budget)
+                        if retrieval == 'graphify_codebase_memory':
+                            graph.prepare(deadline, refresh_graphify=bool(artifact_dir and _settings.graphify_refresh_cache),
+                                          budget=local_budget)
+                        else:
+                            graph.prepare(deadline, refresh=bool(retrieval == 'graph_assisted' and artifact_dir
+                                                                 and _settings.graphify_refresh_cache),
+                                          workers=_settings.analysis_workers, budget=local_budget)
                 except (ImportError, OSError, ValueError, RuntimeError) as exc:
                     from core.repository_knowledge.graph_diagnostics import failure_code
                     graph_error = failure_code(exc)
@@ -636,7 +645,7 @@ class ReviewRuntime:
                     'analytical_status': 'unassessed', 'operational_status': code,
                     'input_snapshot': investigation_snapshot.model_dump() if investigation_snapshot else None,
                     'source_preparation': getattr(ctx, 'source_preparation', None),
-                    'optional_graph_context': dict(profile='graph_assisted', status='degraded',
+                    'optional_graph_context': dict(profile=retrieval if optional_snapshot_graph else 'graph_assisted', status='degraded',
                         artifacts=getattr(graph, 'availability', {}), queries=[])})
             emit('review.completed', status='failed', code=code)
             return result
@@ -1327,7 +1336,7 @@ class ReviewRuntime:
                         },
                         **({'optional_graph_context': {
                             'treatment': 'contextual_leads_only', 'queries': impact_index.trace,
-                            'profile': 'graph_assisted' if optional_snapshot_graph else 'lexical',
+                            'profile': retrieval if optional_snapshot_graph else 'lexical',
                             'artifacts': getattr(impact_index.graph, 'availability', {}),
                             'status': ('disabled' if not optional_snapshot_graph else
                                        'degraded' if impact_index.graph is None or any(
