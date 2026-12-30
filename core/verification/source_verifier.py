@@ -330,6 +330,13 @@ class SourceFindingVerifier:
                 method_decision = verify_constructor_consumer(candidate, observations)
                 if method_decision is not None:
                     METHOD_RULE = CONSUMER_RULE
+            if self.source_rules and method_decision is None and not conflicting_authority:
+                from core.verification.cross_object_contract import (
+                    RULE_ID as CROSS_OBJECT_RULE, verify_cross_object,
+                )
+                method_decision = verify_cross_object(candidate, observations)
+                if method_decision is not None:
+                    METHOD_RULE = CROSS_OBJECT_RULE
             if method_decision is not None:
                 validate_finding_decision(method_decision, candidate, {obs.id: obs for obs in observations}, gaps)
                 decision, verdict, status, reason = method_decision, 'supported', 'completed', method_decision.rationale

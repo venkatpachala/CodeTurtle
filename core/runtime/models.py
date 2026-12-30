@@ -273,7 +273,8 @@ class ReviewResult:
                 validate_current_expectation(checked, observations, self.requirements)
                 if (checked.source_rule_id in {'python-constructed-method-contract-v1',
                                                'python-constructor-consumer-contract-v1',
-                                               'python-default-consumer-contract-v1'}
+                                               'python-default-consumer-contract-v1',
+                                               'python-cross-object-contract-v1'}
                         and any(r.acceptance_criterion != checked.claim.invariant
                                 for r in self.requirements if checked.claim.file in r.paths)):
                     raise ValueError("method contract conflicts with an applicable requirement")

@@ -919,7 +919,7 @@ def validate_question_records(tools, record):
     return all(isinstance(r,dict) and r.get('question')==expected.get(r.get('question',{}).get('id')) for r in rows) and len({r['question']['id'] for r in rows})==len(expected)
 
 
-def pack_request_context(package, *, instruction, tools=None, stage='semantic_discovery', limit=None, overflow_limit=None, compact_json=False, optional_limit=None, pending_id=None):
+def pack_request_context(package, *, instruction, tools=None, stage='semantic_discovery', limit=None, overflow_limit=None, compact_json=False, optional_limit=None, pending_id=None, pending_ids=(), pending_role_id=None):
     if limit is None:
         from core.review.context_budget import context_character_limit
         limit = context_character_limit()
@@ -1057,11 +1057,14 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
     hard_limit = limit
     if optional_limit is not None:
         limit = max(size(package), min(optional_limit, limit))
+    pending = set(pending_ids)
+    if pending_id is not None:
+        pending.add(pending_id)
     accepted_navigation = []
     contextual_documents = []
     def priority(indexed):
         index, entry = indexed
-        if pending_id and entry.get('id') == pending_id:
+        if entry.get('id') in pending:
             return 0, -index
         if (stage.startswith('semantic_proof') and entry.get('request', {}).get('tool') == 'find_value_consumers'
                 and entry.get('result', {}).get('status') == 'captured'):
@@ -1076,7 +1079,7 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             contextual_documents.append((index, entry))
             continue
         raw = entry['result'].get('observation')
-        if (windows and raw and entry['id'] != pending_id and any(
+        if (windows and raw and entry['id'] not in pending and any(
                 obs['revision_sha'] == raw['revision_sha'] and obs['path'] == raw['path']
                 and obs['revision_side'] == raw['revision_side']
                 and obs['start_line'] <= raw['start_line'] <= raw['end_line'] <= obs['end_line']
@@ -1085,7 +1088,7 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             omit('source_results', index, entry, 'historical_source_in_complete_operation')
             continue
         trial=copy.deepcopy(package);trial.setdefault('source_results',[]).append(entry)
-        if size(trial) <= (hard_limit if pending_id and entry.get('id') == pending_id else limit):
+        if size(trial) <= (hard_limit if entry.get('id') in pending else limit):
             package=trial
             limit = max(limit, size(package))
             accepted_navigation.append((index, entry))
@@ -1127,7 +1130,9 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
                     omit('source_results', index, entry, 'navigation_metadata_omitted_source_retained')
     metadata_packets=[]
     admitted_roles = []
-    for index,row in sorted(enumerate(rows),key=lambda item:not bool(item[1].get('observation_refs') or item[1].get('observations'))):
+    for index,row in sorted(enumerate(rows), key=lambda item: (
+            not (pending_role_id and item[1].get('question', {}).get('id') == pending_role_id),
+            not bool(item[1].get('observation_refs') or item[1].get('observations')))):
         if 'question' not in row:
             # Legacy lookup answers are contextual previews, not required proof.
             optional.append((context_key,index,row));continue

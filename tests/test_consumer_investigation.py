@@ -101,3 +101,70 @@ def test_canonical_changed_origin_and_unchanged_consumer(tmp_path, monkeypatch, 
             '# Scripted constructor-consumer fixture\n\n' + report + '\n', encoding='utf-8')
         (root / 'r13d-scripted-review.json').write_text(
             json.dumps(result.to_dict(), indent=2) + '\n', encoding='utf-8')
+
+
+@pytest.mark.parametrize('control', [
+    'recovered', 'model_unresolved', 'no_progress', 'unavailable', 'omitted', 'verification_reserve',
+])
+def test_backend_reassesses_after_terminal_proof_with_required_consumer(tmp_path, monkeypatch, control):
+    from core.review import context_selection
+
+    monkeypatch.setattr(settings, 'retrieval_profile', 'lexical')
+    monkeypatch.setattr(settings, 'analysis_workers', 1)
+    consumer = ('    def other(self):\n        return self.mode\n' if control == 'unavailable' else None)
+    provider, snapshot, _, _, _ = setup_case(tmp_path, source(consumer=consumer),
+                                              source('encoded', consumer=consumer), {})
+    prompts = []
+    pack = context_selection.pack_request_context
+
+    def pack_without_optional_file(package, **kwargs):
+        if kwargs['stage'].startswith('semantic_proof'):
+            package = {**package, 'context_observations': [
+                o for o in package['context_observations'] if o['scope'] != 'file']}
+            package['source_results'] = [
+                entry for entry in package.get('source_results', [])
+                if control != 'omitted' and entry['request']['tool'] == 'resolve_symbol']
+        return pack(package, **kwargs)
+
+    monkeypatch.setattr(context_selection, 'pack_request_context', pack_without_optional_file)
+
+    def complete(prompt):
+        packet = json.loads(prompt.split('\nPACKAGE\n', 1)[1])
+        if 'units' in packet:
+            rows = [assessment(unit['unit_id'], regression=True) for unit in packet['units']]
+            for row in rows:
+                row['hypothesis'].update(symbol='Envelope.__init__', trigger=TRIGGER)
+                row['hypothesis']['expected'].update(kind='return_value', property='return', value="'plain'")
+                row['hypothesis']['suspected'].update(kind='return_value', property='return', value="'encoded'")
+            return json.dumps({'assessments': rows})
+        prompts.append(packet)
+        if control == 'no_progress' or (control == 'model_unresolved' and len(prompts) == 1):
+            return json.dumps(dict(conclusion='unresolved', reason='Consumer still needs investigation',
+                                   missing_evidence=['Which operation reads the receiver field?'],
+                                   base=None, head=None))
+        outcomes = {
+            side: dict(kind='return_value', property='return', value=value,
+                       span_id=next(s['span_id'] for s in packet['source_spans']
+                                    if s['side'] == side and s['start_line'] == s['end_line'] == 4))
+            for side, value in [('base', "'plain'"), ('head', "'encoded'")]
+        }
+        return json.dumps(dict(conclusion='violation_supported', reason='Proposed terminal conclusion',
+                               missing_evidence=[], **outcomes))
+
+    result = ReviewRuntime(agent=BundleAgent(llm=complete, discovery_protocol='semantic'),
+        rule_engine=lambda *args, **kwargs: [],
+        review_limits=(4, 300) if control == 'verification_reserve' else None).run(
+        SimpleNamespace(review_snapshot=snapshot, input_provider=provider, pr_base_sha=snapshot.base_sha,
+                        pr_head_sha=snapshot.head_sha, full_diff=provider.diff(snapshot),
+                        files_changed=['app.py']))
+    assert len(prompts) == (2 if control in {'recovered', 'model_unresolved', 'no_progress'} else 1)
+    assert bool(result.product_findings) is (control in {'recovered', 'model_unresolved'})
+    run, = result.agent_runs[0]['proof_runs']
+    if control in {'recovered', 'model_unresolved', 'no_progress'}:
+        assert run['investigation']['iteration']['recovery']['source_delivered']
+    if control in {'recovered', 'model_unresolved'}:
+        feedback, = [entry for entry in prompts[1]['source_results']
+                     if entry['request']['tool'] == 'resolve_symbol']
+        assert feedback['result']['observation']['revision_sha'] == snapshot.head_sha
+        assert 'def render' in feedback['result']['observation']['text']
+        assert result.finding_verifications[-1].source_rule_id == 'python-constructor-consumer-contract-v1'

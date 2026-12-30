@@ -457,6 +457,8 @@ def delivered_roles(row,tools,*,prompt_sha256=None):
         elif q.get('role_status') in {'clipped','deferred','unavailable','ambiguous'}:
             ob['status']=q['role_status']
             ob['reason']=q.get('reason','relationship_unresolved')
+        elif ob['status'] == 'satisfied' and q.get('proof_delivery_receipts'):
+            ob.update(status='available_uninspected', reason='required_question_request_omission')
         if q:
             ob.setdefault('resolution_attempts', []).append({'action':'inspect_role_delivery',
                 'status':ob['status'], 'reason':ob.get('reason', ''), 'question_id':q.get('id', ob['role'].split(':', 1)[1])})
@@ -472,12 +474,15 @@ def inspect_consumer_delivery(row, tools, package):
     path = next(o['path'] for o in row['obligations'] if o['role'] == 'consumer_source')
     sources = [o for o in authenticated_sources(tools, path) if o.status == 'success' and o.scope == 'file']
     from core.intelligence.receiver_provenance import registration_call
+    from core.verification.cross_object_contract import cross_object_path
 
-    contracts, declarations, registrations = {}, {}, {}
+    contracts, declarations, registrations, cross_paths = {}, {}, {}, {}
     obligation = next(o for o in row['obligations'] if o['role'] == 'consumer_source')
     row.pop('consumer_delivery', None)
     row.pop('registration_target', None)
     row.pop('consumer_contract', None)
+    row.pop('consumer_missing', None)
+    row.pop('cross_object_targets', None)
     obligation.update(status='unresolved', observation_refs=[], reason='exact_downstream_source_must_be_delivered')
     for side in ('base', 'head'):
         whole = [o for o in sources if o.revision_side == side]
@@ -494,6 +499,9 @@ def inspect_consumer_delivery(row, tools, package):
             node = matches[0]
             declarations[side] = (node.lineno, node.end_lineno)
             contracts[side] = ast.get_docstring(owner[0]) or ''
+            cross = cross_object_path(whole[0].text, obligation['operation'], target)
+            if cross:
+                cross_paths[side] = cross
             name = registration_call(node)
             if name is not None:
                 symbol = owner_name + '.' + name
@@ -515,21 +523,55 @@ def inspect_consumer_delivery(row, tools, package):
                 return obs.id
         return None
 
+    if cross_paths:
+        if (set(cross_paths) != {'base', 'head'}
+                or cross_paths['base'].path != cross_paths['head'].path):
+            obligation['reason'] = 'paired_cross_object_scope_unavailable'
+            return
+        missing, refs = [], []
+        for side in ('head', 'base'):
+            trace = cross_paths[side]
+            for symbol, node in zip(trace.path[1:], trace.operations[1:], strict=True):
+                if ref := delivered(side, node.lineno, node.end_lineno):
+                    refs.append(ref)
+                else:
+                    missing.append(dict(side=side, symbol=symbol, first=node.lineno, last=node.end_lineno))
+        if missing:
+            row['consumer_missing'] = missing
+            obligation['reason'] = 'paired_cross_object_source_not_delivered'
+            return
+        row['cross_object_targets'] = list(cross_paths['head'].path[2:])
+        obligation.update(status='satisfied', observation_refs=list(dict.fromkeys(refs)),
+                          reason='paired_cross_object_source_delivered')
+        row['consumer_delivery'] = {'observation_id': refs[0], 'range': list(declarations['head']),
+                                    'runtime_dispatch': 'unestablished'}
+        if contracts['base'] == contracts['head']:
+            row['consumer_contract'] = contracts['head']
+        return
+
     first, last = declarations['head']
     consumer = delivered('head', first, last)
-    if consumer is None:
-        return
     refs = [consumer]
     if registrations:
         if (set(registrations) != {'head', 'base'}
                 or registrations['head'][0] != registrations['base'][0]):
+            obligation['reason'] = 'paired_registration_scope_unavailable'
             return
-        for side in ('base', 'head'):
-            refs.extend([delivered(side, *registrations[side][1:]), delivered(side, *declarations[side])])
-        if None in refs:
+        missing = []
+        for side in ('head', 'base'):
+            for symbol, begin, end in [(target, *declarations[side]), registrations[side]]:
+                if ref := delivered(side, begin, end):
+                    refs.append(ref)
+                else:
+                    missing.append(dict(side=side, symbol=symbol, first=begin, last=end))
+        if missing:
+            row['consumer_missing'] = missing
             obligation['reason'] = 'paired_registration_and_consumer_source_not_delivered'
             return
         row['registration_target'] = registrations['head'][0]
+    elif consumer is None:
+        row['consumer_missing'] = [dict(side='head', symbol=target, first=first, last=last)]
+        return
     obligation.update(status='satisfied', observation_refs=list(dict.fromkeys(refs)),
                       reason='exact_current_request_source')
     row['consumer_delivery'] = {'observation_id': consumer, 'range': [first, last],

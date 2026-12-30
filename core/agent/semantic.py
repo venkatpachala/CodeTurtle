@@ -809,7 +809,7 @@ def run_semantic(agent, bundle, tools):
             def proof_json(payload):
                 return json.dumps(payload, separators=(',', ':') if compact_json else None)
 
-            def pack_proof(payload, stage="semantic_proof", *, pending_id=None):
+            def pack_proof(payload, stage="semantic_proof", *, pending_id=None, pending_ids=(), pending_role_id=None):
                 from core.review.context_selection import pack_request_context
 
                 proposed = packet_plan("investigation")
@@ -826,7 +826,7 @@ def run_semantic(agent, bundle, tools):
                 return pack_request_context(payload, instruction=proof_instruction, tools=tools, stage=stage,
                     limit=limit, compact_json=compact_json, overflow_limit=overflow,
                     optional_limit=proposed.target if proposed else None,
-                    pending_id=pending_id)
+                    pending_id=pending_id, pending_ids=pending_ids, pending_role_id=pending_role_id)
 
             decomposed = None
             proof_state = package
@@ -897,29 +897,87 @@ def run_semantic(agent, bundle, tools):
                     action['delivered'] = followup['delivered']
             if iteration['termination'] == 'active':
                 iteration['termination'] = 'model_concluded'
-            proof = resolve_span_proof(answer, spans)
-            proof_protocol = "valid"
-            if ledger.get('consumer_target') and proof.conclusion == 'violation_supported' and (
-                any(outcome is None or outcome.kind != 'return_value'
-                    or outcome.property not in {'return', 'return_value', 'result'}
-                    for outcome in (proof.base, proof.head))
-            ):
-                raise ValueError('constructor-consumer replay requires a return-value claim')
-            head_code = validate_transition(proof, lead, hyp.file, relevant)
-            investigation.inspect_guard(ledger,hyp,lead,tools,head_code)
-            typed=DispositionAssessment(work_status="completed",reported_conclusion=proof.conclusion,
-                protocol_status="valid",evidence_status="valid" if head_code else "not_checked",
-                disposition="source_supported" if head_code else "unresolved")
-            investigation.delivered_roles(ledger,tools,prompt_sha256=proof_prompt_sha256)
-            investigation.inspect_consumer_delivery(ledger, tools, delivered_proof_package or {})
-            default_consumer = None
-            if head_code is not None and proof.head.kind == 'return_value':
-                default_consumer = investigation.inspect_default_delivery(
-                    ledger, tools, hyp, lead, delivered_proof_package or {})
-            if ledger.get('default_consumer_required') and default_consumer is None:
-                ledger['default_consumer_gate'] = 'authenticated_cross_file_transition_unavailable'
-                head_code = None
-            disposition=investigation.conclude(ledger,proof,typed,spans=spans,validated_support=head_code is not None)
+            def assess_proof(answer):
+                nonlocal proof_protocol
+                proof = resolve_span_proof(answer, spans)
+                proof_protocol = "valid"
+                if ledger.get('consumer_target') and proof.conclusion == 'violation_supported' and (
+                    any(outcome is None or outcome.kind != 'return_value'
+                        or outcome.property not in {'return', 'return_value', 'result'}
+                        for outcome in (proof.base, proof.head))
+                ):
+                    raise ValueError('constructor-consumer replay requires a return-value claim')
+                head_code = validate_transition(proof, lead, hyp.file, relevant)
+                investigation.inspect_guard(ledger,hyp,lead,tools,head_code)
+                typed=DispositionAssessment(work_status="completed",reported_conclusion=proof.conclusion,
+                    protocol_status="valid",evidence_status="valid" if head_code else "not_checked",
+                    disposition="source_supported" if head_code else "unresolved")
+                investigation.delivered_roles(ledger,tools,prompt_sha256=proof_prompt_sha256)
+                investigation.inspect_consumer_delivery(ledger, tools, delivered_proof_package or {})
+                default_consumer = None
+                if head_code is not None and proof.head.kind == 'return_value':
+                    default_consumer = investigation.inspect_default_delivery(
+                        ledger, tools, hyp, lead, delivered_proof_package or {})
+                ledger.pop('default_consumer_gate', None)
+                if ledger.get('default_consumer_required') and default_consumer is None:
+                    ledger['default_consumer_gate'] = 'authenticated_cross_file_transition_unavailable'
+                    head_code = None
+                disposition=investigation.conclude(ledger,proof,typed,spans=spans,validated_support=head_code is not None)
+                return proof, head_code, default_consumer, disposition
+            proof, head_code, default_consumer, disposition = assess_proof(answer)
+            if (adaptive and can_navigate and iteration['termination'] == 'model_concluded'
+                    and disposition == 'unresolved' and not ledger['mechanical_conflict']):
+                from core.review.recovery import recover, role_source_ready
+
+                plan = packet_plan("investigation")
+                recovery = iteration['recovery'] = {'status': 'not_attempted',
+                    'original_conclusion': proof.conclusion,
+                    'outstanding': [o['id'] for o in ledger['obligations']
+                                    if o['required'] and o['status'] != 'satisfied'],
+                    'calls_available': plan.calls_available if plan else None,
+                    'characters_remaining': plan.remaining if plan else None}
+                if plan is not None and plan.reason != "admissible":
+                    recovery['reason'] = plan.reason
+                elif len(record['attempts']) >= proof_limit:
+                    recovery['reason'] = 'proof_turn_limit'
+                else:
+                    step = recover(tools, ledger, delivered_proof_package or {}, calls=calls,
+                                   review_budget=agent.budget)
+                    if step is None:
+                        recovery['reason'] = 'no_new_recoverable_source'
+                    else:
+                        recovery.update(status='planned', obligation_id=step.obligation_id,
+                                        question=step.question)
+                        history_entries = directed.setdefault(hyp.id, [])
+                        history_entries.extend(entry for entry in step.entries if entry not in history_entries)
+                        state = {**proof_state, 'source_results': proof_history(unit_id, hyp.id),
+                                 'investigation': investigation.packet(ledger),
+                                 'source_turns_remaining': 0,
+                                 'validation_feedback': step.question +
+                                 ' Reassess the same trigger using the new source. Leave unsupported behavior unresolved.'}
+                        try:
+                            package = pack_proof(state, stage='semantic_proof_recovery',
+                                pending_ids=tuple(entry['id'] for entry in step.entries),
+                                pending_role_id=step.role_id)
+                        except MandatoryContextOverflow:
+                            recovery.update(status='deferred', reason='reassessment_context_overflow')
+                        else:
+                            prompt = proof_instruction + '\nPACKAGE\n' + proof_json(package)
+                            ready = (all(navigation_feedback_in_prompt(prompt, entry) for entry in step.entries) if step.entries else
+                                     role_source_ready(tools, package, step.role_id))
+                            if not ready:
+                                recovery.update(status='deferred', reason='recovery_source_omitted')
+                            else:
+                                recovery['status'] = 'reassessment_pending'
+                                iteration['termination'] = 'recovery_reassessed'
+                                answer = schema.model_validate(complete_proof(prompt, schema, 'semantic_proof_recovery'))
+                                if step.entries:
+                                    delivered = all(entry['delivered'] for entry in step.entries)
+                                else:
+                                    delivered = (hyp.id, proof_prompt_sha256) in tools.context_questions[
+                                        step.role_id].get('proof_delivery_receipts', ())
+                                recovery.update(status='reassessed', source_delivered=delivered)
+                                proof, head_code, default_consumer, disposition = assess_proof(answer)
             if hyp.id not in correction_parents:
                 corrected = investigation.corrected_expected_outcome(ledger, proof, lead)
                 if corrected is not None:
@@ -967,6 +1025,7 @@ def run_semantic(agent, bundle, tools):
                     if ledger.get('registration_target'):
                         execution_path.append(ledger['registration_target'])
                     execution_path.append(ledger['consumer_target'])
+                    execution_path.extend(ledger.get('cross_object_targets', ()))
                     invariant = ledger.get('consumer_contract') or invariant
                 elif default_consumer is not None:
                     consumer, evidence_context, candidate_line, head_code = default_consumer

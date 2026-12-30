@@ -127,6 +127,7 @@ def render_finding_report(result,finding, *, detailed=True):
             lines.append("**Reported call path** — " + " → ".join(f"`{part}`" for part in finding.execution_path))
         paired_return = record is not None and record.verdict == 'supported' and record.source_rule_id in {
             'python-default-consumer-contract-v1', 'python-constructor-consumer-contract-v1',
+            'python-cross-object-contract-v1',
         }
         if paired_return:
             lines.append(f"**BASE return** {finding.expected} · **HEAD return** {finding.actual}")
@@ -147,7 +148,9 @@ def render_finding_report(result,finding, *, detailed=True):
             if record.source_rule_id == 'python-default-consumer-contract-v1':
                 lines.append("**Suggested correction** — Restore the previous default for omitted arguments "
                              "and test the downstream return value.")
-            elif record.source_rule_id == 'python-constructor-consumer-contract-v1':
+            elif record.source_rule_id in {
+                'python-constructor-consumer-contract-v1', 'python-cross-object-contract-v1',
+            }:
                 lines.append("**Suggested correction** — Restore the constructor's previous assignment "
                              "and test the consumer on a fresh instance.")
         lines.append(f"**Attribution** — {assessment['attribution']}")
@@ -265,6 +268,26 @@ def _review_gaps(result, investigations):
                 if len(examples) == 3:
                     break
         rows.extend("Captured source for unresolved work — " + example for example in examples)
+        recovery_messages = {
+            'no_new_recoverable_source': 'The source search found no new evidence to reassess. Check the receiving operation or caller for the same trigger on both revisions.',
+            'recovery_source_omitted': 'The recovered source did not fit in the reassessment. Inspect the missing operation and its surrounding guards together.',
+            'reassessment_context_overflow': 'The required evidence exceeded the reassessment limit. Inspect the missing operation and its surrounding guards together.',
+            'review_call_limit': 'The review reserved its remaining calls for verification. Compare the downstream behavior manually for the same trigger.',
+            'proof_turn_limit': 'The investigation reached its proof-turn limit. Compare the downstream behavior manually for the same trigger.',
+        }
+        recovery_gaps = {}
+        for investigation in investigations:
+            iteration = investigation.get('iteration')
+            recovery = iteration.get('recovery') if isinstance(iteration, dict) else None
+            if not isinstance(recovery, dict):
+                continue
+            reason = recovery.get('reason')
+            message = recovery_messages.get(reason) if isinstance(reason, str) else None
+            if recovery.get('status') == 'reassessed' and recovery.get('source_delivered') is True:
+                message = 'Recovered source reached reassessment, but the behavioral question remains open. Check the downstream return or error under the proposed trigger.'
+            if message:
+                recovery_gaps[message] = None
+        rows.extend("- " + message for message in recovery_gaps)
         rows.append("Investigation status — UNRESOLVED_HYPOTHESIS")
     return rows
 

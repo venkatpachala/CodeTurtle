@@ -526,9 +526,14 @@ class FindingVerificationRecord(DomainRecord):
                 from core.verification.default_consumer_contract import (
                     RULE_ID as expected_rule, verify_default_consumer as verifier,
                 )
+            elif self.source_rule_id == 'python-cross-object-contract-v1':
+                from core.verification.cross_object_contract import (
+                    RULE_ID as expected_rule, verify_cross_object as verifier,
+                )
             replay_candidate = Candidate(bundle_id="source-recheck", **self.claim.model_dump(mode="json"))
             if self.source_rule_id in {'python-constructor-consumer-contract-v1',
-                                       'python-default-consumer-contract-v1'}:
+                                       'python-default-consumer-contract-v1',
+                                       'python-cross-object-contract-v1'}:
                 anchors = [citation.start_line for citation in self.decision.supporting_citations
                            if citation.validate_against(permitted).revision_side == 'head'
                            and citation.validate_against(permitted).path == self.claim.file
