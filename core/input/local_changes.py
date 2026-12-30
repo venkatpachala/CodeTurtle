@@ -11,9 +11,11 @@ def capture(repo, *, staged):
     environment = {**os.environ, 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1',
                    'GIT_AUTHOR_NAME': 'CodeTurtle snapshot', 'GIT_AUTHOR_EMAIL': 'snapshot@example.invalid',
                    'GIT_COMMITTER_NAME': 'CodeTurtle snapshot', 'GIT_COMMITTER_EMAIL': 'snapshot@example.invalid'}
-    def git(*args):
-        return subprocess.check_output(['git', '-c', 'core.hooksPath=/dev/null', '-C', str(repo), *args],
-                                       env=environment, stderr=subprocess.DEVNULL, timeout=30).decode().strip()
+    def git(*args, input_bytes=None):
+        return subprocess.check_output(['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
+                                        '-C', str(repo), *args],
+                                       input=input_bytes, env=environment, stderr=subprocess.DEVNULL,
+                                       timeout=30).decode().strip()
     repo = Path(git('rev-parse', '--show-toplevel')).resolve()
     base = git('rev-parse', 'HEAD')
     with tempfile.TemporaryDirectory(prefix='codeturtle-index-') as directory:
@@ -56,9 +58,7 @@ def capture(repo, *, staged):
                 used += len(body)
                 if used > 32_000_000:
                     raise ValueError("Local snapshot exceeds the 32 MB source limit.")
-                digest = subprocess.check_output(
-                    ['git', '-C', str(repo), 'hash-object', '-w', '--no-filters', '--stdin'],
-                    input=body, env=environment, timeout=30).decode().strip()
+                digest = git('hash-object', '-w', '--no-filters', '--stdin', input_bytes=body)
                 git('update-index', '--add', '--cacheinfo', mode, digest, name)
             tree = git('write-tree')
         commit = git('commit-tree', tree, '-p', base, '-m', 'CodeTurtle tracked local snapshot')

@@ -106,3 +106,24 @@ def test_committed_input_errors_have_controlled_exit(tmp_path):
     subprocess.check_call(['git', 'init', str(tmp_path)])
     result = runner.invoke(app, ['review', '--repo', str(tmp_path), '--base', 'missing-revision'])
     assert result.exit_code == 3 and 'Review unavailable' in result.output
+
+
+def test_local_capture_does_not_run_configured_fsmonitor(tmp_path):
+    from core.input.local_changes import capture
+
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(tmp_path), *args]).decode().strip()
+    git('init')
+    git('config', 'user.name', 'fixture')
+    git('config', 'user.email', 'fixture@example.invalid')
+    (tmp_path / 'source.py').write_text('value = 1\n')
+    git('add', '.')
+    git('commit', '-m', 'baseline')
+    marker = tmp_path / 'executed'
+    hook = tmp_path / 'monitor'
+    hook.write_text('#!/bin/sh\ntouch "' + str(marker) + '"\nprintf "token\\0"\n')
+    hook.chmod(0o700)
+    git('config', 'core.fsmonitor', str(hook))
+    (tmp_path / 'source.py').write_text('value = 2\n')
+    capture(tmp_path, staged=False)
+    assert not marker.exists()
