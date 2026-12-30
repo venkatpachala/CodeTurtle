@@ -1060,74 +1060,85 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
     pending = set(pending_ids)
     if pending_id is not None:
         pending.add(pending_id)
-    accepted_navigation = []
-    contextual_documents = []
-    def priority(indexed):
-        index, entry = indexed
-        if entry.get('id') in pending:
-            return 0, -index
-        if (stage.startswith('semantic_proof') and entry.get('request', {}).get('tool') == 'find_value_consumers'
-                and entry.get('result', {}).get('status') == 'captured'):
-            return 1, -index
-        return 2, -index
+    def pack_navigation():
+        nonlocal package, limit
+        accepted_navigation = []
+        contextual_documents = []
+        def priority(indexed):
+            index, entry = indexed
+            if entry.get('id') in pending:
+                return 0, -index
+            if (stage.startswith('semantic_proof') and entry.get('request', {}).get('tool') == 'find_value_consumers'
+                    and entry.get('result', {}).get('status') == 'captured'):
+                return 1, -index
+            return 2, -index
 
-    for index, entry in sorted(enumerate(navigation), key=priority):
-        if tools is not None and getattr(tools,'navigation_packets',{}).get(entry.get('id'))!=json.dumps(entry,sort_keys=True):
-            omit('source_results',index,entry,'unauthenticated_navigation_result',True)
-            continue
-        if entry.get('id') in getattr(tools, 'optional_contract_ids', ()):
-            contextual_documents.append((index, entry))
-            continue
-        raw = entry['result'].get('observation')
-        if (windows and raw and entry['id'] not in pending and any(
-                obs['revision_sha'] == raw['revision_sha'] and obs['path'] == raw['path']
-                and obs['revision_side'] == raw['revision_side']
-                and obs['start_line'] <= raw['start_line'] <= raw['end_line'] <= obs['end_line']
-                and obs['file_sha256'] == raw['file_sha256']
-                for obs in package['context_observations'])):
-            omit('source_results', index, entry, 'historical_source_in_complete_operation')
-            continue
-        trial=copy.deepcopy(package);trial.setdefault('source_results',[]).append(entry)
-        if size(trial) <= (hard_limit if entry.get('id') in pending else limit):
-            package=trial
-            limit = max(limit, size(package))
-            accepted_navigation.append((index, entry))
-            observation = entry.get('result', {}).get('observation')
-            if isinstance(observation, dict) and tools is not None:
-                canonical = getattr(tools, 'source_observations', {}).get(observation.get('id'))
-                view = getattr(tools, 'evidence_view', None)
-                if (canonical is not None and view is not None
-                        and canonical.model_dump(mode='json') == observation
-                        and view.authenticate(canonical, (canonical.path,))):
-                    seen.add(canonical.id)
-        else:
-            contextual = entry.get('request', {}).get('tool') == 'find_value_consumers'
-            omit('source_results',index,entry,'navigation_request_omission',not contextual)
-    if accepted_navigation:
-        package['source_results'] = [entry for _, entry in sorted(accepted_navigation)]
-    if contextual_documents:
-        # Protect original authority ahead of optional history. A compact
-        # source lead never counts as delivery of a navigation envelope.
-        for index, entry in list(contextual_documents):
-            raw = entry['result'].get('observation', {})
-            obs = getattr(tools, 'source_observations', {}).get(raw.get('id'))
-            if (obs and obs.model_dump(mode='json') == raw
-                    and tools.evidence_view.authenticate(obs, (obs.path,))):
-                envelope = copy.deepcopy(package)
-                envelope.setdefault('source_results', []).insert(0, entry)
-                if size(envelope) <= limit and not package.get("producer_windows"):
-                    package = envelope
-                    seen.add(obs.id)
-                    contextual_documents.remove((index, entry))
-                    continue
-                trial = copy.deepcopy(package)
-                trial.setdefault('document_leads', []).append(raw)
-                if size(trial) <= hard_limit:
-                    package = trial
-                    limit = max(limit, size(package))
-                    seen.add(obs.id)
-                    contextual_documents.remove((index, entry))
-                    omit('source_results', index, entry, 'navigation_metadata_omitted_source_retained')
+        for index, entry in sorted(enumerate(navigation), key=priority):
+            if tools is not None and getattr(tools,'navigation_packets',{}).get(entry.get('id'))!=json.dumps(entry,sort_keys=True):
+                omit('source_results',index,entry,'unauthenticated_navigation_result',True)
+                continue
+            if entry.get('id') in getattr(tools, 'optional_contract_ids', ()):
+                contextual_documents.append((index, entry))
+                continue
+            raw = entry['result'].get('observation')
+            if (windows and raw and entry['id'] not in pending and any(
+                    obs['revision_sha'] == raw['revision_sha'] and obs['path'] == raw['path']
+                    and obs['revision_side'] == raw['revision_side']
+                    and obs['start_line'] <= raw['start_line'] <= raw['end_line'] <= obs['end_line']
+                    and obs['file_sha256'] == raw['file_sha256']
+                    for obs in package['context_observations'])):
+                omit('source_results', index, entry, 'historical_source_in_complete_operation')
+                continue
+            trial=copy.deepcopy(package);trial.setdefault('source_results',[]).append(entry)
+            if size(trial) <= (hard_limit if entry.get('id') in pending else limit):
+                package=trial
+                limit = max(limit, size(package))
+                accepted_navigation.append((index, entry))
+                observation = entry.get('result', {}).get('observation')
+                if isinstance(observation, dict) and tools is not None:
+                    canonical = getattr(tools, 'source_observations', {}).get(observation.get('id'))
+                    view = getattr(tools, 'evidence_view', None)
+                    if (canonical is not None and view is not None
+                            and canonical.model_dump(mode='json') == observation
+                            and view.authenticate(canonical, (canonical.path,))):
+                        seen.add(canonical.id)
+            else:
+                contextual = entry.get('request', {}).get('tool') == 'find_value_consumers'
+                omit('source_results',index,entry,'navigation_request_omission',not contextual)
+        if accepted_navigation:
+            package['source_results'] = [entry for _, entry in sorted(accepted_navigation)]
+        return contextual_documents
+
+    def pack_contextual_documents(contextual_documents):
+        nonlocal package, limit
+        if contextual_documents:
+            # Protect original authority ahead of optional history. A compact
+            # source lead never counts as delivery of a navigation envelope.
+            for index, entry in list(contextual_documents):
+                raw = entry['result'].get('observation', {})
+                obs = getattr(tools, 'source_observations', {}).get(raw.get('id'))
+                if (obs and obs.model_dump(mode='json') == raw
+                        and tools.evidence_view.authenticate(obs, (obs.path,))):
+                    envelope = copy.deepcopy(package)
+                    envelope.setdefault('source_results', []).insert(0, entry)
+                    if size(envelope) <= limit and not package.get("producer_windows"):
+                        package = envelope
+                        seen.add(obs.id)
+                        contextual_documents.remove((index, entry))
+                        continue
+                    trial = copy.deepcopy(package)
+                    trial.setdefault('document_leads', []).append(raw)
+                    if size(trial) <= hard_limit:
+                        package = trial
+                        limit = max(limit, size(package))
+                        seen.add(obs.id)
+                        contextual_documents.remove((index, entry))
+                        omit('source_results', index, entry, 'navigation_metadata_omitted_source_retained')
+
+    contextual_documents = []
+    if pending_role_id is None:
+        contextual_documents = pack_navigation()
+        pack_contextual_documents(contextual_documents)
     metadata_packets=[]
     admitted_roles = []
     for index,row in sorted(enumerate(rows), key=lambda item: (
@@ -1208,6 +1219,11 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
         else:
             omit(context_key,index,row,'required_question_request_omission',True)
             row.update(role_status='clipped',reason='required_question_request_omission')
+    if pending_role_id is not None:
+        # Spend the optional history allowance only after the required
+        # recovery question has had its chance at the exact packet cap.
+        contextual_documents = pack_navigation()
+        pack_contextual_documents(contextual_documents)
     if package.get('producer_windows'):
         # Required question rows have had their turn. Avoid spending the
         # remaining capacity merely to repeat background and diagnostics.
