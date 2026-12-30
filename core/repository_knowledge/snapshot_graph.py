@@ -715,7 +715,8 @@ class SnapshotLeadRetrieval:
                     result['graph_reason'] = 'provider_failed'
             else:
                 result['truncated'] = True
-        graph_leads = len(leads)
+        raw_graph_leads = tuple(edge for _, _, edge in leads)
+        graph_leads = len(raw_graph_leads)
         result['graph_lead_count'] = graph_leads
         # Lexical discovery is separately charged when this route admits it.
         lexical = ()
@@ -754,6 +755,9 @@ class SnapshotLeadRetrieval:
                     '_selected_edges': [edge for edge in relationships
                                         if relationship_anchors_source(edge, kind, name, first, last)]})
                 for name, first, last in selected]
+        def edge_key(edge):
+            return json.dumps(edge, sort_keys=True)
+        selected_relationships = {edge_key(edge) for _, _, relation in leads for edge in relation['_selected_edges']}
         grouped = {}
         for name, line, relation in leads:
             if self.budget._active_used(time.monotonic()) >= self.budget.max_seconds:
@@ -828,7 +832,30 @@ class SnapshotLeadRetrieval:
         result['n'] = len(result['matches'])
         result['text'] = '\n'.join(f"{h['path']}:{h['line']}: {h.get('text','')}" for h in result['matches'])
         result['retrieval_budget'] = {'queries': self.budget.queries, 'spans': self.budget.spans, 'chars': self.budget.chars}
+        matches_by_edge = {}
+        for hit in result['matches']:
+            for edge in hit.get('relationships', ()):
+                matches_by_edge.setdefault(edge_key(edge), []).append(hit.get('observation_id'))
+        lineage = []
+        seen_relationships = set()
+        for rank, edge in enumerate(raw_graph_leads, 1):
+            identity = tuple(edge.get(k) for k in ('source_path', 'source_symbol', 'target_path',
+                                                  'target_symbol', 'relation', 'path', 'line'))
+            relationship_key = edge_key(edge)
+            observations = matches_by_edge.get(relationship_key, ())
+            lineage.append({k: edge[k] for k in ('artifact_id', 'source_path', 'source_symbol',
+                            'target_path', 'target_symbol', 'path', 'line', 'relation', 'confidence',
+                            'resolution') if k in edge} | {
+                'rank': rank, 'duplicate_anchor': identity in seen_relationships,
+                'source_selected': relationship_key in selected_relationships,
+                'preview_returned': bool(observations),
+                'preview_observations': [oid for oid in observations if oid],
+            })
+            seen_relationships.add(identity)
         self.trace.append({'symbol': symbol, 'kind': kind, 'side': side, 'graph_status': result['graph_status'],
+                           'snapshot_id': self.snapshot.id, 'revision_sha': result['revision_sha'],
+                           'seed_path': path, 'relationship_lineage': lineage,
+
                            'graph_reason': result.get('graph_reason'), 'graph_leads': graph_leads,
                            'lexical_status': result['lexical_status'], 'providers': providers,
                            'graph_observation_ids': [h['observation_id'] for h in result['matches']
