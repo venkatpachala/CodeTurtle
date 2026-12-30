@@ -1,6 +1,6 @@
 # CLI Reference
 
-Configure credentials in `.env` — see [`.env.example`](../.env.example).
+For current commands and private configuration use the [preview CLI reference](cli-reference.md) and [configuration guide](configuration.md). The legacy PR commands below also accept the explicit environment. Repository `.env` files are not loaded.
 
 ## WSL client with Ollama on Windows
 

@@ -6,7 +6,7 @@ A repo can declare how CodeTurtle reviews it. The CLI and the GitHub Action both
 
 Later wins:
 
-1. `config.py` / `Settings` (including `.env`)
+1. `config.py` / `Settings` (explicit environment and private user configuration)
 2. Environment variables
 3. `.codeturtle.yaml` (or `--config` / `CODETURTLE_CONFIG`)
 4. **CLI flags** (highest): `--dry-run` / `--comment`

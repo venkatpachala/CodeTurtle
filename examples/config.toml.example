@@ -1,0 +1,8 @@
+# Copy into a private ~/.codeturtle/config.toml to configure Ollama.
+# Prefer codeturtle init for first-run setup. Keep credentials out of a checkout.
+llm_backend = "ollama"
+ollama_model = "qwen2.5-coder:7b"
+ollama_base_url = "http://127.0.0.1:11434"
+# ollama_context_tokens = 8192
+# For an explicitly selected OpenAI review, set OPENAI_API_KEY privately.
+# openai_model = "gpt-6.2-sol"

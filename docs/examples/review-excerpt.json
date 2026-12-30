@@ -1,0 +1,40 @@
+{
+  "schema_version": "2.6",
+  "policy": {
+    "decision": "COMMENT",
+    "reasons": [
+      "partial_analysis",
+      "unresolved_hypotheses"
+    ],
+    "approval_eligible": false,
+    "review_disposition": "NEEDS_REVIEW"
+  },
+  "target": {
+    "repo": "",
+    "number": 0,
+    "base_sha": "2668555d48932b178607fa1591c5dc40f0c29827",
+    "head_sha": "22c7919f93cfcef1b2cdf8093276b7831cac7f2b",
+    "diff_sha256": "38647a5eb3f6e7d9b789ca47a757317cccdf0b08f72b86d870e8b0b724e9578b",
+    "comparison_base_sha": ""
+  },
+  "product_findings": [
+    {
+      "id": "F-001",
+      "file": "app.py",
+      "line": 4,
+      "severity": "medium",
+      "evidence_level": "bounded_source_rule",
+      "verification_id": "FV-C-001",
+      "title": "Envelope.__init__: return contract violated",
+      "execution_path": [
+        "Envelope.__init__",
+        "Envelope.render",
+        "Registry.add",
+        "Registry.consume"
+      ],
+      "expected": "'plain'",
+      "actual": "'encoded'",
+      "verification_status": "verified"
+    }
+  ]
+}

@@ -1,29 +1,14 @@
 # Contributing
 
-## Setup
+Use Python 3.11 or later, Git and uv. Install the locked development environment.
 
-Python 3.11+.
-
-```bash
-uv sync
-pip install -e ".[ollama,graphify]"
+```sh
+git clone https://github.com/venkatpachala/CodeTurtle.git
+cd CodeTurtle
+uv sync --frozen
+uv run --frozen codeturtle --help
+uv run --frozen codeturtle demo --output /tmp/codeturtle-demo.md
+uv run --frozen python -m pytest -q -ra -p no:cacheprovider
 ```
 
-`codeturtle --help` must work.
-
-## Checks before PR
-
-```bash
-codeturtle --help
-uv run python -m pytest tests/test_real_pilot.py -q
-```
-
-Both must pass. Do not commit `.env` or tokens.
-
-## Reviews
-
-Default is `--dry-run`. Do not `--comment` on repos you do not own.
-
-## Issues
-
-Paste `--dry-run -v` logs with tokens redacted.
+Restricted Graphify extraction tests use the qualified Linux setup in the [validation workflow](.github/workflows/production-validation.yml). Describe the behavior change, reproduction and tests in a pull request. Preserve source identity, verification policy, and explicit incomplete outcomes. Use synthetic or authorized examples with no credentials or sensitive source. See the [engineering instructions](AGENTS.md) and [security reporting](SECURITY.md).

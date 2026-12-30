@@ -1,113 +1,105 @@
 # CodeTurtle
 
-CodeTurtle is an experimental developer preview for evidence-driven Python code review. It reviews immutable BASE and HEAD revisions, gathers repository context, investigates suspected introduced defects, and produces a report with explicit evidence and unresolved obligations.
+**Repository-aware code review for your terminal.** Compare Git revisions, investigate changed Python behavior, and produce evidence-backed reports using static analysis, a local Ollama model, or your own supported OpenAI API key.
 
-The main workflow is report-only. Static review makes no model requests and does not execute target code. Model-assisted review requires an explicit opt-in and configured provider admission. Publication and behavioral execution remain separate, guarded operations.
+[![Production contract validation](https://github.com/venkatpachala/CodeTurtle/actions/workflows/production-validation.yml/badge.svg)](https://github.com/venkatpachala/CodeTurtle/actions/workflows/production-validation.yml)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776ab)](https://github.com/venkatpachala/CodeTurtle/blob/main/pyproject.toml)
+[![MIT license](https://img.shields.io/badge/License-MIT-2ea44f)](LICENSE)
 
-Model-assisted investigations can carry authenticated constructor evidence into a later consumer review and prioritize pending source answers within the remaining prompt budget. Partial source is a navigation aid. [Offline results and limits](docs/vnext/tasks/20261230-ri10.md)
+Experimental developer preview · Report-only workflow · Python-focused semantic analysis
 
-## Install
+### See a review
 
-Use Python 3.11 or later and Git. The qualified Graphify extraction profile uses Python 3.12 on Linux with the qualified Bubblewrap 0.11.1 controls.
+The offline demo uses two versions of a small Python repository and scripted inference. This excerpt is from the generated report.
 
-```sh
-git clone https://github.com/venkatpachala/CodeTurtle.git
-cd CodeTurtle
-python -m pip install .
-codeturtle --help
-codeturtle preview doctor
+```text
+Decision    NEEDS_REVIEW
+Analysis    partial
+Finding     F-001 — Envelope.__init__: return contract violated (medium)
+Location    app.py:4
+BASE return 'plain'
+HEAD return 'encoded'
+Disposition STATIC_CONFIRMED · Blocking False
 ```
 
-For locked development, install `uv` and run `uv sync --frozen`. Graphify 0.9.50 is pinned. No graph database, embedding service, GPU or vector database is required for the default architecture. Graph extraction can degrade explicitly when its restricted execution profile is unavailable.
+[Full Markdown report](docs/examples/demo-review.md) · [Matching control](docs/examples/demo-control.md) · [JSON excerpt](docs/examples/review-excerpt.json)
 
-## Review a local repository
+## Quick start
 
-Commit the revisions to review, then select the BASE and HEAD you intend to compare.
-
-```sh
-codeturtle preview local --repo /path/to/repository --base BASE_SHA --head HEAD_SHA --output review.json
-codeturtle report review.json --output review.md
-codeturtle explain review.json FINDING_OR_ADVISORY_ID
-```
-
-Dirty and untracked source files are outside the review snapshot. Keep output artifacts outside reviewed source. The default review is static. A static result can be incomplete and return `NEEDS_REVIEW`.
-
-For a GitHub PR, supply its current full revision hashes. CodeTurtle verifies those pins during ingestion.
+Install from GitHub with Python 3.11 or later and Git available.
 
 ```sh
-codeturtle preview pr owner/repository#123 --base FULL_BASE_SHA --head FULL_HEAD_SHA --output review.json
+uv tool install git+https://github.com/venkatpachala/CodeTurtle.git
 ```
 
-These commands do not post GitHub reviews, approve or merge PRs. The [developer guide](docs/DEVELOPER_PREVIEW.md) covers authentication and report-only CI.
-
-## Repository intelligence and model-assisted review
-
-The canonical retrieval profile combines authenticated Graphify artifacts with lexical search. AST analysis distinguishes overload declarations from runtime implementations, groups related changed operations, and conservatively navigates imports, callers, callees, constructor/member bindings and callback references. BASE and HEAD observations retain their revision, path, source spans and hashes.
-
-The R13A engineering branch adds authenticated proof-source references and prioritizes requested tool feedback while preserving the full audit ledger. The default 22,000-character request ceiling remains unchanged. OpenAI proof overflow and dependency-free directional assessment are opt-in and retain shared budgets and independent verification. These offline improvements do not establish native analytical accuracy. See the [R13A engineering record](docs/vnext/tasks/20261228-r13a-context-evidence-delivery.md).
-
-Use `--profile lexical` for an explicit lexical-only experimental control. Graph-assisted retrieval reports unavailable or incomplete artifacts and preserves lexical lookup. Graph relationships supply contextual leads. They cannot establish runtime dispatch, behavioral correctness or the absence of callers.
-
-An opted-in semantic review can request bounded, read-only repository tools, including `search_code`, `find_file`, `read_source`, `read_diff`, `graph_neighbors`, `resolve_symbol` and targeted navigation helpers. Missing evidence can trigger a follow-up within shared review budgets. Packing prioritizes authenticated operations and records omissions. Up to two independent review groups can run concurrently while sharing cancellation and financial/provider reservations.
-
-The development retrieval profile starts with 16 local queries and can expand to 64 after novel evidence. Span, source-character, prompt, provider-call and wall-time limits remain separate. Local retrieval capacity does not authorize paid requests. Unsupported receiver bindings, dynamic dispatch and subprocess boundaries remain explicit.
-
-The review shares a monotonic wall deadline and an active retrieval allowance across workers. Provider waiting counts toward the overall deadline. Local graph, retrieval and tool work consume shared active time. Tool records distinguish source captured, authenticated, delivered and omitted.
-
-### Providers
-
-CodeTurtle supports Ollama and OpenAI. Configure provider values in the owner-controlled environment or private CodeTurtle user configuration. `codeturtle init` masks credential input and writes private configuration. Never place credentials in source or commit them.
+For pipx, use `pipx install git+https://github.com/venkatpachala/CodeTurtle.git`. Both install the `codeturtle` executable. See the [installation guide](docs/installation.md) for platform details, version pinning, updates, and removal.
 
 ```sh
-# Use an already available local Ollama model.
-export LLM_BACKEND=ollama
-export OLLAMA_MODEL=YOUR_INSTALLED_MODEL
-export OLLAMA_BASE_URL=http://localhost:11434
-
-# Alternatively select the supported OpenAI configuration.
-export LLM_BACKEND=openai
-export OPENAI_MODEL=gpt-6.2-sol
-# Supply OPENAI_API_KEY through your private credential mechanism.
+codeturtle doctor
+codeturtle demo --output demo-review.md
+codeturtle review --repo . --base main --head HEAD --output review.md
 ```
 
-`--model` opts a preview into semantic inference. OpenAI requests still require valid credentials, available credit and explicit financial admission. Cost estimates are admission estimates and do not guarantee an exact bill. Provider failures and budget exhaustion remain incomplete review outcomes. `doctor` checks local configuration without contacting either provider.
+The demo needs no local model or API key. The review command uses static analysis by default. Run it from your repository, or set `--repo` to another checkout. Replace `main` with the base branch or commit for your change.
 
-## Investigation, verification and decisions
+Review tracked working-tree changes with `codeturtle review --working-tree` or review the index with `codeturtle review --staged`. Both compare against `HEAD`. To save machine-readable output, add `--format json --output review.json`, then run `codeturtle report --input review.json --output review.md`. [Repository review guide](docs/reviewing-repositories.md)
 
-Discovery produces hypotheses. Investigation gathers supporting and opposing source evidence and preserves unresolved dependencies and requirement authority. Independent verification and deterministic policy govern promoted findings. A citation or model agreement cannot establish a verified defect.
+## Choose a model
 
-Claim-specific investigation tracks which dependencies are needed for a particular trigger and can schedule proof-ready work before further discovery. The bounded verifier independently replays selected method paths for supported fresh constructors, literal receiver state and an unchanged authenticated compatibility contract. Cross-file receiver relationships can guide retrieval while their runtime feasibility remains unresolved.
-
-Local reports and explanations can include source-supported concerns and compatibility warnings with directional source anchors and explicit assumptions. These advisories are nonblocking and local to the report. Verified findings require independent evidence and applicable authority.
-
-Canonical dispositions include `NO_BLOCKERS_FOUND`, `BLOCK`, `NEEDS_REVIEW` and `INCONCLUSIVE`. Their CLI exits are 0, 1, 2 and 3. High/critical blocking requires the established evidence policy. Incomplete work prevents an eligible clean conclusion. `NO_BLOCKERS_FOUND` describes the inspected scope and does not prove correctness.
-
-Behavioral execution is disabled by default. The preview and MCP tools provide no target execution switch. Eligible behavioral checks use the separately authorized restricted verifier with pinned source, qualified expectations and explicit execution provenance. Legacy publishing commands have their own safeguards and are outside the report-only examples.
-
-## MCP and coding agents
+**Ollama.** Start your local Ollama server and make a compatible model available. Choose a model and memory budget suited to your machine. The model name below illustrates configuration.
 
 ```sh
-codeturtle preview mcp --workspace /path/to/owner-selected/workspace
+OLLAMA_NO_CLOUD=1 ollama serve
+# In another terminal
+ollama pull qwen2.5-coder:7b
+codeturtle init --provider ollama --model qwen2.5-coder:7b --non-interactive
+codeturtle models list
+codeturtle review --provider ollama --model qwen2.5-coder:7b \
+  --local-only --base main --head HEAD --max-requests 4 --timeout 120
 ```
 
-The stdio server exposes `review_local`, `report`, `status` and `explain`. Reviews are static and confined to the selected workspace. The packaged [CodeTurtle preview skill](skills/codeturtle-preview/SKILL.md) describes the same report-only workflow. Preview artifact handling is qualified on Linux. Windows support remains limited.
-
-## Evaluation and current limitations
-
-The latest exposed development pilot reviewed four PRs. Discovery recovered two known annotated defect roots. One native proof response supported a regression. The pipeline produced **zero independently verified findings** and **zero false defect allegations on the two scoped controls**. All four reviews remained analytically partial. Broader analytical precision and recall remain unqualified.
-
-Offline fixtures test extraction, relationship validity, authenticated capture, serialized context retention, recovery, verification policy and financial accounting separately. Scripted model responses demonstrate protocol mechanics. They do not measure native reasoning or analytical precision and recall. Frozen evaluator labels and future fixes stay outside reviewer inputs.
-
-Known limits include bounded indexing coverage, unresolved dynamic and decorated dispatch, incomplete external contracts, development-only model qualification and platform-dependent isolation. The R8–R12 checkpoint establishes deterministic mechanics and one scripted method verification positive. Historical cases still contain unresolved evidence, and advisory quality needs native evaluation. See [evaluation methodology](docs/EVALUATION.md), [architecture](docs/vnext/HLD.md), [security](docs/vnext/SECURITY.md), [current state](docs/vnext/STATE.md), [R10.5–R12 qualification](docs/vnext/tasks/20261227-r105-r12-qualification.md) and the [native development evaluation](docs/vnext/tasks/20261226-post-overhaul-native-results.md).
-
-## Development
+**OpenAI.** Supply `OPENAI_API_KEY` through your environment or private configuration. Hosted review can transmit source and incur API charges. Use a [supported priced model](docs/providers.md) and set an explicit estimated spend cap in USD.
 
 ```sh
-uv sync --frozen
-uv run python -m pytest -q -ra
-uv build --wheel
+codeturtle review --provider openai --model gpt-6.2-sol \
+  --base main --head HEAD --max-cost 0.25 --max-requests 4 --timeout 120
 ```
 
-The main CI workflow validates contracts across supported Python versions and runs the complete Linux suite with actual restricted Graphify extraction. Docker-dependent and preserved historical-mount diagnostics have explicit qualification gates. No paid inference is part of CI.
+Admission estimates and reconciled usage are separate. An estimate does not guarantee the invoice amount. The preview has no configurable OpenAI-compatible endpoint. [Provider setup and cost controls](docs/providers.md) · [Configuration](docs/configuration.md) · [Privacy](docs/privacy.md)
 
-[Contributing](CONTRIBUTING.md) · [License](LICENSE) · [Developer guide](docs/DEVELOPER_PREVIEW.md)
+## How it works
+
+A change inside one function can affect a caller or consumer in another file. CodeTurtle uses repository context to trace those connections and preserves the revision and location of source used to support a claim.
+
+```mermaid
+flowchart LR
+  G["Git revisions"] --> S["Snapshot and change analysis"]
+  S --> R["Repository intelligence<br/>Python index, lexical search, optional Graphify"]
+  R --> E["Evidence selection"]
+  E --> I["Investigation"]
+  M["Explicit model selection<br/>Ollama or OpenAI"] --> I
+  I --> V["Independent verification and review policy"]
+  V --> O["Markdown or JSON report"]
+```
+
+Graphify is optional context. Its inferred links guide exploration, and source authentication and verification remain separate. Model-assisted investigations can request source and reassess once after recovering specific missing evidence under the existing limits.
+
+## Read the result
+
+A confirmed finding states a trigger, its BASE and HEAD consequences, and supporting source. Advisories and unresolved investigations are separate. A completed report can still describe a partial review. Configuration limitations, missing source, unsupported behavior, and budget stops can leave a report inconclusive.
+
+The preview is a Python-focused aid to human review. Native analytical accuracy, broad repository coverage, and production reliability remain unqualified. The documented preview produces local reports or CI artifacts. It does not approve, merge, publish comments, or execute target code. [Report guide](docs/review-reports.md) · [Current limitations and roadmap](docs/roadmap.md)
+
+## Commands and project links
+
+| Task | Command |
+|---|---|
+| Help or installed version | `codeturtle --help` · `codeturtle --version` |
+| Private setup | `codeturtle init` · `codeturtle config show` · `codeturtle config validate` |
+| Check local dependencies | `codeturtle doctor` · `codeturtle models list` |
+| Try the synthetic fixture | `codeturtle demo` · `codeturtle demo --control` |
+| Review or render a report | `codeturtle review --help` · `codeturtle report --help` |
+
+[CLI reference](docs/cli-reference.md) · [Troubleshooting](docs/troubleshooting.md) · [Developer setup and contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/roadmap.md)
+
+CodeTurtle is available under the [MIT license](LICENSE).
