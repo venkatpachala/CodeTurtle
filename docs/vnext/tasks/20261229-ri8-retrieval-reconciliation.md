@@ -70,7 +70,7 @@ codeturtle report review.json --output review.md
 codeturtle explain review.json FINDING_OR_ADVISORY_ID
 ```
 
-The [developer preview guide](../DEVELOPER_PREVIEW.md) supplies onboarding and CLI commands.
+The [developer preview guide](../../DEVELOPER_PREVIEW.md) supplies onboarding and CLI commands.
 
 The following commands ran from the historical RI worktree, which owns the locked runner and private receipts. `checkouts` below identifies the detached exact source projection. The launcher inputs were evaluator-free. Every final replay, score, shard and installation command returned 0.
 

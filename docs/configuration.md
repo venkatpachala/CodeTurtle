@@ -17,6 +17,7 @@ The inspection commands show selected settings and credential availability witho
 | `OPENAI_MODEL` | Default OpenAI model when no `--model` is given |
 | `OPENAI_REASONING_EFFORT` | Reasoning effort for supported OpenAI models |
 | `OLLAMA_BASE_URL` | Ollama server URL, normally `http://127.0.0.1:11434` |
+| `OLLAMA_LOCAL_ONLY` | Enforce loopback transport when selecting Ollama |
 | `OLLAMA_MODEL` | Default Ollama model when no `--model` is given |
 | `OLLAMA_CONTEXT_TOKENS` | Explicit context window for the local model |
 | `LLM_BACKEND` | Provider preference for workflows that use configuration selection |

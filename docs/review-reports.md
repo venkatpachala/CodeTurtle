@@ -19,4 +19,4 @@ codeturtle report --input review.json --output review.md
 | `unresolved`, `investigations` | Outstanding questions and evidence |
 | `source_observations` | Source text and authenticated location metadata |
 
-The [JSON excerpt](examples/review-excerpt.json) is a projection from the synthetic case. Use a complete JSON report as input to `codeturtle report`. Artifacts can contain repository source.
+The [JSON excerpt](examples/review-excerpt.json) is a projection from a separate run of the same synthetic case. Use a complete JSON report as input to `codeturtle report`. Artifacts can contain repository source.
