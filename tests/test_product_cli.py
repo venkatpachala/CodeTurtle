@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 
 from typer.testing import CliRunner
+from click import unstyle
 from cli.main import app
 
 runner = CliRunner()
@@ -39,9 +40,10 @@ def test_local_snapshot_keeps_index_and_working_files(tmp_path):
     assert file.read_text() == 'x = 3\n'
 
 
-def test_hosted_admission_requires_explicit_cost():
+def test_hosted_admission_requires_explicit_cost(monkeypatch):
+    monkeypatch.setenv('FORCE_COLOR', '1')
     result=runner.invoke(app,['review','--provider','openai'])
-    assert result.exit_code == 2 and '--max-cost' in result.output
+    assert result.exit_code == 2 and '--max-cost' in unstyle(result.output)
 
 
 def test_snapshot_does_not_execute_repository_clean_filter(tmp_path):
