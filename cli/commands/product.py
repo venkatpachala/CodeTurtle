@@ -42,6 +42,8 @@ def models_list():
 
 
 def review(
+    ctx: typer.Context,
+    target: str | None = typer.Argument(None),
     repo: Path = typer.Option(Path('.'), exists=True, file_okay=False),
     base: str = typer.Option('HEAD~1'),
     head: str = 'HEAD',
@@ -58,6 +60,15 @@ def review(
     staged: bool = False,
 ):
     """Review committed revisions and write an evidence-backed report."""
+    if target is not None:
+        from cli.commands.review import review as legacy_review
+        legacy = typer.Typer()
+        legacy.command()(legacy_review)
+        from typer.main import get_command
+        get_command(legacy).main(args=[target, *ctx.args], prog_name='codeturtle review-pr', standalone_mode=False)
+        return
+    if ctx.args:
+        raise typer.BadParameter('Unknown review options: ' + ' '.join(ctx.args))
     import tempfile
     from config import settings
     from core.output.publication import render_review_report

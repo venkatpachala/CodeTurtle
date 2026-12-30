@@ -52,7 +52,7 @@ class TestCliHelp(unittest.TestCase):
             self.assertIn(name, blob)
 
     def test_review_help_defaults_dry_run(self):
-        proc = _run("review", "--help")
+        proc = _run("review-pr", "--help")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         blob = re.sub(r"\x1b\[[0-9;]*m", "", (proc.stdout or "") + (proc.stderr or ""))
         self.assertIn("--dry-run", blob)

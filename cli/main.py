@@ -27,7 +27,7 @@ app.command(name="list-sessions")(session.list_sessions)
 app.command()(init.init)
 app.command("review-pr")(review.review)
 from cli.commands import product
-app.command("review")(product.review)
+app.command("review", context_settings={"allow_extra_args": True, "ignore_unknown_options": True})(product.review)
 app.command("doctor")(product.doctor)
 app.command("demo")(product.demo)
 app.add_typer(product.config_app, name="config")
