@@ -1,8 +1,9 @@
 """Public report-only entry points over the qualified preview service."""
 import contextlib
-import io
 import json
-from importlib.metadata import version
+import math
+import subprocess
+import sys
 from pathlib import Path
 
 import typer
@@ -82,7 +83,6 @@ def review(
         raise typer.BadParameter('Choose static, ollama, or openai and markdown or json.')
     if local_only and provider == 'openai':
         raise typer.BadParameter('Local-only mode requires static or Ollama.')
-    import math
     if max_cost is not None and not math.isfinite(max_cost):
         raise typer.BadParameter('--max-cost must be finite.')
     if provider == 'openai' and (max_cost is None or max_cost <= 0):
@@ -113,7 +113,7 @@ def review(
         with tempfile.TemporaryDirectory(prefix='codeturtle-report-') as directory:
             path = Path(directory) / 'review.json'
             # Existing engine diagnostic prints go to stderr, keeping JSON clean.
-            with contextlib.redirect_stdout(__import__('sys').stderr):
+            with contextlib.redirect_stdout(sys.stderr):
                 result = preview.local_review(repo, base, head, path, model=provider != 'static',
                     profile=profile, calls=max_requests, seconds=timeout)
             body = json.dumps(result.to_dict(), indent=2) if format == 'json' else render_review_report(result)
@@ -123,7 +123,7 @@ def review(
             else:
                 typer.echo(body)
             raise typer.Exit(result.policy_outcome.exit_code)
-    except (ValueError, OSError, __import__("subprocess").SubprocessError):
+    except (ValueError, OSError, subprocess.SubprocessError):
         typer.echo('Review unavailable. Check Git revisions, local changes, provider configuration and limits.', err=True)
         raise typer.Exit(3)
     finally:
