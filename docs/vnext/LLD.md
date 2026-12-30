@@ -1,3 +1,7 @@
+# RI-10 behavioral investigation closure — 2026-12-30
+
+Field-qualified value requests can resolve an exact changed receiver write to the enclosing method. An authenticated same-class literal-key write may expose a later guard. Promotion across that registration requires paired source in proof, fresh receiver replay and unchanged authority. P5 limits secondary expansion and tracks physical lookups. [Engineering record](tasks/20261230-ri10-closure.md)
+
 # RI-10 investigation context — 2026-12-30
 
 DiscoveryMemory remembers delivered observation identities and revalidates paired producers against EvidenceView. ReviewBudget.packet_plan supplies a soft target and hard remaining cap. pack_request_context protects pending answers and opposing evidence. Atomic admission and prompt-bound delivery receipts remain separate controls. [Engineering record](tasks/20261230-ri10.md)

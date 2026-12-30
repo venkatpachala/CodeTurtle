@@ -1,3 +1,7 @@
+# RI-10 behavioral investigation closure — 2026-12-30
+
+Prioritize source recovery after premature proof conclusions and role-aware association of required context. Keep the preview gate closed until a separately qualified evaluation delivers a useful independently verified native finding and negative controls. [Engineering record](tasks/20261230-ri10-closure.md)
+
 # RI-10 investigation context — 2026-12-30
 
 Measure strict graph indexing deadlines on larger exposed repositories. Separately gate a native Click evaluation on the frozen implementation. Score complete trigger recovery and actionable verified output before considering a broader preview. Keep the reserve sealed. [Engineering record](tasks/20261230-ri10.md)

@@ -1,3 +1,7 @@
+# RI-10 behavioral investigation closure — 2026-12-30
+
+Native Python, lexical retrieval and Graphify remain canonical. Optional selective routing treats external CALLS as navigation and binds raw reuse to an immutable artifact and query. Independent verification checks the order and outcomes of narrowly supported fresh-receiver registrations. [Engineering record](tasks/20261230-ri10-closure.md)
+
 # RI-10 investigation context — 2026-12-30
 
 Bundle-local discovery memory links authenticated changed operations to later consumer proofs. Shared budget advice guides compact packing. A partial producer window can guide a source request. Only independently supported claims can become verified findings. [Engineering record](tasks/20261230-ri10.md)
