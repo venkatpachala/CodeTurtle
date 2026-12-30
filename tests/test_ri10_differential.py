@@ -47,3 +47,15 @@ def test_false_and_zero_have_distinct_same_input_outcomes():
     assert equivalent['base'] == equivalent['head'] == {'kind':'return_value','value':'True'}
     changed = compare_invocation(before, after, 'label', {'x': 0})
     assert changed['base']['value'] == 'False' and changed['head']['value'] == 'True'
+
+
+def test_import_time_effects_in_other_definitions_block_same_return():
+    from core.intelligence.behavior import compare_invocation
+    stable = 'def score(x): return False\n'
+    for extra in (
+        'def setup(y=setattr(score, "__code__", (lambda x: True).__code__)): pass',
+        '@modify(score)\ndef helper(): pass',
+        'def setup(*, y: modify(score)): pass',
+        'def score(x=1): return True',
+    ):
+        assert compare_invocation(stable + extra, stable, 'score', {'x': 5}) is None

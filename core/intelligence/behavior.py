@@ -79,18 +79,26 @@ def _functions(text):
     if any(not isinstance(n,ast.FunctionDef) and not (isinstance(n,ast.Expr) and isinstance(n.value,ast.Constant) and isinstance(n.value.value,str)) for n in tree.body):
         raise Unsupported("module bindings or effects require broader semantics")
     functions={}
+    seen=set()
     for node in tree.body:
         if not isinstance(node,ast.FunctionDef): continue
-        if node.name=="len" or node.name in functions:
+        if node.name=="len" or node.name in seen:
             raise Unsupported("shadowed builtin or duplicate definition")
+        seen.add(node.name)
+        # A skipped helper can still modify another function at definition time.
+        args=node.args
+        parameters=[*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]
+        annotations=[node.returns, *(arg.annotation for arg in parameters if arg)]
+        if (node.decorator_list or args.defaults or any(d is not None for d in args.kw_defaults)
+                or getattr(node, "type_params", ())
+                or any(a is not None and not (isinstance(a,ast.Name) and a.id in {"int","str","list","bytes","bool"})
+                       for a in annotations)):
+            raise Unsupported("unevaluated definition effects")
         body=node.body[1:] if ast.get_docstring(node) is not None else node.body
         arguments=node.args
-        if (node.decorator_list or arguments.defaults or arguments.kw_defaults or arguments.vararg or arguments.kwarg
+        if (arguments.vararg or arguments.kwarg
                 or arguments.posonlyargs or arguments.kwonlyargs or not 1<=len(arguments.args)<=3
                 or len(body)!=1 or not isinstance(body[0],ast.Return)):
-            continue
-        if any(annotation is not None and not (isinstance(annotation,ast.Name) and annotation.id in {"int","str","list","bytes","bool"})
-               for annotation in [node.returns,*[arg.annotation for arg in arguments.args]]):
             continue
         if any(arg.arg=="len" for arg in arguments.args): continue
         expression=body[0].value
