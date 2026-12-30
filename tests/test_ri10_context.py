@@ -36,6 +36,9 @@ def test_guarded_assignment_and_consumer_reach_same_proof(tmp_path):
     result = BundleAgent(llm=respond, discovery_protocol='semantic').run_result(bundle, tools)
     assert proofs, result.proof_runs
     pair = proofs[0]['producer_windows']
+    receipt, = result.proof_runs[0]['producer_deliveries']
+    assert [w['sha256'] for w in receipt['windows']] == [w['sha256'] for w in pair]
+    assert all('text' not in w for w in receipt['windows'])
     assert {row['side'] for row in pair} == {'base', 'head'}
     assert all('self.mode = mode' in row['text'] and 'if ' in row['text'] for row in pair)
     assert all(row['partial'] and row['omitted'] for row in pair)

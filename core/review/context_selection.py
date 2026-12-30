@@ -1108,6 +1108,13 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
             obs = getattr(tools, 'source_observations', {}).get(raw.get('id'))
             if (obs and obs.model_dump(mode='json') == raw
                     and tools.evidence_view.authenticate(obs, (obs.path,))):
+                envelope = copy.deepcopy(package)
+                envelope.setdefault('source_results', []).insert(0, entry)
+                if size(envelope) <= limit and not package.get("producer_windows"):
+                    package = envelope
+                    seen.add(obs.id)
+                    contextual_documents.remove((index, entry))
+                    continue
                 trial = copy.deepcopy(package)
                 trial.setdefault('document_leads', []).append(raw)
                 if size(trial) <= hard_limit:
@@ -1116,10 +1123,6 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
                     seen.add(obs.id)
                     contextual_documents.remove((index, entry))
                     omit('source_results', index, entry, 'navigation_metadata_omitted_source_retained')
-    if windows and package.get('producer_windows'):
-        # Both sides and the current answer are already present. Don't top
-        # this packet up with unrelated history at the expense of a later read.
-        limit = size(package)
     metadata_packets=[]
     admitted_roles = []
     for index,row in sorted(enumerate(rows),key=lambda item:not bool(item[1].get('observation_refs') or item[1].get('observations'))):
@@ -1196,6 +1199,10 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
         else:
             omit(context_key,index,row,'required_question_request_omission',True)
             row.update(role_status='clipped',reason='required_question_request_omission')
+    if package.get('producer_windows'):
+        # Required question rows have had their turn. Avoid spending the
+        # remaining capacity merely to repeat background and diagnostics.
+        limit = size(package)
     for index, observation in supplementary:
         if observation['id'] in seen:
             continue
@@ -1285,6 +1292,8 @@ def pack_request_context(package, *, instruction, tools=None, stage='semantic_di
         tools.context_packing=getattr(tools,'context_packing',[])+[dict(stage=stage,omissions=omissions,
             hypothesis_id=package.get('hypothesis_id'), retained_observation_ids=retained,
             packed_navigation=[entry['id'] for entry in package.get('source_results', ())],
+            packed_producers=[window['parent_id'] for window in package.get('producer_windows', ())],
+            mandatory_characters=mandatory_characters, available_characters=hard_limit,
             prompt_characters=size(package),status='clipped' if package['context_omissions']['present'] else 'prepared')]
         if omissions and hasattr(tools,'record_context'):
             tools.record_context('request_packing',{'truncated':True},stage=stage,

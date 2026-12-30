@@ -750,6 +750,14 @@ def run_semantic(agent, bundle, tools):
             if stage != 'semantic_proof_directional':
                 proof_prompt_sha256 = hashlib.sha256(prompt.encode()).hexdigest()
                 delivered_proof_package = json.loads(prompt.split('\nPACKAGE\n', 1)[1])
+                windows = delivered_proof_package.get('producer_windows', ())
+                if windows:
+                    record.setdefault('producer_deliveries', []).append({
+                        'prompt_sha256': proof_prompt_sha256,
+                        'windows': [{k: window[k] for k in ('parent_id', 'consumer_id', 'side',
+                                     'start_line', 'end_line', 'sha256', 'partial', 'omitted')}
+                                    for window in windows],
+                    })
             return result
 
         try:
