@@ -686,6 +686,24 @@ def conclude(row,proof,assessment,*,spans=(),reason='',validated_support=False):
             for ob in row['obligations']:
                 if ob['role'] in {'base_operation','head_operation','trigger_and_expected_outcome','introduced_behavior'}:
                     ob['status']='satisfied'
+        # A direct invocation can already fail its proposed return contract
+        # on BASE. Close only introduction for that exact input. Never use
+        # equivalence of exception classes or conditional receiver traces.
+        if (comparable and not conditional and not transport_pending
+                and row.get('claim_scope') == 'direct_operation'
+                and proof.conclusion == 'violation_refuted' and proof.base and proof.head
+                and not proof.missing_evidence and not row['mechanical_conflict']
+                and proof.base.property == proof.head.property == row['expected']['property']
+                and fact['base'] == fact['head'] and fact['head']['kind'] == 'return_value'
+                and row['expected']['kind'] == 'return_value'
+                and fact['head']['value'] != row['expected']['value']):
+            row['bounded_refutation'] = True
+            row['disposition'] = 'refuted'
+            reason = 'authenticated_same_return_preexisting_for_trigger'
+            row['refutation_scope'] = {'symbol': fact['symbol'], 'inputs': fact['inputs']}
+            for obligation in row['obligations']:
+                if obligation['role'] in {'base_operation', 'head_operation', 'introduced_behavior'}:
+                    obligation['status'] = 'satisfied'
     if proof and row.get('head_operation_reachable') is False:
         # An irrelevant operation citation does not refute the original claim:
         # a different operation in this function may still fail.

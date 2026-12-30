@@ -68,6 +68,8 @@ def _method(text):
             return None
         if isinstance(child, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and child.name == 'self':
             return None
+        if isinstance(child, ast.MatchMapping) and child.rest == 'self':
+            return None
         if isinstance(child, ast.alias) and (child.asname or child.name.split('.')[0]) == 'self':
             return None
     return node if args and args[0].arg == 'self' else None
