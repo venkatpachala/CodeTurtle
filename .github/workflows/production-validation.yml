@@ -39,7 +39,9 @@ jobs:
       - run: python -m pytest tests/test_review_admission.py tests/test_durable_reviews.py tests/test_review_resume.py tests/test_behavior_contrasts.py tests/test_pure_contract_route.py tests/test_real_pilot.py tests/test_isolated_runner.py -q -p no:cacheprovider
       - run: python -m pytest tests/test_pure_contract_verifier.py tests/test_diff_path_identity.py -q -p no:cacheprovider
       - run: python -m pytest tests/test_pilot_source.py -q -p no:cacheprovider
+      - run: codeturtle --version
       - run: codeturtle review --help
+      - run: codeturtle review-pr --help
       - run: codeturtle review-local --help
       - run: codeturtle jobs --help
       - run: codeturtle sandbox-check --help
@@ -83,13 +85,24 @@ jobs:
           uv sync --frozen --managed-python --python 3.12
       - name: Complete regression suite including actual Graphify extraction
         run: uv run --frozen python -m pytest -q -ra -p no:cacheprovider --junitxml=pytest-results.xml
-      - name: Build and inspect installed CLI
+      - name: Build source distribution and wheel
+        run: uv build
+      - name: Install wheel and run report-only commands outside checkout
         run: |
-          uv build --wheel
           uv pip install --no-deps --reinstall --python .venv/bin/python dist/*.whl
           cd "$RUNNER_TEMP"
-          "$GITHUB_WORKSPACE/.venv/bin/codeturtle" --help
-          "$GITHUB_WORKSPACE/.venv/bin/codeturtle" preview doctor
+          CLI="$GITHUB_WORKSPACE/.venv/bin/codeturtle"
+          "$CLI" --version
+          "$CLI" --help
+          "$CLI" doctor
+          "$CLI" review --help
+          "$CLI" demo --output demo-review.md
+          "$CLI" demo --control --output demo-control.md
+          grep -q 'STATIC_CONFIRMED' demo-review.md
+          if grep -q 'STATIC_CONFIRMED' demo-control.md; then
+            echo 'The matched demo control must not contain a verified finding.'
+            exit 1
+          fi
           "$GITHUB_WORKSPACE/.venv/bin/python" -c "import config, cli, core; assert all('/site-packages/' in m.__file__ for m in (config, cli, core)); print('Wheel imports verified')"
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

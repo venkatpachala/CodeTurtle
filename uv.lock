@@ -252,7 +252,7 @@ wheels = [
 
 [[package]]
 name = "codeturtle-review"
-version = "0.5.0a1"
+version = "0.6.0a1"
 source = { editable = "." }
 dependencies = [
     { name = "gitpython" },

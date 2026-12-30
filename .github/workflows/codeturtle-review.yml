@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   report:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'workflow_dispatch' || (vars.CODETURTLE_REV != '' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -46,9 +46,18 @@ jobs:
           set +e
           codeturtle preview pr "$REPO#$PR" --base "$BASE" --head "$HEAD" --output review.json
           STATUS=$?
-          test ! -f review.json || codeturtle report review.json --output review.md
+          set -e
+          case "$STATUS" in
+            0|1|2|3) ;;
+            *) exit "$STATUS" ;;
+          esac
+          test -s review.json || exit 3
+          set +e
+          codeturtle report review.json --output review.md
+          REPORT_STATUS=$?
+          set -e
+          test "$REPORT_STATUS" -eq "$STATUS" && test -s review.md || exit 3
           echo "Canonical preview exit: $STATUS (0 no blockers; 1 block recommendation; 2 needs review; 3 inconclusive)"
-          test -f review.json || exit 3
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

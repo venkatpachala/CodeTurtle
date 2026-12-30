@@ -1,12 +1,14 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "codeturtle-review"
-version = "0.5.0a1"
-description = "Local-first GitHub PR review CLI. Verified comments. Honest sandbox."
+version = "0.6.0a1"
+description = "Experimental repository-aware Python code review CLI with evidence-backed reports"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [
     { name = "Venkat Pachala" },
@@ -55,6 +57,7 @@ codeturtle = "cli.main:app"
 [project.urls]
 Homepage = "https://github.com/venkatpachala/CodeTurtle"
 Repository = "https://github.com/venkatpachala/CodeTurtle"
+Issues = "https://github.com/venkatpachala/CodeTurtle/issues"
 
 [dependency-groups]
 dev = [
