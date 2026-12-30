@@ -1,3 +1,7 @@
+# Experimental developer preview shipping
+
+The owner authorized the experimental report-only open-source preview on 2026-12-30. Broad analytical accuracy and arbitrary Python semantics remain unqualified. See [shipping record](tasks/20261230-developer-preview.md).
+
 # RI-11 evidence-driven investigation — 2026-12-30
 
 Preserve the relevant caller, registration and authority in the same bounded follow-up. Recover later parser execution and validation before a separately authorized native evaluation. Keep matched negative controls and strict P2 graph readiness in the preview gate. [Engineering record](tasks/20261230-ri11.md)

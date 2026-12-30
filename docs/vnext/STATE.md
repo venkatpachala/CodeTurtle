@@ -1,3 +1,7 @@
+# Experimental developer preview shipping
+
+The owner authorized the experimental report-only open-source preview on 2026-12-30. Broad analytical accuracy and arbitrary Python semantics remain unqualified. See [shipping record](tasks/20261230-developer-preview.md).
+
 # RI-11 evidence-driven investigation — 2026-12-30
 
 Partial. RI-11 code `303ad99` passed 2,117 tests, 21 existing skips and seven installed-wheel checks. A proof can now recover exact missing evidence and reassess once. The generalized cross-object fixture independently verified a changed return. The historical Click incident replay recovered a caller but left the full behavior unresolved. The preview gate stays closed. [Engineering record](tasks/20261230-ri11.md)
