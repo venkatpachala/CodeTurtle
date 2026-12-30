@@ -57,3 +57,20 @@ def test_snapshot_does_not_execute_repository_clean_filter(tmp_path):
     _, head=capture(tmp_path,staged=False)
     assert not marker.exists()
     assert git('show',head+':a.py')=='x = 2'
+
+
+def test_init_preserves_malformed_existing_configuration(tmp_path, monkeypatch):
+    monkeypatch.setenv('CODETURTLE_HOME', str(tmp_path))
+    file=tmp_path/'config.toml'
+    original='ollama_model = "unterminated\n'
+    file.write_text(original)
+    result=runner.invoke(app,['init','--non-interactive'])
+    assert result.exit_code == 3
+    assert file.read_text()==original
+
+
+def test_invalid_local_inputs_have_controlled_errors(tmp_path):
+    result=runner.invoke(app,['review','--staged','--repo',str(tmp_path)])
+    assert result.exit_code == 3 and 'Review unavailable' in result.output
+    result=runner.invoke(app,['review','--provider','openai','--max-cost','inf'])
+    assert result.exit_code == 2 and 'finite' in result.output

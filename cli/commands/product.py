@@ -82,18 +82,21 @@ def review(
         raise typer.BadParameter('Choose static, ollama, or openai and markdown or json.')
     if local_only and provider == 'openai':
         raise typer.BadParameter('Local-only mode requires static or Ollama.')
+    import math
+    if max_cost is not None and not math.isfinite(max_cost):
+        raise typer.BadParameter('--max-cost must be finite.')
     if provider == 'openai' and (max_cost is None or max_cost <= 0):
         raise typer.BadParameter('OpenAI requires --max-cost with a positive estimated admission limit.')
     if working_tree and staged:
         raise typer.BadParameter("Choose --working-tree or --staged.")
-    if working_tree or staged:
-        from core.input.local_changes import capture
-        base, head = capture(repo, staged=staged)
     import os
     previous_model_env = os.environ.get('OPENAI_MODEL')
     previous_local = getattr(settings, 'ollama_local_only', False)
     previous = settings.llm_backend, settings.openai_model, settings.ollama_model
     try:
+        if working_tree or staged:
+            from core.input.local_changes import capture
+            base, head = capture(repo, staged=staged)
         if provider != 'static':
             settings.llm_backend = provider
             settings.ollama_local_only = local_only or previous_local
@@ -120,8 +123,8 @@ def review(
             else:
                 typer.echo(body)
             raise typer.Exit(result.policy_outcome.exit_code)
-    except (ValueError, OSError) as error:
-        typer.echo('Review unavailable: ' + str(error), err=True)
+    except (ValueError, OSError, __import__("subprocess").SubprocessError):
+        typer.echo('Review unavailable. Check Git revisions, local changes, provider configuration and limits.', err=True)
         raise typer.Exit(3)
     finally:
         settings.llm_backend, settings.openai_model, settings.ollama_model = previous
