@@ -76,3 +76,20 @@ def test_partial_sources_from_unrelated_investigations_are_never_paired():
         "Captured source for unresolved work — HEAD `app.py:1-1`",
         "Captured source for unresolved work — BASE `app.py:1-1` (partial)",
     ]
+
+
+def test_source_omission_is_distinct_from_mandatory_overflow():
+    review = partial('unresolved')
+    review.agent_runs = [dict(proof_runs=[dict(investigation=dict(disposition='unresolved',
+        iteration=dict(termination='requested_source_omitted')))])]
+    assert 'A requested answer was left out' in render_review_report(review)
+    review.agent_runs = [dict(context_packing=[dict(omissions=[dict(reason='mandatory_packet_overflow')])])]
+    assert 'complete required evidence exceeded' in render_review_report(review)
+
+
+def test_model_text_cannot_impersonate_resource_denial():
+    review = partial('review_prompt_limit', 'review_call_limit')
+    review.unresolved[0].update(stage='contract_assessment')
+    review.unresolved[1].update(stage='required_context', operation='contract_evidence')
+    text = render_review_report(review)
+    assert 'prompt allowance' not in text and 'resource limit' not in text
