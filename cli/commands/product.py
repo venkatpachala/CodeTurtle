@@ -9,6 +9,7 @@ from pathlib import Path
 import typer
 
 from core.review import preview
+from core.input.snapshot import InputError
 
 config_app = typer.Typer(help='Inspect and validate private user configuration.')
 models_app = typer.Typer(help='Inspect the configured local model service.')
@@ -123,7 +124,7 @@ def review(
             else:
                 typer.echo(body)
             raise typer.Exit(result.policy_outcome.exit_code)
-    except (ValueError, OSError, subprocess.SubprocessError):
+    except (ValueError, OSError, subprocess.SubprocessError, InputError):
         typer.echo('Review unavailable. Check Git revisions, local changes, provider configuration and limits.', err=True)
         raise typer.Exit(3)
     finally:

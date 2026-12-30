@@ -74,3 +74,35 @@ def test_invalid_local_inputs_have_controlled_errors(tmp_path):
     assert result.exit_code == 3 and 'Review unavailable' in result.output
     result=runner.invoke(app,['review','--provider','openai','--max-cost','inf'])
     assert result.exit_code == 2 and 'finite' in result.output
+
+
+def test_working_snapshot_from_subdirectory_includes_sibling_changes(tmp_path):
+    from core.input.local_changes import capture
+
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(tmp_path), *args]).decode().strip()
+
+    git('init')
+    git('config', 'user.name', 'fixture')
+    git('config', 'user.email', 'fixture@example.invalid')
+    child = tmp_path / 'nested'
+    child.mkdir()
+    (child / 'child.py').write_text('value = 1\n')
+    (tmp_path / 'root.py').write_text('value = 1\n')
+    git('add', '.')
+    git('commit', '-m', 'baseline')
+    (child / 'child.py').write_text('value = 2\n')
+    (tmp_path / 'root.py').write_text('value = 3\n')
+    index = (tmp_path / '.git/index').read_bytes()
+    _, head = capture(child, staged=False)
+    assert git('show', head + ':nested/child.py') == 'value = 2'
+    assert git('show', head + ':root.py') == 'value = 3'
+    assert (tmp_path / '.git/index').read_bytes() == index
+
+
+def test_committed_input_errors_have_controlled_exit(tmp_path):
+    result = runner.invoke(app, ['review', '--repo', str(tmp_path)])
+    assert result.exit_code == 3 and 'Review unavailable' in result.output
+    subprocess.check_call(['git', 'init', str(tmp_path)])
+    result = runner.invoke(app, ['review', '--repo', str(tmp_path), '--base', 'missing-revision'])
+    assert result.exit_code == 3 and 'Review unavailable' in result.output

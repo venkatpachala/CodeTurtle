@@ -14,6 +14,7 @@ def capture(repo, *, staged):
     def git(*args):
         return subprocess.check_output(['git', '-c', 'core.hooksPath=/dev/null', '-C', str(repo), *args],
                                        env=environment, stderr=subprocess.DEVNULL, timeout=30).decode().strip()
+    repo = Path(git('rev-parse', '--show-toplevel')).resolve()
     base = git('rev-parse', 'HEAD')
     with tempfile.TemporaryDirectory(prefix='codeturtle-index-') as directory:
         original_index = Path(git('rev-parse', '--git-path', 'index'))
