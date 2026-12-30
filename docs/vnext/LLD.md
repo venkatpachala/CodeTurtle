@@ -1,3 +1,7 @@
+# RI-11 evidence-driven investigation — 2026-12-30
+
+The semantic proof loop reconciles current-packet obligations before invoking the one-cycle planner. The planner uses exact scoped source tools and the existing context packer, which places the pending role before optional navigation history. New cross-object verification binds the fresh receiver, ordered write and read, and unchanged compatibility authority on BASE and HEAD. Provider admission and verification reservations stay authoritative. [Engineering record](tasks/20261230-ri11.md)
+
 # RI-10 behavioral investigation closure — 2026-12-30
 
 Field-qualified value requests can resolve an exact changed receiver write to the enclosing method. An authenticated same-class literal-key write may expose a later guard. Promotion across that registration requires paired source in proof, fresh receiver replay and unchanged authority. P5 limits secondary expansion and tracks physical lookups. [Engineering record](tasks/20261230-ri10-closure.md)

@@ -1,3 +1,7 @@
+# RI-11 evidence-driven investigation — 2026-12-30
+
+Proof continuation is a runtime decision. An eligible unresolved claim can receive one reassessment using authenticated newly delivered evidence. The independent verifier can replay an explicit same-file fresh-object registration and return, using the existing authority and source contracts. [Engineering record](tasks/20261230-ri11.md)
+
 # RI-10 behavioral investigation closure — 2026-12-30
 
 Native Python, lexical retrieval and Graphify remain canonical. Optional selective routing treats external CALLS as navigation and binds raw reuse to an immutable artifact and query. Independent verification checks the order and outcomes of narrowly supported fresh-receiver registrations. [Engineering record](tasks/20261230-ri10-closure.md)

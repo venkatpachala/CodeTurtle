@@ -1,3 +1,7 @@
+# RI-11 evidence-driven investigation — 2026-12-30
+
+Preserve the relevant caller, registration and authority in the same bounded follow-up. Recover later parser execution and validation before a separately authorized native evaluation. Keep matched negative controls and strict P2 graph readiness in the preview gate. [Engineering record](tasks/20261230-ri11.md)
+
 # RI-10 behavioral investigation closure — 2026-12-30
 
 Prioritize source recovery after premature proof conclusions and role-aware association of required context. Keep the preview gate closed until a separately qualified evaluation delivers a useful independently verified native finding and negative controls. [Engineering record](tasks/20261230-ri10-closure.md)

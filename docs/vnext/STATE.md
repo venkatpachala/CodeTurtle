@@ -1,3 +1,7 @@
+# RI-11 evidence-driven investigation — 2026-12-30
+
+Partial. RI-11 code `303ad99` passed 2,117 tests, 21 existing skips and seven installed-wheel checks. A proof can now recover exact missing evidence and reassess once. The generalized cross-object fixture independently verified a changed return. The historical Click incident replay recovered a caller but left the full behavior unresolved. The preview gate stays closed. [Engineering record](tasks/20261230-ri11.md)
+
 # RI-10 behavioral investigation closure — 2026-12-30
 
 Partial. The single authorized frozen Click A native review recovered the constructor mechanism but left the downstream failure unresolved. Development a0da9ae passed 2,086 tests, 21 existing skips and seven wheel checks. A bounded literal-key registration fixture independently verified, and its intentional control abstained. P5 stays experimental. [Engineering record](tasks/20261230-ri10-closure.md)
